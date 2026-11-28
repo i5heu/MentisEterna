@@ -27,7 +27,7 @@ func TestChunkedEncryptDecryptRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
 	sha, ptSize, ctSize, err := EncryptToFile(bytes.NewReader(plaintext), tmp, key, nonce)
 	if err != nil {
@@ -42,14 +42,14 @@ func TestChunkedEncryptDecryptRoundTrip(t *testing.T) {
 	if ctSize <= ptSize {
 		t.Error("ciphertext should be larger than plaintext due to auth tags")
 	}
-	tmp.Close()
+	_ = tmp.Close()
 
 	// Decrypt back
 	tmp, err = os.Open(tmp.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tmp.Close()
+	defer func() { _ = tmp.Close() }()
 
 	var decrypted bytes.Buffer
 	if err := DecryptToWriter(context.Background(), tmp, &decrypted, key, nonce); err != nil {
@@ -75,13 +75,13 @@ func TestChunkTamperIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
 	_, _, _, err = EncryptToFile(bytes.NewReader(plaintext), tmp, key, nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp.Close()
+	_ = tmp.Close()
 
 	// Tamper with the encrypted file (flip a byte in the second chunk's ciphertext)
 	data, err := os.ReadFile(tmp.Name())
@@ -103,7 +103,7 @@ func TestChunkTamperIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tmp.Close()
+	defer func() { _ = tmp.Close() }()
 
 	var decrypted bytes.Buffer
 	err = DecryptToWriter(context.Background(), tmp, &decrypted, key, nonce)
@@ -150,19 +150,19 @@ func TestDecryptToWriterSingleChunk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
 	_, _, _, err = EncryptToFile(bytes.NewReader(plaintext), tmp, key, nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp.Close()
+	_ = tmp.Close()
 
 	ctReader, err := os.Open(tmp.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ctReader.Close()
+	defer func() { _ = ctReader.Close() }()
 
 	var decrypted bytes.Buffer
 	if err := DecryptToWriter(context.Background(), ctReader, &decrypted, key, nonce); err != nil {
@@ -182,19 +182,19 @@ func TestDecryptToWriterEmptyFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
 	_, _, _, err = EncryptToFile(bytes.NewReader([]byte{}), tmp, key, nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp.Close()
+	_ = tmp.Close()
 
 	ctReader, err := os.Open(tmp.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ctReader.Close()
+	defer func() { _ = ctReader.Close() }()
 
 	var decrypted bytes.Buffer
 	if err := DecryptToWriter(context.Background(), ctReader, &decrypted, key, nonce); err != nil {
@@ -218,19 +218,19 @@ func TestDecryptToWriterWriterFailsMidStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
 	_, _, _, err = EncryptToFile(bytes.NewReader(plaintext), tmp, key, nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp.Close()
+	_ = tmp.Close()
 
 	ctReader, err := os.Open(tmp.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ctReader.Close()
+	defer func() { _ = ctReader.Close() }()
 
 	// Simulate broken pipe: writer fails after 1.5 chunks.
 	fakePipeErr := fmt.Errorf("write tcp 127.0.0.1:8080->127.0.0.1:12345: write: broken pipe")
@@ -265,19 +265,19 @@ func TestDecryptToWriterWriterFailsOnFirstChunk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
 	_, _, _, err = EncryptToFile(bytes.NewReader(plaintext), tmp, key, nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp.Close()
+	_ = tmp.Close()
 
 	ctReader, err := os.Open(tmp.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ctReader.Close()
+	defer func() { _ = ctReader.Close() }()
 
 	// Writer fails immediately — simulates a client that disconnected
 	// before any data was sent.
@@ -310,19 +310,19 @@ func TestDecryptToWriterCancelledContextBeforeChunks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
 	_, _, _, err = EncryptToFile(bytes.NewReader(plaintext), tmp, key, nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp.Close()
+	_ = tmp.Close()
 
 	ctReader, err := os.Open(tmp.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ctReader.Close()
+	defer func() { _ = ctReader.Close() }()
 
 	// Cancel before starting — the loop should abort before the first chunk write.
 	cancelCtx, cancel := context.WithCancel(context.Background())
@@ -351,13 +351,13 @@ func TestDecryptToWriterTruncatedCiphertext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
 	_, _, _, err = EncryptToFile(bytes.NewReader(plaintext), tmp, key, nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp.Close()
+	_ = tmp.Close()
 
 	// Read the full ciphertext, then truncate the last chunk.
 	fullData, err := os.ReadFile(tmp.Name())

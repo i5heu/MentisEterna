@@ -53,7 +53,7 @@ func TestRunSTTForFileSerializesPerFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read cipher file: %v", err)
 	}
-	cipherFile.Close()
+	_ = cipherFile.Close()
 
 	res, err := svc.DB.Exec(
 		`INSERT INTO files (storage_key, filename, mime_type, size_bytes, ciphertext_sha256, aes_key, aes_nonce)
@@ -315,7 +315,7 @@ func TestRunSTTForFileChunksAudio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read cipher file: %v", err)
 	}
-	cipherFile.Close()
+	_ = cipherFile.Close()
 
 	res, err := svc.DB.Exec(
 		`INSERT INTO files (storage_key, filename, mime_type, size_bytes, ciphertext_sha256, aes_key, aes_nonce)

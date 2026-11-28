@@ -99,7 +99,7 @@ func (s *Service) RunSTTForFile(ctx context.Context, fileID int64, sttClient llm
 	var plainBuf bytes.Buffer
 	ctReader, cacheErr := s.Cache.Open(fileID, rec.CiphertextSHA256)
 	if cacheErr == nil {
-		defer ctReader.Close()
+		defer func() { _ = ctReader.Close() }()
 		if err := DecryptToWriter(ctx, ctReader, &plainBuf, rec.AESKey, rec.AESNonce); err != nil {
 			return s.saveSTTError(fileID, model, fmt.Errorf("stt: decrypt cache: %w", err))
 		}
@@ -112,7 +112,7 @@ func (s *Service) RunSTTForFile(ctx context.Context, fileID int64, sttClient llm
 				continue
 			}
 			ctData, readErr := io.ReadAll(body)
-			body.Close()
+			_ = body.Close()
 			if readErr != nil {
 				continue
 			}
@@ -177,7 +177,7 @@ func (s *Service) transcribeChunked(ctx context.Context, sttClient llm.STTer, da
 	if err != nil {
 		return "", fmt.Errorf("stt: temp dir: %w", err)
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 
 	srcPath := filepath.Join(tmp, "input"+filepath.Ext(filename)) // ext may be ""; ffmpeg probes content
 	if err := os.WriteFile(srcPath, data, 0o600); err != nil {
@@ -288,7 +288,7 @@ func (s *Service) GetSTTTextForNoteFiles(noteID int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var parts []string
 	for rows.Next() {

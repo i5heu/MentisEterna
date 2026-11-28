@@ -65,7 +65,7 @@ func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm
 	var plainBuf bytes.Buffer
 	ctReader, cacheErr := s.Cache.Open(fileID, rec.CiphertextSHA256)
 	if cacheErr == nil {
-		defer ctReader.Close()
+		defer func() { _ = ctReader.Close() }()
 		if err := DecryptToWriter(ctx, ctReader, &plainBuf, rec.AESKey, rec.AESNonce); err != nil {
 			return s.saveOCRError(fileID, model, fmt.Errorf("ocr: decrypt cache: %w", err))
 		}
@@ -78,7 +78,7 @@ func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm
 				continue
 			}
 			ctData, readErr := io.ReadAll(body)
-			body.Close()
+			_ = body.Close()
 			if readErr != nil {
 				continue
 			}
@@ -190,7 +190,7 @@ func (s *Service) GetOCRTextForNoteFiles(noteID int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var parts []string
 	for rows.Next() {
@@ -222,7 +222,7 @@ func (s *Service) FindNoteIDsByFileID(fileID int64) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var ids []int64
 	for rows.Next() {

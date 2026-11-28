@@ -83,7 +83,7 @@ func (s *S3Store) Put(ctx context.Context, ep EndpointConfig, key string, src io
 	if err != nil {
 		return "", fmt.Errorf("s3 put: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(resp.Body)
@@ -110,12 +110,12 @@ func (s *S3Store) Get(ctx context.Context, ep EndpointConfig, key string) (io.Re
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("s3 get: not found")
 	}
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("s3 get: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	return resp.Body, nil
@@ -137,7 +137,7 @@ func (s *S3Store) Delete(ctx context.Context, ep EndpointConfig, key string) err
 	if err != nil {
 		return fmt.Errorf("s3 delete: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
 		b, _ := io.ReadAll(resp.Body)
@@ -201,12 +201,12 @@ func (s *S3Store) List(ctx context.Context, ep EndpointConfig, prefix string) ([
 
 		if resp.StatusCode >= 300 {
 			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			return nil, fmt.Errorf("s3 list: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 		}
 
 		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("read list body: %w", err)
 		}
@@ -268,12 +268,12 @@ func (s *S3Store) ListObjects(ctx context.Context, ep EndpointConfig, prefix str
 
 		if resp.StatusCode >= 300 {
 			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			return nil, fmt.Errorf("s3 list: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 		}
 
 		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("read list body: %w", err)
 		}
@@ -285,7 +285,7 @@ func (s *S3Store) ListObjects(ctx context.Context, ep EndpointConfig, prefix str
 
 		for _, obj := range result.Contents {
 			if obj.Key != "" {
-				allObjects = append(allObjects, S3ObjectInfo{Key: obj.Key, Size: obj.Size})
+				allObjects = append(allObjects, S3ObjectInfo(obj))
 			}
 		}
 
@@ -397,7 +397,7 @@ func urlEncode(s string) string {
 			c == '_' || c == '-' || c == '~' || c == '.' {
 			buf.WriteByte(c)
 		} else {
-			buf.WriteString(fmt.Sprintf("%%%02X", c))
+			fmt.Fprintf(&buf, "%%%02X", c)
 		}
 	}
 	return buf.String()

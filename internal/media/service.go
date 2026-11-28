@@ -49,14 +49,14 @@ func NewService(d *db.DB, cfg Config) *Service {
 // The file is encrypted once, stored to all configured S3 endpoints,
 // and a DB record is created with an 'attachment' ref.
 func (s *Service) CreateAttachment(ctx context.Context, noteID int64, filename, mime string, src io.Reader) (FileRecord, []ReplicaResult, error) {
-	return s.createFile(ctx, noteID, nil, filename, mime, src, RefKindAttachment)
+	return s.createFile(ctx, noteID, nil, filename, src, RefKindAttachment)
 }
 
 // CreatePendingInline creates a pending-inline file for drag/drop.
 // The file's pending_inline_note_id is set so the next save can reconcile it.
 func (s *Service) CreatePendingInline(ctx context.Context, noteID int64, filename, mime string, src io.Reader) (FileRecord, []ReplicaResult, error) {
 	now := time.Now()
-	rec, results, err := s.createFile(ctx, noteID, &now, filename, mime, src, RefKindInline)
+	rec, results, err := s.createFile(ctx, noteID, &now, filename, src, RefKindInline)
 	if err != nil {
 		return rec, results, err
 	}
@@ -87,7 +87,10 @@ func (s *Service) UpdateFileMIMEType(ctx context.Context, fileID int64, mime str
 }
 
 // createFile is the shared upload path: encrypt, insert DB rows, upload to S3 replicas.
-func (s *Service) createFile(ctx context.Context, origNoteID int64, pendingAt *time.Time, filename, mime string, src io.Reader, refKind RefKind) (FileRecord, []ReplicaResult, error) {
+// The caller-declared mime is deliberately ignored: the stored MIME type
+// is always detected from the uploaded bytes (sniffing), never trusted
+// from the client.
+func (s *Service) createFile(ctx context.Context, origNoteID int64, pendingAt *time.Time, filename string, src io.Reader, refKind RefKind) (FileRecord, []ReplicaResult, error) {
 	// Generate encryption material
 	aesKey, err := GenerateFileKey()
 	if err != nil {
@@ -103,12 +106,12 @@ func (s *Service) createFile(ctx context.Context, origNoteID int64, pendingAt *t
 		return FileRecord{}, nil, fmt.Errorf("create plaintext temp: %w", err)
 	}
 	plainTmpPath := plainTmp.Name()
-	defer os.Remove(plainTmpPath)
+	defer func() { _ = os.Remove(plainTmpPath) }()
 
 	ptHasher := sha256.New()
 	ptSize, err := io.Copy(io.MultiWriter(plainTmp, ptHasher), src)
 	if err != nil {
-		plainTmp.Close()
+		_ = plainTmp.Close()
 		return FileRecord{}, nil, fmt.Errorf("read upload: %w", err)
 	}
 	if err := plainTmp.Close(); err != nil {
@@ -122,28 +125,28 @@ func (s *Service) createFile(ctx context.Context, origNoteID int64, pendingAt *t
 	}
 	sample := make([]byte, 512)
 	n, readErr := sampleReader.Read(sample)
-	sampleReader.Close()
+	_ = sampleReader.Close()
 	if readErr != nil && readErr != io.EOF {
 		return FileRecord{}, nil, fmt.Errorf("read plaintext sample: %w", readErr)
 	}
-	mime = DetectMIME(sample[:n])
+	mime := DetectMIME(sample[:n])
 
 	cipherTmp, err := os.CreateTemp("", "media-enc-*")
 	if err != nil {
 		return FileRecord{}, nil, fmt.Errorf("create ciphertext temp: %w", err)
 	}
 	cipherTmpPath := cipherTmp.Name()
-	defer os.Remove(cipherTmpPath)
+	defer func() { _ = os.Remove(cipherTmpPath) }()
 
 	plainReader, err := os.Open(plainTmpPath)
 	if err != nil {
-		cipherTmp.Close()
+		_ = cipherTmp.Close()
 		return FileRecord{}, nil, fmt.Errorf("open plaintext temp for encryption: %w", err)
 	}
 	ctSHA256, _, ctSize, err := EncryptToFile(plainReader, cipherTmp, aesKey, baseNonce)
-	plainReader.Close()
+	_ = plainReader.Close()
 	if err != nil {
-		cipherTmp.Close()
+		_ = cipherTmp.Close()
 		return FileRecord{}, nil, fmt.Errorf("encrypt: %w", err)
 	}
 	if err := cipherTmp.Close(); err != nil {
@@ -157,7 +160,7 @@ func (s *Service) createFile(ctx context.Context, origNoteID int64, pendingAt *t
 	if err != nil {
 		return FileRecord{}, nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Insert files row
 	res, err := tx.Exec(`
@@ -229,7 +232,7 @@ func (s *Service) createFile(ctx context.Context, origNoteID int64, pendingAt *t
 		if err := s.Cache.Put(fileID, ctSHA256, ctReader); err != nil {
 			log.Printf("media: cache put file %d: %v", fileID, err)
 		}
-		ctReader.Close()
+		_ = ctReader.Close()
 	}
 
 	rec := FileRecord{
@@ -261,7 +264,7 @@ func (s *Service) uploadToReplicasFromFile(ctx context.Context, fileID int64, st
 			now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 			if openErr != nil {
 				results[idx] = ReplicaResult{EndpointID: endpoint.ID, State: ReplicaStateUploadFailed, Error: openErr.Error()}
-				s.DB.Exec(`
+				_, _ = s.DB.Exec(`
 					UPDATE file_s3 SET state = ?, last_error = ?, last_attempt_at = ?, retry_count = retry_count + 1,
 					                  next_retry_at = ?, updated_at = ?
 					WHERE file_id = ? AND endpoint_id = ?`,
@@ -271,7 +274,7 @@ func (s *Service) uploadToReplicasFromFile(ctx context.Context, fileID int64, st
 				)
 				return
 			}
-			defer file.Close()
+			defer func() { _ = file.Close() }()
 
 			etag, err := s.Store.Put(ctx, endpoint, storageKey, file, size)
 			if err != nil {
@@ -280,7 +283,7 @@ func (s *Service) uploadToReplicasFromFile(ctx context.Context, fileID int64, st
 					State:      ReplicaStateUploadFailed,
 					Error:      err.Error(),
 				}
-				s.DB.Exec(`
+				_, _ = s.DB.Exec(`
 					UPDATE file_s3 SET state = ?, last_error = ?, last_attempt_at = ?, retry_count = retry_count + 1,
 					                  next_retry_at = ?, updated_at = ?
 					WHERE file_id = ? AND endpoint_id = ?`,
@@ -294,7 +297,7 @@ func (s *Service) uploadToReplicasFromFile(ctx context.Context, fileID int64, st
 					State:      ReplicaStateUploaded,
 					ETag:       etag,
 				}
-				s.DB.Exec(`
+				_, _ = s.DB.Exec(`
 					UPDATE file_s3 SET state = ?, etag = ?, last_success_at = ?, last_attempt_at = ?,
 					                  next_retry_at = NULL, updated_at = ?
 					WHERE file_id = ? AND endpoint_id = ?`,
@@ -313,12 +316,12 @@ func (s *Service) uploadToReplicasFromFile(ctx context.Context, fileID int64, st
 // returned) because this is already on a failure path.
 func (s *Service) cleanupFailedUpload(fileID int64, storageKey string) {
 	// Delete all refs for this file (they were committed in the same tx).
-	s.DB.Exec(`DELETE FROM files_refs WHERE file_id = ?`, fileID)
+	_, _ = s.DB.Exec(`DELETE FROM files_refs WHERE file_id = ?`, fileID)
 	// Soft-delete the file
-	s.DB.Exec(`UPDATE files SET deleted_at = ? WHERE id = ?`,
+	_, _ = s.DB.Exec(`UPDATE files SET deleted_at = ? WHERE id = ?`,
 		time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), fileID)
 	// Remove cached data
-	s.Cache.Delete(fileID, storageKey)
+	_ = s.Cache.Delete(fileID, storageKey)
 	// Delete from S3 replicas (this was missing — previously orphans could
 	// remain if uploads succeeded before the failure was detected).
 	for _, ep := range s.Config.Endpoints {
@@ -335,17 +338,33 @@ func (s *Service) CanReadFile(ctx context.Context, fileID int64) (FileRecord, er
 		return FileRecord{}, err
 	}
 	if ctReader, cacheErr := s.Cache.Open(fileID, rec.CiphertextSHA256); cacheErr == nil {
-		ctReader.Close()
+		_ = ctReader.Close()
 		return rec, nil
 	}
 	for _, ep := range s.Config.Endpoints {
 		body, err := s.Store.Get(ctx, ep, rec.StorageKey)
 		if err == nil {
-			body.Close()
+			_ = body.Close()
 			return rec, nil
 		}
 	}
 	return rec, fmt.Errorf("media: file %d unavailable from any replica", fileID)
+}
+
+// hashFileSHA256 streams a file through SHA-256 without loading it into
+// memory. Used to verify fetched replicas against the recorded
+// CiphertextSHA256 before they are cached or served.
+func hashFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // ReadFile reads and decrypts a file, using local cache first then falling back to S3.
@@ -357,11 +376,21 @@ func (s *Service) ReadFile(ctx context.Context, fileID int64, w io.Writer) (File
 
 	ctReader, cacheErr := s.Cache.Open(fileID, rec.CiphertextSHA256)
 	if cacheErr == nil {
-		defer ctReader.Close()
-		if err := DecryptToWriter(ctx, ctReader, w, rec.AESKey, rec.AESNonce); err != nil {
-			return rec, fmt.Errorf("decrypt cache: %w", err)
+		decryptErr := DecryptToWriter(ctx, ctReader, w, rec.AESKey, rec.AESNonce)
+		_ = ctReader.Close()
+		if decryptErr == nil {
+			return rec, nil
 		}
-		return rec, nil
+		// The cache entry is unusable (corrupt or stale). Delete it so the
+		// file is not permanently poisoned: the next read refetches a
+		// hash-verified replica and rebuilds the cache. The current response
+		// still fails — chunked decryption may already have written partial
+		// plaintext, so retrying into the same writer is not safe.
+		log.Printf("media: cache decrypt failed for file %d (%v); dropping cache entry", fileID, decryptErr)
+		if err := s.Cache.Delete(fileID, rec.CiphertextSHA256); err != nil {
+			log.Printf("media: cache delete after decrypt failure file %d: %v", fileID, err)
+		}
+		return rec, fmt.Errorf("decrypt cache: %w", decryptErr)
 	}
 
 	for _, ep := range s.Config.Endpoints {
@@ -372,19 +401,32 @@ func (s *Service) ReadFile(ctx context.Context, fileID int64, w io.Writer) (File
 
 		tmpFile, err := os.CreateTemp("", "media-fetch-*")
 		if err != nil {
-			body.Close()
+			_ = body.Close()
 			return rec, fmt.Errorf("create temp fetch file: %w", err)
 		}
 		tmpPath := tmpFile.Name()
-		defer os.Remove(tmpPath)
+		defer func() { _ = os.Remove(tmpPath) }()
 
 		if _, err := io.Copy(tmpFile, body); err != nil {
-			body.Close()
-			tmpFile.Close()
+			_ = body.Close()
+			_ = tmpFile.Close()
 			continue
 		}
-		body.Close()
+		_ = body.Close()
 		if err := tmpFile.Close(); err != nil {
+			continue
+		}
+
+		// A truncated or corrupt download must never enter the cache (it
+		// would poison every later read) nor reach the writer.
+		gotSHA, err := hashFileSHA256(tmpPath)
+		if err != nil {
+			log.Printf("media: hash fetched replica file %d from %s: %v", fileID, ep.ID, err)
+			continue
+		}
+		if gotSHA != rec.CiphertextSHA256 {
+			log.Printf("media: replica hash mismatch for file %d from %s: got %s want %s",
+				fileID, ep.ID, gotSHA, rec.CiphertextSHA256)
 			continue
 		}
 
@@ -393,7 +435,7 @@ func (s *Service) ReadFile(ctx context.Context, fileID int64, w io.Writer) (File
 			if cacheErr := s.Cache.Put(fileID, rec.CiphertextSHA256, cacheReader); cacheErr != nil {
 				log.Printf("media: cache put after fetch file %d: %v", fileID, cacheErr)
 			}
-			cacheReader.Close()
+			_ = cacheReader.Close()
 		}
 
 		serveReader, err := os.Open(tmpPath)
@@ -401,7 +443,7 @@ func (s *Service) ReadFile(ctx context.Context, fileID int64, w io.Writer) (File
 			continue
 		}
 		decryptErr := DecryptToWriter(ctx, serveReader, w, rec.AESKey, rec.AESNonce)
-		serveReader.Close()
+		_ = serveReader.Close()
 		if decryptErr != nil {
 			return rec, fmt.Errorf("decrypt replica: %w", decryptErr)
 		}
@@ -417,7 +459,7 @@ func (s *Service) RemoveAttachment(ctx context.Context, noteID, fileID int64) er
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Delete all refs for this note+file pair (attachment and inline)
 	_, err = tx.Exec(`DELETE FROM files_refs WHERE note_id = ? AND file_id = ?`,
@@ -439,8 +481,8 @@ func (s *Service) RemoveAttachment(ctx context.Context, noteID, fileID int64) er
 			return err
 		}
 		// Clean up vector embeddings for this file.
-		tx.Exec(`DELETE FROM vss_files_ocr WHERE rowid = ?`, fileID)
-		tx.Exec(`DELETE FROM vss_files_stt WHERE rowid = ?`, fileID)
+		_, _ = tx.Exec(`DELETE FROM vss_files_ocr WHERE rowid = ?`, fileID)
+		_, _ = tx.Exec(`DELETE FROM vss_files_stt WHERE rowid = ?`, fileID)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -464,7 +506,7 @@ func (s *Service) ReconcileInlineRefs(ctx context.Context, noteID int64, body st
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Delete existing inline refs for this note
 	if _, err := tx.Exec(`DELETE FROM files_refs WHERE note_id = ? AND ref_kind = ?`, noteID, string(RefKindInline)); err != nil {
@@ -493,7 +535,7 @@ func (s *Service) ReconcileInlineRefs(ctx context.Context, noteID int64, body st
 	if err != nil {
 		return nil, fmt.Errorf("query unreferenced pending: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
 		var fid int64
@@ -535,7 +577,7 @@ func (s *Service) CollectDeletableFilesAfterNoteDelete(ctx context.Context, note
 	if err != nil {
 		return nil, err
 	}
-	defer refRows.Close()
+	defer func() { _ = refRows.Close() }()
 
 	var fileIDs []int64
 	for refRows.Next() {
@@ -554,7 +596,7 @@ func (s *Service) CollectDeletableFilesAfterNoteDelete(ctx context.Context, note
 	if err != nil {
 		return nil, err
 	}
-	defer pendingRows.Close()
+	defer func() { _ = pendingRows.Close() }()
 	for pendingRows.Next() {
 		var fid int64
 		if err := pendingRows.Scan(&fid); err != nil {
@@ -573,7 +615,7 @@ func (s *Service) CollectDeletableFilesAfterNoteDelete(ctx context.Context, note
 		}
 		// If only this note references it, and there are no pending-inline notes keeping it alive
 		var pendingOwner *int64
-		s.DB.QueryRow(`SELECT pending_inline_note_id FROM files WHERE id = ?`, fid).Scan(&pendingOwner)
+		_ = s.DB.QueryRow(`SELECT pending_inline_note_id FROM files WHERE id = ?`, fid).Scan(&pendingOwner)
 		if refCount <= 1 && (pendingOwner == nil || *pendingOwner == noteID) {
 			deletable = append(deletable, fid)
 		}
@@ -594,8 +636,8 @@ func (s *Service) SoftDeleteFiles(fileIDs []int64) error {
 			return fmt.Errorf("soft delete file %d: %w", fid, err)
 		}
 		// Clean up vector embeddings for this file.
-		s.DB.Exec(`DELETE FROM vss_files_ocr WHERE rowid = ?`, fid)
-		s.DB.Exec(`DELETE FROM vss_files_stt WHERE rowid = ?`, fid)
+		_, _ = s.DB.Exec(`DELETE FROM vss_files_ocr WHERE rowid = ?`, fid)
+		_, _ = s.DB.Exec(`DELETE FROM vss_files_stt WHERE rowid = ?`, fid)
 		s.enqueueDelete(fid)
 	}
 	return nil
@@ -635,7 +677,7 @@ func (s *Service) DeleteReplicaTask(ctx context.Context, rt *jobs.RunContext) (s
 func (s *Service) RepairSweepTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	d := rt.DB
 	rows, err := d.Query(`
-		SELECT file_id, endpoint_id FROM file_s3
+		SELECT file_id, endpoint_id, retry_count FROM file_s3
 		WHERE state = 'upload_failed' AND (next_retry_at IS NULL OR next_retry_at <= ?)
 		ORDER BY next_retry_at ASC LIMIT 10`,
 		time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
@@ -643,22 +685,79 @@ func (s *Service) RepairSweepTask(ctx context.Context, rt *jobs.RunContext) (str
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
 
-	repaired := 0
+	// Collect first, repair after the cursor is closed: repairReplica
+	// runs DB loads and S3 I/O, which must never happen inside an open
+	// cursor (a single-connection database deadlocks on it, and a pooled
+	// one pins a connection across slow network calls).
+	type repairRow struct {
+		fileID     int64
+		endpointID string
+		retryCount int
+	}
+	var due []repairRow
 	for rows.Next() {
-		var fileID int64
-		var endpointID string
-		if err := rows.Scan(&fileID, &endpointID); err != nil {
+		var r repairRow
+		if err := rows.Scan(&r.fileID, &r.endpointID, &r.retryCount); err != nil {
+			_ = rows.Close()
 			return "", err
 		}
-		if _, err := s.repairReplica(ctx, fileID, endpointID); err != nil {
-			log.Printf("media: repair sweep %d/%s: %v", fileID, endpointID, err)
+		due = append(due, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return "", err
+	}
+	_ = rows.Close()
+
+	repaired := 0
+	for _, r := range due {
+		if _, err := s.repairReplica(ctx, r.fileID, r.endpointID); err != nil {
+			log.Printf("media: repair sweep %d/%s: %v", r.fileID, r.endpointID, err)
+			// Reschedule with backoff: without this, a permanently-failing
+			// row keeps its past-due next_retry_at, sits at the front of
+			// the LIMIT 10 selection forever, and starves every failure
+			// queued behind it.
+			s.rescheduleFailedRepair(r.fileID, r.endpointID, r.retryCount, err)
 			continue
 		}
 		repaired++
 	}
-	return fmt.Sprintf("Repaired %d replicas", repaired), rows.Err()
+	return fmt.Sprintf("Repaired %d replicas", repaired), nil
+}
+
+// repairBackoff returns the retry delay after the given failed attempt
+// count: exponential from one minute, capped at 24 hours.
+func repairBackoff(failedAttempts int) time.Duration {
+	shift := failedAttempts
+	if shift > 11 { // 1m<<11 ≈ 34h; clamp below instead
+		shift = 11
+	}
+	d := time.Minute << uint(shift)
+	if d > 24*time.Hour {
+		d = 24 * time.Hour
+	}
+	return d
+}
+
+// rescheduleFailedRepair pushes a failed repair's next attempt into the
+// future and records the cause, so the sweep picks other rows meanwhile.
+func (s *Service) rescheduleFailedRepair(fileID int64, endpointID string, retryCount int, cause error) {
+	causeStr := cause.Error()
+	if len(causeStr) > 500 {
+		causeStr = causeStr[:500]
+	}
+	now := time.Now().UTC()
+	nowStr := now.Format("2006-01-02T15:04:05.000Z")
+	nextStr := now.Add(repairBackoff(retryCount + 1)).Format("2006-01-02T15:04:05.000Z")
+	if _, err := s.DB.Exec(`
+		UPDATE file_s3 SET last_error = ?, last_attempt_at = ?, retry_count = retry_count + 1,
+		                  next_retry_at = ?, updated_at = ?
+		WHERE file_id = ? AND endpoint_id = ?`,
+		causeStr, nowStr, nextStr, nowStr, fileID, endpointID,
+	); err != nil {
+		log.Printf("media: repair sweep %d/%s: reschedule: %v", fileID, endpointID, err)
+	}
 }
 
 // PendingInlineCleanupTask deletes pending-inline files abandoned for >1 hour.
@@ -673,7 +772,7 @@ func (s *Service) PendingInlineCleanupTask(_ context.Context, rt *jobs.RunContex
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var fileIDs []int64
 	for rows.Next() {
@@ -763,7 +862,7 @@ func (s *Service) repairReplica(ctx context.Context, fileID int64, endpointID st
 	ctReader, cacheErr := s.Cache.Open(fileID, rec.CiphertextSHA256)
 	if cacheErr == nil {
 		ctData, err = io.ReadAll(ctReader)
-		ctReader.Close()
+		_ = ctReader.Close()
 		if err != nil {
 			return "", fmt.Errorf("read cache: %w", err)
 		}
@@ -778,7 +877,7 @@ func (s *Service) repairReplica(ctx context.Context, fileID int64, endpointID st
 				continue
 			}
 			ctData, err = io.ReadAll(body)
-			body.Close()
+			_ = body.Close()
 			if err == nil {
 				break
 			}
@@ -815,7 +914,7 @@ func (s *Service) deleteReplicas(ctx context.Context, fileID int64) (string, err
 	}
 
 	// Delete from cache
-	s.Cache.Delete(fileID, rec.CiphertextSHA256)
+	_ = s.Cache.Delete(fileID, rec.CiphertextSHA256)
 
 	// Delete from all endpoints
 	var deleted, failed int
@@ -824,14 +923,14 @@ func (s *Service) deleteReplicas(ctx context.Context, fileID int64) (string, err
 		now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 		if err != nil {
 			failed++
-			s.DB.Exec(`
+			_, _ = s.DB.Exec(`
 				UPDATE file_s3 SET state = ?, last_error = ?, last_attempt_at = ?, updated_at = ?
 				WHERE file_id = ? AND endpoint_id = ?`,
 				string(ReplicaStateDeleteFailed), err.Error(), now, now, fileID, ep.ID,
 			)
 		} else {
 			deleted++
-			s.DB.Exec(`
+			_, _ = s.DB.Exec(`
 				UPDATE file_s3 SET state = ?, last_success_at = ?, last_attempt_at = ?, updated_at = ?
 				WHERE file_id = ? AND endpoint_id = ?`,
 				string(ReplicaStateDeleted), now, now, now, fileID, ep.ID,
@@ -847,7 +946,9 @@ func (s *Service) enqueueRepair(fileID int64, endpointID, storageKey string, siz
 		return
 	}
 	payload := fmt.Sprintf(`{"file_id":%d,"endpoint_id":"%s"}`, fileID, endpointID)
-	s.EnqueueFunc("_media", "repair_file_replica", []byte(payload))
+	if _, err := s.EnqueueFunc("_media", "repair_file_replica", []byte(payload)); err != nil {
+		log.Printf("media: enqueue repair for file %d/%s: %v", fileID, endpointID, err)
+	}
 }
 
 func (s *Service) enqueueDelete(fileID int64) {
@@ -855,30 +956,8 @@ func (s *Service) enqueueDelete(fileID int64) {
 		return
 	}
 	payload := fmt.Sprintf(`{"file_id":%d}`, fileID)
-	s.EnqueueFunc("_media", "delete_file_replica", []byte(payload))
-}
-
-func sniffMIME(data []byte) string {
-	if len(data) == 0 {
-		return "application/octet-stream"
-	}
-	// Simple magic-byte detection
-	switch {
-	case len(data) >= 4 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
-		return "image/jpeg"
-	case len(data) >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47:
-		return "image/png"
-	case len(data) >= 6 && data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46:
-		return "image/gif"
-	case len(data) >= 12 && data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46 &&
-		data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50:
-		return "image/webp"
-	case len(data) >= 4 && data[0] == 0x25 && data[1] == 0x50 && data[2] == 0x44 && data[3] == 0x46:
-		return "application/pdf"
-	case len(data) >= 2 && data[0] == 0x50 && data[1] == 0x4B:
-		return "application/zip"
-	default:
-		return "application/octet-stream"
+	if _, err := s.EnqueueFunc("_media", "delete_file_replica", []byte(payload)); err != nil {
+		log.Printf("media: enqueue delete for file %d: %v", fileID, err)
 	}
 }
 
@@ -915,12 +994,12 @@ func (s *Service) DeleteUnknownS3Files(ctx context.Context) (*DeleteUnknownS3Fil
 	for rows.Next() {
 		var k string
 		if err := rows.Scan(&k); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, fmt.Errorf("scan known file: %w", err)
 		}
 		known[k] = true
 	}
-	rows.Close()
+	_ = rows.Close()
 
 	var totalDeleted int
 	var allErrors []string

@@ -6,16 +6,6 @@ import (
 	"testing"
 )
 
-// mockOCRClient implements llm.OCRer for testing.
-type mockOCRClient struct {
-	text string
-	err  error
-}
-
-func (m *mockOCRClient) RunOCR(_ []byte) (string, error) {
-	return m.text, m.err
-}
-
 // testOCRService creates a Service with minimal configuration for OCR tests.
 func testOCRService(t *testing.T) (*Service, *sql.DB) {
 	t.Helper()
@@ -163,7 +153,7 @@ func TestSaveOCRResultUpserts(t *testing.T) {
 
 	// Verify only one row
 	var count int
-	db.QueryRow(`SELECT COUNT(*) FROM files_ocr WHERE file_id = ?`, fileID).Scan(&count)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM files_ocr WHERE file_id = ?`, fileID).Scan(&count)
 	if count != 1 {
 		t.Errorf("expected 1 row after upsert, got %d", count)
 	}

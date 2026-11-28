@@ -125,7 +125,7 @@ func openTestMediaDB(t *testing.T) *db.DB {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 	return d
 }
 
@@ -252,12 +252,12 @@ func TestCreateFileMarksPerEndpointStates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	states := map[string]string{}
 	for rows.Next() {
 		var epid, state string
-		rows.Scan(&epid, &state)
+		_ = rows.Scan(&epid, &state)
 		states[epid] = state
 	}
 
@@ -433,7 +433,7 @@ func TestReadFileFallsBackToReplica(t *testing.T) {
 	}
 
 	// Delete cache to force replica fallback
-	svc.Cache.Delete(rec.ID, rec.CiphertextSHA256)
+	_ = svc.Cache.Delete(rec.ID, rec.CiphertextSHA256)
 
 	// Read back (should fetch from replica and re-cache)
 	var decrypted bytes.Buffer
@@ -576,7 +576,7 @@ func TestCanReadFileReturnsErrorWhenFileUnavailable(t *testing.T) {
 	}
 
 	// Delete cache AND the S3 objects to make file fully unavailable.
-	svc.Cache.Delete(rec.ID, rec.CiphertextSHA256)
+	_ = svc.Cache.Delete(rec.ID, rec.CiphertextSHA256)
 	// Remove from the fake store as well.
 	store := svc.Store.(*fakeReplicaStore)
 	store.mu.Lock()
@@ -614,7 +614,7 @@ func TestReadFileUnavailableFromAllReplicas(t *testing.T) {
 	}
 
 	// Delete cache and all S3 objects.
-	svc.Cache.Delete(rec.ID, rec.CiphertextSHA256)
+	_ = svc.Cache.Delete(rec.ID, rec.CiphertextSHA256)
 	store := svc.Store.(*fakeReplicaStore)
 	store.mu.Lock()
 	for k := range store.objects {
@@ -661,7 +661,7 @@ func TestReadFileCreatesOnlyOneCacheEntry(t *testing.T) {
 	// Cache path is stable — delete cache, read again (from replica),
 	// and verify cache is recreated at the same path.
 	cachePath := svc.Cache.PathFor(rec.ID, rec.CiphertextSHA256)
-	os.Remove(cachePath)
+	_ = os.Remove(cachePath)
 
 	var decrypted2 bytes.Buffer
 	_, err = svc.ReadFile(ctx, rec.ID, &decrypted2)
@@ -757,7 +757,7 @@ func TestReconcileInlineRefsClearsPendingState(t *testing.T) {
 
 	// Verify pending state is set
 	var pendingNoteID sql.NullInt64
-	svc.DB.QueryRow(`SELECT pending_inline_note_id FROM files WHERE id = ?`, rec.ID).Scan(&pendingNoteID)
+	_ = svc.DB.QueryRow(`SELECT pending_inline_note_id FROM files WHERE id = ?`, rec.ID).Scan(&pendingNoteID)
 	if !pendingNoteID.Valid || pendingNoteID.Int64 != noteID {
 		t.Error("expected pending_inline_note_id to be set")
 	}
@@ -773,14 +773,14 @@ func TestReconcileInlineRefsClearsPendingState(t *testing.T) {
 	}
 
 	// Pending state should now be cleared
-	svc.DB.QueryRow(`SELECT pending_inline_note_id FROM files WHERE id = ?`, rec.ID).Scan(&pendingNoteID)
+	_ = svc.DB.QueryRow(`SELECT pending_inline_note_id FROM files WHERE id = ?`, rec.ID).Scan(&pendingNoteID)
 	if pendingNoteID.Valid {
 		t.Error("expected pending_inline_note_id to be cleared after reconciliation")
 	}
 
 	// Verify inline ref exists
 	var refCount int
-	svc.DB.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ? AND ref_kind = 'inline'`,
+	_ = svc.DB.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ? AND ref_kind = 'inline'`,
 		noteID, rec.ID).Scan(&refCount)
 	if refCount != 1 {
 		t.Errorf("expected 1 inline ref, got %d", refCount)
@@ -816,7 +816,7 @@ func TestReconcileInlineRefsDeletesUnreferenced(t *testing.T) {
 
 	// File should be soft-deleted
 	var deletedAt sql.NullString
-	svc.DB.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, rec.ID).Scan(&deletedAt)
+	_ = svc.DB.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, rec.ID).Scan(&deletedAt)
 	if !deletedAt.Valid {
 		t.Error("expected unreferenced pending file to be soft-deleted")
 	}
@@ -835,7 +835,7 @@ func TestCollectDeletableFilesAfterNoteDelete(t *testing.T) {
 	// Create note B that also references the same file
 	res, _ = svc.DB.Exec(`INSERT INTO notes (title) VALUES ('note B')`)
 	noteBID, _ := res.LastInsertId()
-	svc.DB.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteBID, rec.ID)
+	_, _ = svc.DB.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteBID, rec.ID)
 
 	// Check deletable files for note A
 	deletable, err := svc.CollectDeletableFilesAfterNoteDelete(ctx, noteAID)
@@ -847,7 +847,7 @@ func TestCollectDeletableFilesAfterNoteDelete(t *testing.T) {
 	}
 
 	// Delete note B's ref
-	svc.DB.Exec(`DELETE FROM files_refs WHERE note_id = ? AND file_id = ?`, noteBID, rec.ID)
+	_, _ = svc.DB.Exec(`DELETE FROM files_refs WHERE note_id = ? AND file_id = ?`, noteBID, rec.ID)
 
 	// Now check again for note A
 	deletable, err = svc.CollectDeletableFilesAfterNoteDelete(ctx, noteAID)
@@ -907,7 +907,7 @@ func TestRepairRetriesUploadFailedReplica(t *testing.T) {
 
 	// Check backup state
 	var state string
-	svc.DB.QueryRow(`SELECT state FROM file_s3 WHERE file_id = ? AND endpoint_id = 'backup'`, rec.ID).Scan(&state)
+	_ = svc.DB.QueryRow(`SELECT state FROM file_s3 WHERE file_id = ? AND endpoint_id = 'backup'`, rec.ID).Scan(&state)
 	if state != string(ReplicaStateUploaded) {
 		t.Errorf("expected backup state uploaded, got %s", state)
 	}
@@ -928,7 +928,7 @@ func TestPendingInlineCleanupDeletesAbandonedFile(t *testing.T) {
 
 	// Set the pending_inline_at far in the past using Go's time format
 	pastTime := time.Now().UTC().Add(-2 * time.Hour).Format("2006-01-02T15:04:05.000Z")
-	svc.DB.Exec(`UPDATE files SET pending_inline_at = ? WHERE id = ?`, pastTime, rec.ID)
+	_, _ = svc.DB.Exec(`UPDATE files SET pending_inline_at = ? WHERE id = ?`, pastTime, rec.ID)
 
 	// Run cleanup
 	result, err := svc.PendingInlineCleanupTask(context.Background(), &jobs.RunContext{DB: svc.DB.DB})
@@ -939,7 +939,7 @@ func TestPendingInlineCleanupDeletesAbandonedFile(t *testing.T) {
 
 	// File should be soft-deleted
 	var deletedAt sql.NullString
-	svc.DB.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, rec.ID).Scan(&deletedAt)
+	_ = svc.DB.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, rec.ID).Scan(&deletedAt)
 	if !deletedAt.Valid {
 		t.Error("expected abandoned file to be soft-deleted")
 	}
@@ -966,25 +966,6 @@ func putFakeS3Object(t *testing.T, store *fakeReplicaStore, epID, key string, da
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.objects[epID+"/"+key] = data
-}
-
-// knownKeysFromDB returns the set of storage_key values in the files table.
-func knownKeysFromDB(t *testing.T, db *db.DB) []string {
-	t.Helper()
-	rows, err := db.Query(`SELECT storage_key FROM files WHERE deleted_at IS NULL`)
-	if err != nil {
-		t.Fatalf("query known keys: %v", err)
-	}
-	defer rows.Close()
-	var keys []string
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			t.Fatalf("scan known key: %v", err)
-		}
-		keys = append(keys, k)
-	}
-	return keys
 }
 
 func TestDeleteUnknownS3FilesKeepsKnownObjects(t *testing.T) {
