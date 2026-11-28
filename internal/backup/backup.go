@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -43,7 +42,13 @@ func NewService(db *sql.DB, store media.ReplicaStore, endpoints []media.Endpoint
 }
 
 // Run performs a full backup: safe snapshot → encrypt → upload to all S3 endpoints.
-// Returns the S3 key of the uploaded backup on success.
+// The bundle is built and encrypted through temp files with the chunked
+// streaming format, so peak memory stays bounded regardless of backup size
+// (the legacy in-memory path OOMed on multi-gigabyte instances).
+// Returns the S3 key of the uploaded backup on success. A partial upload
+// (some endpoints failed) still returns the key: the job succeeds, the
+// failure is logged per endpoint, and Purge's freshness gate keeps a
+// lagging endpoint's backups safe until it catches up.
 func (s *Service) Run(ctx context.Context) (string, error) {
 	log.Printf("backup: starting")
 	start := time.Now()
@@ -55,29 +60,40 @@ func (s *Service) Run(ctx context.Context) (string, error) {
 	}
 	log.Printf("backup: snapshot complete (%d bytes in %v)", len(snapshot), time.Since(start))
 
-	// Step 2: Build a self-contained backup bundle with the DB snapshot plus all
-	// active media ciphertext objects referenced by that snapshot.
+	// Step 2: Build a self-contained backup bundle (DB snapshot plus all
+	// active media ciphertext objects referenced by that snapshot) into a
+	// temp file, streaming one media object at a time.
 	bundleStart := time.Now()
-	bundle, mediaCount, err := s.buildBundle(ctx, snapshot)
+	bundlePath, mediaCount, err := s.buildBundleToPath(ctx, snapshot)
 	if err != nil {
 		return "", fmt.Errorf("bundle: %w", err)
 	}
-	log.Printf("backup: bundled %d media object(s) (%d bytes in %v)", mediaCount, len(bundle), time.Since(bundleStart))
+	defer func() { _ = os.Remove(bundlePath) }()
+	bundleSize := fileSize(bundlePath)
+	log.Printf("backup: bundled %d media object(s) (%d bytes in %v)", mediaCount, bundleSize, time.Since(bundleStart))
 
-	// Step 3: Encrypt with AES-256-GCM.
+	// Step 3: Encrypt with the chunked streaming format into another temp
+	// file (each chunk individually AES-256-GCM authenticated).
 	encStart := time.Now()
-	encrypted, err := Encrypt(bundle, s.Key)
+	encPath, err := s.encryptFileToPath(bundlePath)
 	if err != nil {
 		return "", fmt.Errorf("encrypt: %w", err)
 	}
-	log.Printf("backup: encrypted (%d bytes in %v)", len(encrypted), time.Since(encStart))
+	defer func() { _ = os.Remove(encPath) }()
+	log.Printf("backup: encrypted (%d bytes in %v)", fileSize(encPath), time.Since(encStart))
 
 	// Step 4: Upload to each configured S3 endpoint.
 	remoteKey := backupObjectKey(time.Now().UTC())
 	uploaded := 0
 	for _, ep := range s.Endpoints {
 		upStart := time.Now()
-		etag, err := s.Store.Put(ctx, ep, remoteKey, bytes.NewReader(encrypted), int64(len(encrypted)))
+		f, err := os.Open(encPath)
+		if err != nil {
+			log.Printf("backup: open encrypted bundle for %s: %v", ep.ID, err)
+			continue
+		}
+		etag, err := s.Store.Put(ctx, ep, remoteKey, f, fileSize(encPath))
+		_ = f.Close()
 		if err != nil {
 			log.Printf("backup: upload to %s failed: %v", ep.ID, err)
 			continue
@@ -89,9 +105,53 @@ func (s *Service) Run(ctx context.Context) (string, error) {
 	if uploaded == 0 {
 		return "", fmt.Errorf("all %d endpoint uploads failed", len(s.Endpoints))
 	}
+	if uploaded < len(s.Endpoints) {
+		log.Printf("backup: WARNING: uploaded to %d/%d endpoints — the failed endpoint(s) keep their existing backups until they catch up (purge is gated)",
+			uploaded, len(s.Endpoints))
+	}
 
 	log.Printf("backup: complete in %v (key=%s)", time.Since(start), remoteKey)
 	return remoteKey, nil
+}
+
+// fileSize returns the size of path, or 0 when it cannot be stated.
+func fileSize(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+
+// encryptFileToPath streams path through the chunked streaming encryptor
+// into a new temp file.
+func (s *Service) encryptFileToPath(path string) (string, error) {
+	src, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open plaintext bundle: %w", err)
+	}
+	defer func() { _ = src.Close() }()
+
+	dst, err := os.CreateTemp("", "mentis-backup-enc-*")
+	if err != nil {
+		return "", fmt.Errorf("create encrypted temp: %w", err)
+	}
+	dstPath := dst.Name()
+	if err := EncryptToWriterStream(src, dst, s.Key); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+		return "", err
+	}
+	if err := dst.Sync(); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+		return "", fmt.Errorf("sync encrypted temp: %w", err)
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return "", fmt.Errorf("close encrypted temp: %w", err)
+	}
+	return dstPath, nil
 }
 
 // Purge performs retention-based cleanup of old backups across all configured
@@ -100,6 +160,13 @@ func (s *Service) Run(ctx context.Context) (string, error) {
 //
 // Purge processes each endpoint independently — a failure on one endpoint does
 // not prevent cleanup on others.
+//
+// Freshness gate: an endpoint that does NOT hold the newest backup known to
+// any endpoint is skipped entirely. Run can partially fail (an endpoint was
+// down); if its stale copies were still purged by wall-clock age, a flaky
+// endpoint could be cleaned down to zero backups. Skipped endpoints keep
+// accumulating backups until a later Run catches them up, then one purge
+// reclaims the surplus.
 //
 // Returns a summary string describing how many backups were deleted on each
 // endpoint.
@@ -110,20 +177,48 @@ func (s *Service) Purge(ctx context.Context) (string, error) {
 	policy := DefaultRetentionPolicy()
 	now := time.Now().UTC()
 
-	var parts []string
-	totalDeleted := 0
-
+	// First pass: list every endpoint so the newest key is known before
+	// anything is deleted.
+	keysByEndpoint := make(map[string][]string, len(s.Endpoints))
+	listFailed := make(map[string]bool, len(s.Endpoints))
+	newestKey := ""
 	for _, ep := range s.Endpoints {
 		keys, err := s.Store.List(ctx, ep, "backups/")
 		if err != nil {
 			log.Printf("backup/purge: list on %s failed: %v", ep.ID, err)
+			listFailed[ep.ID] = true
+			continue
+		}
+		keysByEndpoint[ep.ID] = keys
+		for _, k := range keys {
+			if k > newestKey {
+				newestKey = k
+			}
+		}
+	}
+
+	var parts []string
+	totalDeleted := 0
+
+	for _, ep := range s.Endpoints {
+		if listFailed[ep.ID] {
 			parts = append(parts, fmt.Sprintf("%s: list error", ep.ID))
 			continue
 		}
+		keys := keysByEndpoint[ep.ID]
 
 		if len(keys) == 0 {
 			log.Printf("backup/purge: no backups found on %s", ep.ID)
 			parts = append(parts, fmt.Sprintf("%s: 0 found, 0 deleted", ep.ID))
+			continue
+		}
+
+		// Freshness gate: this endpoint missed the latest backup — its
+		// copies are the only ones it has, so nothing may be deleted.
+		if newestKey != "" && !containsKey(keys, newestKey) {
+			log.Printf("backup/purge: %s is missing the newest backup %s — skipping cleanup until it catches up (has %d backups)",
+				ep.ID, newestKey, len(keys))
+			parts = append(parts, fmt.Sprintf("%s: skipped (behind newest backup, %d kept)", ep.ID, len(keys)))
 			continue
 		}
 
@@ -147,6 +242,16 @@ func (s *Service) Purge(ctx context.Context) (string, error) {
 
 	log.Printf("backup/purge: complete in %v (%d total deleted)", time.Since(start), totalDeleted)
 	return fmt.Sprintf("Retention purge: %s", strings.Join(parts, "; ")), nil
+}
+
+// containsKey reports whether keys contains key.
+func containsKey(keys []string, key string) bool {
+	for _, k := range keys {
+		if k == key {
+			return true
+		}
+	}
+	return false
 }
 
 // Stats returns the total count and size of all backup objects across all
@@ -186,8 +291,8 @@ func (s *Service) snapshot() ([]byte, error) {
 		return nil, fmt.Errorf("create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
-	tmpFile.Close()
-	defer os.Remove(tmpPath)
+	_ = tmpFile.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
 
 	// Open the temp file as a plain SQLite database (no WAL, no VSS).
 	dstDB, err := sql.Open("sqlite3", tmpPath)
@@ -199,17 +304,17 @@ func (s *Service) snapshot() ([]byte, error) {
 	// Use a single connection from source and destination.
 	srcConn, err := s.DB.Conn(context.Background())
 	if err != nil {
-		dstDB.Close()
+		_ = dstDB.Close()
 		return nil, fmt.Errorf("acquire source connection: %w", err)
 	}
-	defer srcConn.Close()
+	defer func() { _ = srcConn.Close() }()
 
 	dstConn, err := dstDB.Conn(context.Background())
 	if err != nil {
-		dstDB.Close()
+		_ = dstDB.Close()
 		return nil, fmt.Errorf("acquire destination connection: %w", err)
 	}
-	defer dstConn.Close()
+	defer func() { _ = dstConn.Close() }()
 
 	// Execute the backup using raw SQLite connections.
 	err = srcConn.Raw(func(srcRaw interface{}) error {
@@ -226,11 +331,11 @@ func (s *Service) snapshot() ([]byte, error) {
 			// Step(-1) copies all remaining pages in a single call.
 			done, stepErr := bk.Step(-1)
 			if stepErr != nil {
-				bk.Finish()
+				_ = bk.Finish()
 				return fmt.Errorf("backup step: %w", stepErr)
 			}
 			if !done {
-				bk.Finish()
+				_ = bk.Finish()
 				return fmt.Errorf("backup: Step(-1) returned not done")
 			}
 
@@ -242,9 +347,10 @@ func (s *Service) snapshot() ([]byte, error) {
 	})
 
 	// Close connections so all data is flushed to the temp file.
-	dstConn.Close()
-	srcConn.Close()
-	dstDB.Close()
+	// Errors here surface as a broken snapshot read below.
+	_ = dstConn.Close()
+	_ = srcConn.Close()
+	_ = dstDB.Close()
 
 	if err != nil {
 		return nil, err

@@ -98,7 +98,7 @@ func openBackupTestDB(t *testing.T) *db.DB {
 	if err != nil {
 		t.Fatalf("open test db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 	return d
 }
 
@@ -145,14 +145,22 @@ func TestRunBundlesDatabaseAndMedia(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected uploaded backup object %s", remoteKey)
 	}
-	plaintext, err := Decrypt(encrypted, key)
-	if err != nil {
-		t.Fatalf("Decrypt: %v", err)
+
+	// New backups use the chunked streaming format: decrypt via the
+	// auto-detecting streaming path.
+	bundleTmp := filepath.Join(t.TempDir(), "decrypted-bundle.bin")
+	if err := DecryptToPath(ctx, bytes.NewReader(encrypted), key, bundleTmp); err != nil {
+		t.Fatalf("DecryptToPath: %v", err)
 	}
+	bundleFile, err := os.Open(bundleTmp)
+	if err != nil {
+		t.Fatalf("open decrypted bundle: %v", err)
+	}
+	defer func() { _ = bundleFile.Close() }()
 
 	restorePath := filepath.Join(t.TempDir(), "restored.db")
 	restoreStore := newFakeBackupStore()
-	result, err := RestorePayload(ctx, plaintext, restorePath, restoreStore, endpoints)
+	result, err := RestorePayload(ctx, bundleFile, restorePath, restoreStore, endpoints)
 	if err != nil {
 		t.Fatalf("RestorePayload: %v", err)
 	}
@@ -181,7 +189,7 @@ func TestRunBundlesDatabaseAndMedia(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open restored db: %v", err)
 	}
-	defer restoredDB.Close()
+	defer func() { _ = restoredDB.Close() }()
 
 	var fileCount int
 	if err := restoredDB.QueryRow(`SELECT COUNT(*) FROM files WHERE storage_key = ? AND deleted_at IS NULL`, rec.StorageKey).Scan(&fileCount); err != nil {
@@ -228,7 +236,7 @@ func TestRestorePayloadSupportsLegacyDatabaseBackups(t *testing.T) {
 	store := newFakeBackupStore()
 	endpoints := backupTestEndpoints()
 
-	result, err := RestorePayload(context.Background(), payload, outputPath, store, endpoints)
+	result, err := RestorePayload(context.Background(), bytes.NewReader(payload), outputPath, store, endpoints)
 	if err != nil {
 		t.Fatalf("RestorePayload: %v", err)
 	}

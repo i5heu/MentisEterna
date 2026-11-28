@@ -21,7 +21,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 
@@ -88,23 +87,33 @@ func main() {
 			continue
 		}
 
-		encrypted, err := io.ReadAll(rc)
-		rc.Close()
+		// Decrypt streaming (both the chunked format and the legacy
+		// one-shot format are auto-detected) into a temp file.
+		bundlePath, err := os.CreateTemp("", "mentis-restore-bundle-*")
 		if err != nil {
-			fmt.Printf("  read error: %v\n", err)
-			continue
+			fmt.Fprintf(os.Stderr, "Error: create temp file: %v\n", err)
+			_ = rc.Close()
+			os.Exit(1)
 		}
-		fmt.Printf("  downloaded %d bytes\n", len(encrypted))
-
-		// Decrypt.
-		plaintext, err := backup.Decrypt(encrypted, key)
-		if err != nil {
+		bundleTmpPath := bundlePath.Name()
+		_ = bundlePath.Close()
+		if err := backup.DecryptToPath(ctx, rc, key, bundleTmpPath); err != nil {
+			_ = rc.Close()
+			_ = os.Remove(bundleTmpPath)
 			fmt.Fprintf(os.Stderr, "Error: decrypt failed: %v\n", err)
 			fmt.Fprintf(os.Stderr, "The encryption key may be wrong or the backup may be corrupted.\n")
 			os.Exit(1)
 		}
+		_ = rc.Close()
+		defer func() { _ = os.Remove(bundleTmpPath) }()
 
-		result, err := backup.RestorePayload(ctx, plaintext, outputPath, store, endpoints)
+		bundleFile, err := os.Open(bundleTmpPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: reopen decrypted bundle: %v\n", err)
+			os.Exit(1)
+		}
+		result, err := backup.RestorePayload(ctx, bundleFile, outputPath, store, endpoints)
+		_ = bundleFile.Close()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: restore failed: %v\n", err)
 			os.Exit(1)
