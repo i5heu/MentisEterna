@@ -66,7 +66,7 @@ func (s *Server) handleAudioIngest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing file in form field 'file'", http.StatusBadRequest)
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	// Sniff the first bytes and reject non-audio uploads before any side effect.
 	var sniff [512]byte
@@ -234,7 +234,7 @@ func (s *Server) handleHandwrittenIngest(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "missing file in form field 'file'", http.StatusBadRequest)
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	// Sniff the first bytes and reject non-image uploads before any side effect.
 	var sniff [512]byte
@@ -324,7 +324,7 @@ func (s *Server) insertIngestNote(title string, parentID *int64) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.Exec(`INSERT INTO notes (title, parent_id, type) VALUES (?, ?, 'standard')`, title, parentID)
 	if err != nil {
@@ -448,7 +448,7 @@ func (s *Server) finalizeIngestNote(ctx context.Context, db *sql.DB, noteID int6
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := saveTags(tx, noteID, forced); err != nil {
 		return fmt.Errorf("ingest: save tags: %w", err)
 	}

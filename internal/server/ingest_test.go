@@ -29,11 +29,11 @@ func ingestMultipartBody(filename string, data []byte, extra map[string]string) 
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	part, _ := mw.CreateFormFile("file", filename)
-	part.Write(data)
+	_, _ = part.Write(data)
 	for k, v := range extra {
-		mw.WriteField(k, v)
+		_ = mw.WriteField(k, v)
 	}
-	mw.Close()
+	_ = mw.Close()
 	return mw.FormDataContentType(), &buf
 }
 

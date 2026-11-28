@@ -136,7 +136,7 @@ func (s *Server) relatedExclusionSet(id int64) (map[int64]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var childID int64
 		if err := rows.Scan(&childID); err != nil {

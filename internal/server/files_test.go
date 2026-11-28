@@ -23,7 +23,7 @@ func newTestServerWithMedia(t *testing.T) (*Server, *db.DB) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 
 	cacheDir := filepath.Join(t.TempDir(), "media-cache")
 	cfg := media.Config{
@@ -114,7 +114,7 @@ func createTestNoteWithSession(t *testing.T, s *Server) (int64, string) {
 	}
 	// Extract ID from response (simplified: we query DB)
 	var noteID int64
-	s.db.QueryRow(`SELECT id FROM notes ORDER BY id DESC LIMIT 1`).Scan(&noteID)
+	_ = s.db.QueryRow(`SELECT id FROM notes ORDER BY id DESC LIMIT 1`).Scan(&noteID)
 	return noteID, token
 }
 
@@ -123,8 +123,8 @@ func multipartBody(fieldName, filename, mime string, content []byte) (string, *b
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	part, _ := w.CreateFormFile(fieldName, filename)
-	part.Write(content)
-	w.Close()
+	_, _ = part.Write(content)
+	_ = w.Close()
 	return w.FormDataContentType(), &buf
 }
 
@@ -148,7 +148,7 @@ func TestUploadAttachmentCreatesAttachmentRef(t *testing.T) {
 
 	// Verify attachment ref exists in DB
 	var refCount int
-	s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND ref_kind = 'attachment'`, noteID).Scan(&refCount)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND ref_kind = 'attachment'`, noteID).Scan(&refCount)
 	if refCount != 1 {
 		t.Errorf("expected 1 attachment ref, got %d", refCount)
 	}
@@ -232,7 +232,7 @@ func TestServeFileRequiresAuth(t *testing.T) {
 	// Extract file ID from response
 	// For simplicity, query the DB
 	var fileID int64
-	s.db.QueryRow(`SELECT id FROM files ORDER BY id DESC LIMIT 1`).Scan(&fileID)
+	_ = s.db.QueryRow(`SELECT id FROM files ORDER BY id DESC LIMIT 1`).Scan(&fileID)
 
 	// Try to access without auth
 	req2 := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/file/%d/%d", noteID, fileID), nil)
@@ -294,7 +294,7 @@ func TestDeleteAttachmentRemovesOnlyThisNotesAttachmentRef(t *testing.T) {
 	wA := httptest.NewRecorder()
 	s.createNote(wA, reqA)
 	var noteAID int64
-	s.db.QueryRow(`SELECT id FROM notes WHERE title = 'note A'`).Scan(&noteAID)
+	_ = s.db.QueryRow(`SELECT id FROM notes WHERE title = 'note A'`).Scan(&noteAID)
 
 	// Upload file to note A
 	ct, body := multipartBody("file", "shared.pdf", "application/pdf", []byte("shared"))
@@ -309,12 +309,12 @@ func TestDeleteAttachmentRemovesOnlyThisNotesAttachmentRef(t *testing.T) {
 	}
 
 	var fileID int64
-	s.db.QueryRow(`SELECT id FROM files WHERE filename = 'shared.pdf'`).Scan(&fileID)
+	_ = s.db.QueryRow(`SELECT id FROM files WHERE filename = 'shared.pdf'`).Scan(&fileID)
 
 	// Create note B that also references the same file (via direct DB insert)
 	resB, _ := s.db.Exec(`INSERT INTO notes (title) VALUES ('note B')`)
 	noteBID, _ := resB.LastInsertId()
-	s.db.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteBID, fileID)
+	_, _ = s.db.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteBID, fileID)
 
 	// Delete attachment from note A only
 	req2 := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/notes/%d/files/%d", noteAID, fileID), nil)
@@ -328,21 +328,21 @@ func TestDeleteAttachmentRemovesOnlyThisNotesAttachmentRef(t *testing.T) {
 
 	// Note A's ref should be gone
 	var refCountA int
-	s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ?`, noteAID, fileID).Scan(&refCountA)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ?`, noteAID, fileID).Scan(&refCountA)
 	if refCountA != 0 {
 		t.Errorf("expected note A ref to be removed, got %d", refCountA)
 	}
 
 	// Note B's ref should still exist
 	var refCountB int
-	s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ?`, noteBID, fileID).Scan(&refCountB)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ?`, noteBID, fileID).Scan(&refCountB)
 	if refCountB != 1 {
 		t.Errorf("expected note B ref to remain, got %d", refCountB)
 	}
 
 	// File should NOT be soft-deleted (note B still references it)
 	var deletedAt interface{}
-	s.db.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, fileID).Scan(&deletedAt)
+	_ = s.db.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, fileID).Scan(&deletedAt)
 	if deletedAt != nil {
 		t.Error("file should not be soft-deleted while note B still references it")
 	}
@@ -385,7 +385,7 @@ func TestUploadAttachmentWithoutMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	s := &Server{db: d, mediaService: nil}
 	req := httptest.NewRequest(http.MethodPost, "/notes/1/files", nil)
@@ -413,7 +413,7 @@ func TestHandleFileOCRReturnsNotFoundWhenNoResult(t *testing.T) {
 
 	// Manually get file ID
 	var fileID int64
-	d.QueryRow(`SELECT id FROM files WHERE filename = 'no-ocr.txt'`).Scan(&fileID)
+	_ = d.QueryRow(`SELECT id FROM files WHERE filename = 'no-ocr.txt'`).Scan(&fileID)
 
 	// Request OCR for this file (should be 404 since no OCR was run)
 	req2 := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/files/%d/ocr", fileID), nil)
@@ -440,10 +440,10 @@ func TestHandleFileOCRReturnsResultWhenExists(t *testing.T) {
 
 	// Get file ID
 	var fileID int64
-	d.QueryRow(`SELECT id FROM files WHERE filename = 'ocr-me.png'`).Scan(&fileID)
+	_ = d.QueryRow(`SELECT id FROM files WHERE filename = 'ocr-me.png'`).Scan(&fileID)
 
 	// Manually insert OCR result
-	d.Exec(`INSERT INTO files_ocr (file_id, ocr_text, model) VALUES (?, ?, ?)`,
+	_, _ = d.Exec(`INSERT INTO files_ocr (file_id, ocr_text, model) VALUES (?, ?, ?)`,
 		fileID, "recognized text", "glm-ocr:latest")
 
 	// Request OCR

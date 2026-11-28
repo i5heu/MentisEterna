@@ -52,7 +52,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing file in form field 'file'", http.StatusBadRequest)
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	filename := header.Filename
 	if filename == "" {
@@ -128,7 +128,7 @@ func (s *Server) uploadInlineFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing file in form field 'file'", http.StatusBadRequest)
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	filename := header.Filename
 	if filename == "" {
@@ -429,7 +429,7 @@ func extractNoteAndFileID(path string) (int64, int64, bool) {
 // prematurely.
 func (s *Server) setLongWriteDeadline(w http.ResponseWriter) {
 	rc := http.NewResponseController(w)
-	rc.SetWriteDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 }
 
 // extractFileIDFromPath extracts the file ID from "/file/:noteID/:fileID"

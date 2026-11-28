@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -51,6 +52,10 @@ type Server struct {
 	mcpToken      string
 	mcpServer     *mcp.Server
 	mcpTunnel     *mcptunnel.Client
+	// chunkDoneMu serializes read-modify-write updates of
+	// upload_sessions.chunks_done (addChunkDone); without it two concurrent
+	// chunk uploads can each append to a stale snapshot and lose a chunk.
+	chunkDoneMu sync.Mutex
 }
 
 func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generator, autoTagger llm.AutoTagger, subtaskGen llm.SubTaskGenerator, ocrClient llm.OCRer, sttClient llm.STTer) *Server {
@@ -923,7 +928,7 @@ func (s *Server) handleReindexNotes(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query notes: %v", err)})
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var count int
 	for rows.Next() {
@@ -979,7 +984,7 @@ func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var count int
 	for rows.Next() {
@@ -1043,7 +1048,7 @@ func (s *Server) handleReindexSTT(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var count int
 	for rows.Next() {
@@ -1100,7 +1105,7 @@ func (s *Server) handleReindexAllOCR(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var count int
 	for rows.Next() {
@@ -1143,7 +1148,7 @@ func (s *Server) handleReindexAllSTT(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var count int
 	for rows.Next() {
@@ -1211,7 +1216,7 @@ func (s *Server) handlePrinterStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Close immediately - we only needed to verify connectivity.
-	prDev.Close()
+	_ = prDev.Close()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"connected":   true,

@@ -77,9 +77,9 @@ func TestWebSocketDeviceRouting(t *testing.T) {
 	s, _ := newTestServerWithMedia(t)
 	s.liveHub = newLiveHub()
 	connA, connB, connBob, _ := setupDeviceConns(t, s)
-	defer connA.Close()
-	defer connB.Close()
-	defer connBob.Close()
+	defer func() { _ = connA.Close() }()
+	defer func() { _ = connB.Close() }()
+	defer func() { _ = connBob.Close() }()
 
 	// alice-A -> alice-B: targeted unicast relay with opaque payload.
 	if err := connA.WriteJSON(liveMessage{
@@ -120,9 +120,9 @@ func TestWebSocketPresenceSync(t *testing.T) {
 	s, _ := newTestServerWithMedia(t)
 	s.liveHub = newLiveHub()
 	connA, connB, connBob, wsURL := setupDeviceConns(t, s)
-	defer connA.Close()
-	defer connB.Close()
-	defer connBob.Close()
+	defer func() { _ = connA.Close() }()
+	defer func() { _ = connB.Close() }()
+	defer func() { _ = connBob.Close() }()
 
 	// A fresh connection announcing its device (the reload scenario) must
 	// receive the current same-user registry as device.online snapshots —
@@ -136,7 +136,7 @@ func TestWebSocketPresenceSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial alice-C: %v", err)
 	}
-	defer connC.Close()
+	defer func() { _ = connC.Close() }()
 	requireLiveMessageType(t, connC, liveTypeReady)
 
 	if err := connC.WriteJSON(liveMessage{Type: liveTypeDeviceHello, DeviceID: "devC"}); err != nil {
@@ -168,8 +168,8 @@ func TestWebSocketDevicePresence(t *testing.T) {
 	s, _ := newTestServerWithMedia(t)
 	s.liveHub = newLiveHub()
 	connA, connB, connBob, _ := setupDeviceConns(t, s)
-	defer connB.Close()
-	defer connBob.Close()
+	defer func() { _ = connB.Close() }()
+	defer func() { _ = connBob.Close() }()
 
 	// Closing alice-A's socket unregisters devA and announces offline to
 	// same-user peers only.

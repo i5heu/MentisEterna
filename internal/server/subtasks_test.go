@@ -39,7 +39,7 @@ func TestGenerateSubTasksTaskAppendsAndBroadcasts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	gen := &stubSubTaskGenerator{title: "Title"}
 	s := New(d, ":0", nil, gen, nil, gen, nil, nil)
 	if err := notetype.Registry["task"].InitSchema(d.DB); err != nil {
@@ -47,7 +47,7 @@ func TestGenerateSubTasksTaskAppendsAndBroadcasts(t *testing.T) {
 	}
 
 	note := helperCreateNote(t, s, "Ship feature", "body context", nil)
-	if _, err := d.DB.Exec(`UPDATE notes SET type = 'task' WHERE id = ?`, note.ID); err != nil {
+	if _, err := d.Exec(`UPDATE notes SET type = 'task' WHERE id = ?`, note.ID); err != nil {
 		t.Fatalf("set note type: %v", err)
 	}
 
@@ -60,7 +60,7 @@ func TestGenerateSubTasksTaskAppendsAndBroadcasts(t *testing.T) {
 	if err := plugin.(notetype.ConfigSaver).SaveConfig(context.Background(), tx, 0, note.ID,
 		json.RawMessage(`{"status":"todo","description":"Make it work","subtasks":[{"label":"Duplicate","checked":false}]}`),
 	); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -73,7 +73,7 @@ func TestGenerateSubTasksTaskAppendsAndBroadcasts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	requireLiveMessageType(t, conn, liveTypeReady)
 
 	gen.suggestion = llm.SubTaskSuggestion{Subtasks: []llm.SubTaskItem{
@@ -106,11 +106,11 @@ func TestGenerateSubTasksTaskAppendsAndBroadcasts(t *testing.T) {
 	}
 
 	// The table holds the existing row plus the two appended ones, all unchecked.
-	rows, err := d.DB.Query(`SELECT label, checked FROM ct_task_subtasks WHERE note_id = ? ORDER BY id`, note.ID)
+	rows, err := d.Query(`SELECT label, checked FROM ct_task_subtasks WHERE note_id = ? ORDER BY id`, note.ID)
 	if err != nil {
 		t.Fatalf("query subtasks: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	type row struct {
 		label   string
 		checked int
@@ -148,7 +148,7 @@ func TestGenerateSubTasksTaskMissingNote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	gen := &stubSubTaskGenerator{title: "Title"}
 	s := New(d, ":0", nil, gen, nil, gen, nil, nil)
 

@@ -378,7 +378,7 @@ func (s *Server) searchNoteChunkHits(vecJSON string, allowedTypes []string) (map
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	scores := map[int64]*noteSearchScore{}
 	for rows.Next() {
@@ -424,7 +424,7 @@ func (s *Server) mergeAttachmentSearchHits(scores map[int64]*noteSearchScore, ve
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	fileDistByID := map[int64]float64{}
 	for rows.Next() {
@@ -467,7 +467,7 @@ func (s *Server) mergeAttachmentSearchHits(scores map[int64]*noteSearchScore, ve
 	if err != nil {
 		return nil
 	}
-	defer refRows.Close()
+	defer func() { _ = refRows.Close() }()
 
 	for refRows.Next() {
 		var noteID, fileID int64
@@ -587,7 +587,7 @@ func (s *Server) loadSearchSummaries(ids []int64) (map[int64]NoteSummary, error)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make(map[int64]NoteSummary, len(ids))
 	for rows.Next() {
@@ -661,7 +661,7 @@ func (s *Server) searchTagResults(query string, allowedTypes []string, exclude m
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	best := map[int64]literalMatch{}
 	order := 0
@@ -722,7 +722,7 @@ func (s *Server) searchTitleResults(query string, allowedTypes []string, exclude
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	best := map[int64]literalMatch{}
 	order := 0
@@ -834,7 +834,7 @@ func normalizeSearchText(s string) string {
 		return ""
 	}
 	parts := strings.FieldsFunc(s, func(r rune) bool {
-		return !(unicode.IsLetter(r) || unicode.IsNumber(r))
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 	})
 	return strings.Join(parts, " ")
 }
@@ -924,7 +924,7 @@ func isSubsequence(query, target string) bool {
 		return false
 	}
 	qi := 0
-	for _, r := range []rune(target) {
+	for _, r := range target {
 		if qi < len(queryRunes) && queryRunes[qi] == r {
 			qi++
 			if qi == len(queryRunes) {

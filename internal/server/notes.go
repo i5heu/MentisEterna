@@ -264,7 +264,7 @@ func loadNoteTagNames(d *sql.DB, refTable string, noteID int64) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
 		var name string
@@ -297,7 +297,7 @@ func loadAllKnownTags(d *sql.DB) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
 		var name string
@@ -348,7 +348,7 @@ func (s *Server) loadNoteAttachments(noteID int64) ([]NoteFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var files []NoteFile
 	for rows.Next() {
@@ -409,7 +409,7 @@ func (s *Server) listNotes(w http.ResponseWriter, _ *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	notes := []NoteSummary{}
 	for rows.Next() {
@@ -419,6 +419,10 @@ func (s *Server) listNotes(w http.ResponseWriter, _ *http.Request) {
 			return
 		}
 		notes = append(notes, n)
+	}
+	if err := rows.Err(); err != nil {
+		writeErr(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, notes)
 }
@@ -495,6 +499,48 @@ func singletonCheck(q interface {
 	return nil
 }
 
+// maxParentChainDepth caps parent-chain walks. Real trees are a few dozen
+// deep; the cap is defense in depth so corrupt data can never spin a
+// handler forever.
+const maxParentChainDepth = 1000
+
+// validateParentRef rejects note moves that would corrupt the tree: a note
+// cannot become its own parent, and its new parent must not be one of its
+// descendants — the parent chain of the candidate parent must never reach
+// the note being moved. Existing cycles in stored data are also refused.
+// Returns *notetype.BadRequestError so callers can map it to HTTP 400.
+func validateParentRef(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, noteID int64, parentID int64) error {
+	if parentID == noteID {
+		return &notetype.BadRequestError{Message: "a note cannot be its own parent"}
+	}
+	seen := make(map[int64]bool)
+	cur := parentID
+	for i := 0; i < maxParentChainDepth; i++ {
+		if cur == noteID {
+			return &notetype.BadRequestError{Message: "cannot move a note under itself or one of its descendants"}
+		}
+		if seen[cur] {
+			return &notetype.BadRequestError{Message: "parent chain is corrupt (cycle detected)"}
+		}
+		seen[cur] = true
+		var next sql.NullInt64
+		err := q.QueryRow(`SELECT parent_id FROM notes WHERE id = ?`, cur).Scan(&next)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // FK constraints own parent-existence errors
+		}
+		if err != nil {
+			return err
+		}
+		if !next.Valid {
+			return nil // reached a root without passing the note: safe
+		}
+		cur = next.Int64
+	}
+	return &notetype.BadRequestError{Message: "parent chain too deep"}
+}
+
 // createNoteCore creates a note with its body, plugin config, and tags, plus
 // every post-creation side effect (recipe classification, media
 // reconciliation, embedding/title/auto-tag jobs, live notification). Invalid
@@ -521,7 +567,7 @@ func (s *Server) createNoteCore(in createNoteInput) (NoteDetail, error) {
 	if err != nil {
 		return NoteDetail{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Singleton note types (one per app) — checked inside the transaction.
 	if err := singletonCheck(tx, in.Type, 0); err != nil {
@@ -670,7 +716,7 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Singleton note types (one per app) — the note itself is excluded so
 	// an existing singleton note can still be edited.
@@ -682,6 +728,20 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, err)
 		return
+	}
+
+	// Tree integrity: refuse self-parenting and cycles (checked inside the
+	// transaction so the walk and the UPDATE see the same state).
+	if in.ParentID != nil {
+		if err := validateParentRef(tx, id, *in.ParentID); err != nil {
+			var badReq *notetype.BadRequestError
+			if errors.As(err, &badReq) {
+				http.Error(w, badReq.Error(), http.StatusBadRequest)
+				return
+			}
+			writeErr(w, err)
+			return
+		}
 	}
 
 	if in.HighPrivate != nil {
@@ -793,7 +853,7 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request) {
 		if rowsErr := rows.Err(); rowsErr != nil {
 			log.Printf("live: list child ids for note %d delete: %v", id, rowsErr)
 		}
-		rows.Close()
+		_ = rows.Close()
 	} else {
 		log.Printf("live: query child ids for note %d delete: %v", id, err)
 	}
@@ -947,7 +1007,12 @@ func (s *Server) getNoteAncestors(w http.ResponseWriter, r *http.Request) {
 
 	var chain []NoteSummary
 	cur := id
-	for {
+	seen := make(map[int64]bool)
+	for i := 0; i < maxParentChainDepth; i++ {
+		if seen[cur] {
+			break // corrupt tree (cycle): stop instead of spinning forever
+		}
+		seen[cur] = true
 		n, err := scanSummary(s.db.QueryRow(noteSelectSQL+` WHERE n.id = ?`, cur))
 		if errors.Is(err, sql.ErrNoRows) {
 			break
@@ -1013,7 +1078,7 @@ func (s *Server) getNoteChildren(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	children := []ChildNote{}
 	for rows.Next() {
@@ -1034,6 +1099,10 @@ func (s *Server) getNoteChildren(w http.ResponseWriter, r *http.Request) {
 			cn.Attachments = atts
 		}
 		children = append(children, cn)
+	}
+	if err := rows.Err(); err != nil {
+		writeErr(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, children)
 }
@@ -1062,7 +1131,7 @@ func (s *Server) getNoteHistory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	updates := []NoteUpdate{}
 	for rows.Next() {
@@ -1072,6 +1141,10 @@ func (s *Server) getNoteHistory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updates = append(updates, u)
+	}
+	if err := rows.Err(); err != nil {
+		writeErr(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, updates)
 }
@@ -1724,7 +1797,7 @@ func (s *Server) generateAndPersistAutoTagsWithActiveLease(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := saveAutoTags(tx, noteID, filtered); err != nil {
 		return nil, fmt.Errorf("auto tags: save: %w", err)
 	}
@@ -1796,13 +1869,13 @@ func (s *Server) refreshAllAutoTagsTask(_ context.Context, rt *jobs.RunContext) 
 	for rows.Next() {
 		var noteID int64
 		if err := rows.Scan(&noteID); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return "", fmt.Errorf("refresh_all_auto_tags: scan note id: %w", err)
 		}
 		noteIDs = append(noteIDs, noteID)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
+		_ = rows.Close()
 		return "", fmt.Errorf("refresh_all_auto_tags: iterate notes: %w", err)
 	}
 	if err := rows.Close(); err != nil {
@@ -1905,7 +1978,7 @@ func (s *Server) handleTags(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var names []string
 	for rows.Next() {
@@ -1915,6 +1988,10 @@ func (s *Server) handleTags(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		writeErr(w, err)
+		return
 	}
 	if names == nil {
 		names = []string{}

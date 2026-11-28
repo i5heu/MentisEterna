@@ -52,8 +52,8 @@ func seedChunkedRaceFixture(t *testing.T, s *Server) (noteID int64, uploadID str
 	var chunkBuf bytes.Buffer
 	mw := multipart.NewWriter(&chunkBuf)
 	part, _ := mw.CreateFormFile("chunk", "chunk")
-	part.Write([]byte("hello "))
-	mw.Close()
+	_, _ = part.Write([]byte("hello "))
+	_ = mw.Close()
 	chunkReq := httptest.NewRequest(http.MethodPost,
 		fmt.Sprintf("/notes/%d/chunked/%s/chunk?index=0", noteID, startResp.UploadID), &chunkBuf)
 	chunkReq.Header.Set("Content-Type", mw.FormDataContentType())

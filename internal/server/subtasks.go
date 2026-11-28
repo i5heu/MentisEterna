@@ -70,7 +70,7 @@ func (s *Server) generateAndPersistSubTasks(ctx context.Context, db *sql.DB, not
 	if err != nil {
 		return 0, fmt.Errorf("generate_subtasks: load existing subtasks: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	existing := map[string]bool{}
 	existingOrder := []string{}
 	for rows.Next() {

@@ -52,17 +52,17 @@ func TestWebSocketEditSyncRelay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial alice-A: %v", err)
 	}
-	defer aliceA.Close()
+	defer func() { _ = aliceA.Close() }()
 	aliceB, _, err := dialLiveWebSocket(t, wsURL, aliceTokenB, httpServer.URL)
 	if err != nil {
 		t.Fatalf("dial alice-B: %v", err)
 	}
-	defer aliceB.Close()
+	defer func() { _ = aliceB.Close() }()
 	bob, _, err := dialLiveWebSocket(t, wsURL, bobToken, httpServer.URL)
 	if err != nil {
 		t.Fatalf("dial bob: %v", err)
 	}
-	defer bob.Close()
+	defer func() { _ = bob.Close() }()
 
 	// Drain initial live.ready from each connection.
 	requireLiveMessageType(t, aliceA, liveTypeReady)
@@ -144,17 +144,17 @@ func TestWebSocketEditBodyRelay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial alice-A: %v", err)
 	}
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB, _, err := dialLiveWebSocket(t, wsURL, aliceB, httpServer.URL)
 	if err != nil {
 		t.Fatalf("dial alice-B: %v", err)
 	}
-	defer connB.Close()
+	defer func() { _ = connB.Close() }()
 	connBob, _, err := dialLiveWebSocket(t, wsURL, bob, httpServer.URL)
 	if err != nil {
 		t.Fatalf("dial bob: %v", err)
 	}
-	defer connBob.Close()
+	defer func() { _ = connBob.Close() }()
 
 	requireLiveMessageType(t, connA, liveTypeReady)
 	requireLiveMessageType(t, connB, liveTypeReady)

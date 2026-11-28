@@ -83,7 +83,12 @@ func LoadDocument(db *sql.DB, noteID int64) (Document, error) {
 func LoadPathSegments(db *sql.DB, noteID int64) ([]string, error) {
 	var chain []string
 	cur := noteID
-	for {
+	seen := make(map[int64]bool)
+	for i := 0; i < 1000; i++ {
+		if seen[cur] {
+			break // corrupt tree (cycle): stop instead of spinning forever
+		}
+		seen[cur] = true
 		var title string
 		var parentID sql.NullInt64
 		if err := db.QueryRow(`SELECT title, parent_id FROM notes WHERE id = ?`, cur).Scan(&title, &parentID); err != nil {
@@ -165,7 +170,7 @@ func ReplaceNoteIndex(db *sql.DB, embedder llm.Embedder, doc Document) (int, err
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	if err := deleteNoteIndexTx(tx, doc.NoteID); err != nil {
 		return 0, err
@@ -206,7 +211,7 @@ func DeleteNoteIndex(db *sql.DB, noteID int64) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := deleteNoteIndexTx(tx, noteID); err != nil {
 		return err
 	}
@@ -245,7 +250,7 @@ func loadTags(db *sql.DB, noteID int64) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var tags []string
 	for rows.Next() {

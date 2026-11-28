@@ -90,12 +90,12 @@ func nearestPromptInSubtree(db *sql.DB, noteID int64) (*PromptRef, error) {
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return nil, err
 			}
 			childIDs = append(childIDs, id)
 		}
-		rows.Close()
+		_ = rows.Close()
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
@@ -123,7 +123,7 @@ func promptChildren(db *sql.DB, parentID int64) (*promptScan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rss: scope: prompts of %d: %w", parentID, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	scan := &promptScan{}
 	for rows.Next() {
 		var p PromptRef
@@ -157,7 +157,13 @@ func promptAmongChildren(db *sql.DB, nodeID int64) (*PromptRef, string, error) {
 func ancestorChain(db *sql.DB, noteID int64) ([]int64, error) {
 	var chain []int64
 	current := noteID
-	for {
+	seen := make(map[int64]bool)
+	for i := 0; i < 1000; i++ {
+		if seen[current] {
+			// Corrupt tree (cycle): stop instead of spinning forever.
+			return chain, nil
+		}
+		seen[current] = true
 		var parent sql.NullInt64
 		err := db.QueryRow(`SELECT parent_id FROM notes WHERE id = ?`, current).Scan(&parent)
 		if err == sql.ErrNoRows {
@@ -171,6 +177,7 @@ func ancestorChain(db *sql.DB, noteID int64) ([]int64, error) {
 		chain = append(chain, parent.Int64)
 		current = parent.Int64
 	}
+	return chain, nil
 }
 
 // noteBody reads the current body of a note (latest updates row).

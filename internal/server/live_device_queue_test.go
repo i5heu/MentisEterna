@@ -179,7 +179,7 @@ func newDeviceQueueTestServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatalf("open in-memory db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 	return New(d, ":0", nil, nil, nil, nil, nil, nil)
 }
 
@@ -212,7 +212,7 @@ func TestDeviceQueueOfflineDelivery(t *testing.T) {
 	s, tokA, tokB, _, _, wsURL := setupQueuePair(t)
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	// Give the hub time to register devB before tearing it down.
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
@@ -239,7 +239,7 @@ func TestDeviceQueueOfflineDelivery(t *testing.T) {
 	// devB reconnects: it gets the message (plus the presence snapshot) in
 	// FIFO order, with the queue id it needs to ack.
 	connB2 := dialQueueDevice(t, wsURL, tokB, "devB")
-	defer connB2.Close()
+	defer func() { _ = connB2.Close() }()
 	readUntilLive(t, connB2, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devA"
 	}, "devB presence snapshot of devA")
@@ -267,7 +267,7 @@ func TestDeviceQueueAckRedelivery(t *testing.T) {
 	s, tokA, tokB, _, _, wsURL := setupQueuePair(t)
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
@@ -298,7 +298,7 @@ func TestDeviceQueueAckRedelivery(t *testing.T) {
 	// Second reconnect: same row, delivered again (watermark is per
 	// connection, so the fresh connection re-receives everything unacked).
 	connB3 := dialQueueDevice(t, wsURL, tokB, "devB")
-	defer connB3.Close()
+	defer func() { _ = connB3.Close() }()
 	second := readUntilLive(t, connB3, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceMsg && m.QueueID == queued.QueueID
 	}, "redelivery after reconnect")
@@ -324,7 +324,7 @@ func TestDeviceQueueAckRedelivery(t *testing.T) {
 		t.Fatalf("close devB3: %v", err)
 	}
 	connB4 := dialQueueDevice(t, wsURL, tokB, "devB")
-	defer connB4.Close()
+	defer func() { _ = connB4.Close() }()
 	readUntilLive(t, connB4, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devA"
 	}, "devB4 presence snapshot of devA")
@@ -336,7 +336,7 @@ func TestDeviceQueueFIFOOrder(t *testing.T) {
 	s, tokA, tokB, _, _, wsURL := setupQueuePair(t)
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
@@ -358,7 +358,7 @@ func TestDeviceQueueFIFOOrder(t *testing.T) {
 	}
 
 	connB2 := dialQueueDevice(t, wsURL, tokB, "devB")
-	defer connB2.Close()
+	defer func() { _ = connB2.Close() }()
 	var lastID int64
 	for i, want := range []string{"fifo-1", "fifo-2", "fifo-3"} {
 		msg := readUntilLive(t, connB2, 3*time.Second, func(m liveMessage) bool {
@@ -379,9 +379,9 @@ func TestDeviceQueueCrossUserRefused(t *testing.T) {
 	s, tokA, _, tokBob, _, wsURL := setupQueuePair(t)
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connBob := dialQueueDevice(t, wsURL, tokBob, "devBob")
-	defer connBob.Close()
+	defer func() { _ = connBob.Close() }()
 
 	// bob → alice's device: same refusal as an unknown device (no oracle for
 	// which ids exist under other accounts).
@@ -406,7 +406,7 @@ func TestDeviceQueueTTLExpiry(t *testing.T) {
 	s, tokA, tokB, _, _, wsURL := setupQueuePair(t)
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
@@ -427,7 +427,7 @@ func TestDeviceQueueTTLExpiry(t *testing.T) {
 	// Reconnect: nothing is delivered (expired rows are skipped), and the
 	// sweeper reclaims the row.
 	connB2 := dialQueueDevice(t, wsURL, tokB, "devB")
-	defer connB2.Close()
+	defer func() { _ = connB2.Close() }()
 	readUntilLive(t, connB2, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devA"
 	}, "devB presence snapshot of devA")
@@ -450,7 +450,7 @@ func TestDeviceQueueMessageCap(t *testing.T) {
 	s, tokA, tokB, _, _, wsURL := setupQueuePair(t)
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
@@ -482,7 +482,7 @@ func TestDevicePairingNotQueued(t *testing.T) {
 	s, tokA, tokB, _, _, wsURL := setupQueuePair(t)
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
@@ -523,9 +523,9 @@ func TestDeviceQueueOnlineDeliveredUntilAck(t *testing.T) {
 	s, tokA, tokB, _, _, wsURL := setupQueuePair(t)
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
-	defer connB.Close()
+	defer func() { _ = connB.Close() }()
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
 	}, "devA sees devB online")
@@ -577,7 +577,7 @@ func TestDeviceQueueAckGuard(t *testing.T) {
 	s, tokA, tokB, tokBob, _, wsURL := setupQueuePair(t)
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
@@ -587,7 +587,7 @@ func TestDeviceQueueAckGuard(t *testing.T) {
 	}
 	waitDeviceOffline(t, connA, "devB")
 	connBob := dialQueueDevice(t, wsURL, tokBob, "devBob")
-	defer connBob.Close()
+	defer func() { _ = connBob.Close() }()
 
 	sendDeviceMsg(t, connA, "devB", liveDeviceChannelTeleport, "guard-1", "cmid-1")
 	queued := readDeviceStatusFor(t, connA, "cmid-1", liveDeviceStatusQueued)
@@ -609,7 +609,7 @@ func TestDevicesEndpoint(t *testing.T) {
 	_ = httpServer
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
@@ -619,7 +619,7 @@ func TestDevicesEndpoint(t *testing.T) {
 	}
 	waitDeviceOffline(t, connA, "devB")
 	connBob := dialQueueDevice(t, wsURL, tokBob, "devBob")
-	defer connBob.Close()
+	defer func() { _ = connBob.Close() }()
 	// bob's hello is processed asynchronously — wait for the registry row
 	// before asserting the endpoint output.
 	waitForRegistryEntry(t, s, "bob", "devBob")
@@ -678,7 +678,7 @@ func TestDevicePresenceCarriesQueuedCount(t *testing.T) {
 	_ = s // presence counts are asserted from the wire, not the DB
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
@@ -698,7 +698,7 @@ func TestDevicePresenceCarriesQueuedCount(t *testing.T) {
 	// messages... to its peers (broadcast excludes the announcer, so read it
 	// on devA).
 	connB2 := dialQueueDevice(t, wsURL, tokB, "devB")
-	defer connB2.Close()
+	defer func() { _ = connB2.Close() }()
 	online := readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
 	}, "devA sees devB back online")
@@ -784,7 +784,7 @@ func TestDeviceQueueSurvivesServerRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen db: %v", err)
 	}
-	t.Cleanup(func() { d2.Close() })
+	t.Cleanup(func() { _ = d2.Close() })
 	s2 := New(d2, ":0", nil, nil, nil, nil, nil, nil)
 	tokB2, _, err := s2.db.CreateSession("alice")
 	if err != nil {
@@ -793,7 +793,7 @@ func TestDeviceQueueSurvivesServerRestart(t *testing.T) {
 	_, wsURL2 := newLiveTestHTTPServer(t, s2)
 
 	connB2 := dialQueueDevice(t, wsURL2, tokB2, "devB")
-	defer connB2.Close()
+	defer func() { _ = connB2.Close() }()
 	msg := readUntilLive(t, connB2, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceMsg
 	}, "queued message after restart")
@@ -811,7 +811,7 @@ func TestDeviceQueueLargeBacklogDrainsInOrder(t *testing.T) {
 	_ = s
 
 	connA := dialQueueDevice(t, wsURL, tokA, "devA")
-	defer connA.Close()
+	defer func() { _ = connA.Close() }()
 	connB := dialQueueDevice(t, wsURL, tokB, "devB")
 	readUntilLive(t, connA, 3*time.Second, func(m liveMessage) bool {
 		return m.Type == liveTypeDeviceOnline && m.DeviceID == "devB"
@@ -832,7 +832,7 @@ func TestDeviceQueueLargeBacklogDrainsInOrder(t *testing.T) {
 	}
 
 	connB2 := dialQueueDevice(t, wsURL, tokB, "devB")
-	defer connB2.Close()
+	defer func() { _ = connB2.Close() }()
 	last := int64(0)
 	for i := 0; i < backlog; i++ {
 		msg := readUntilLive(t, connB2, 5*time.Second, func(m liveMessage) bool {

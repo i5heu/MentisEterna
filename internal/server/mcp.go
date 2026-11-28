@@ -181,26 +181,26 @@ func (s *Server) mcpAuthorized(r *http.Request) bool {
 
 // mcpTodo is the wire representation of a task note in MCP tool results.
 type mcpTodo struct {
-	NoteID         int64          `json:"note_id"`
-	Title          string         `json:"title"`
-	Status         string         `json:"status"`
-	Priority       int            `json:"priority"`
-	Difficulty     int            `json:"difficulty"`
-	Fun            int            `json:"fun"`
-	Description    string         `json:"description"`
-	Body           string         `json:"body,omitempty"`
-	DueDate        string         `json:"due_date"`
-	TimeEstimation string         `json:"time_estimation"`
-	TimeUsed       string         `json:"time_used"`
-	Recurring      string         `json:"recurring"`
-	CompletedAt    string         `json:"completed_at"`
-	SubtasksDone   int            `json:"subtasks_done"`
-	SubtasksTotal  int            `json:"subtasks_total"`
-	Subtasks       []mcpSubtask   `json:"subtasks,omitempty"`
-	CreatedAt      string         `json:"created_at"`
-	UpdatedAt      string         `json:"updated_at"`
-	ParentID       int64          `json:"parent_id"`
-	Tags           []string       `json:"tags,omitempty"`
+	NoteID         int64        `json:"note_id"`
+	Title          string       `json:"title"`
+	Status         string       `json:"status"`
+	Priority       int          `json:"priority"`
+	Difficulty     int          `json:"difficulty"`
+	Fun            int          `json:"fun"`
+	Description    string       `json:"description"`
+	Body           string       `json:"body,omitempty"`
+	DueDate        string       `json:"due_date"`
+	TimeEstimation string       `json:"time_estimation"`
+	TimeUsed       string       `json:"time_used"`
+	Recurring      string       `json:"recurring"`
+	CompletedAt    string       `json:"completed_at"`
+	SubtasksDone   int          `json:"subtasks_done"`
+	SubtasksTotal  int          `json:"subtasks_total"`
+	Subtasks       []mcpSubtask `json:"subtasks,omitempty"`
+	CreatedAt      string       `json:"created_at"`
+	UpdatedAt      string       `json:"updated_at"`
+	ParentID       int64        `json:"parent_id"`
+	Tags           []string     `json:"tags,omitempty"`
 }
 
 type mcpSubtask struct {
@@ -312,7 +312,7 @@ func (s *Server) mcpListTodos(ctx context.Context, args json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	todos := []mcpTodo{}
 	for rows.Next() {
@@ -403,7 +403,7 @@ func (s *Server) mcpAttachSubtasks(t *mcpTodo) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	t.Subtasks = []mcpSubtask{}
 	checked := 0
@@ -480,19 +480,19 @@ func (s *Server) mcpAddTodo(ctx context.Context, args json.RawMessage) (any, err
 	}
 
 	customData, err := json.Marshal(map[string]any{
-		"status":                               "todo",
-		"difficulty":                           difficulty,
-		"fun":                                  0,
-		"priority":                             priority,
-		"description":                          strings.TrimSpace(p.Description),
-		"due_date":                             p.DueDate,
-		"time_estimation":                      "",
-		"time_used":                            "",
-		"recurring":                            "none",
-		"recurring_days":                       0,
-		"completed_at":                         "",
+		"status":                                 "todo",
+		"difficulty":                             difficulty,
+		"fun":                                    0,
+		"priority":                               priority,
+		"description":                            strings.TrimSpace(p.Description),
+		"due_date":                               p.DueDate,
+		"time_estimation":                        "",
+		"time_used":                              "",
+		"recurring":                              "none",
+		"recurring_days":                         0,
+		"completed_at":                           "",
 		"pending_does_not_force_daily_inclusion": false,
-		"subtasks":                             subtasks,
+		"subtasks":                               subtasks,
 	})
 	if err != nil {
 		return nil, err

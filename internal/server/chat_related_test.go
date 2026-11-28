@@ -38,7 +38,7 @@ func newChatStubServer(t *testing.T, answer string) *chatStubServer {
 		stub.requests = append(stub.requests, string(body))
 		stub.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, answer)
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, answer)
 	}))
 	t.Cleanup(stub.server.Close)
 	return stub

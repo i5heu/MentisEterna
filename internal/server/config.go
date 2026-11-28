@@ -52,7 +52,6 @@ func loadServerConfig(addr string) serverConfig {
 		fallbackBaseURL := defaultPublicBaseURL(addr, tlsEnabled)
 		log.Printf("server: invalid public_base_url=%q, falling back to %s", baseURL, fallbackBaseURL)
 		parsed, _ = url.Parse(fallbackBaseURL)
-		baseURL = fallbackBaseURL
 	}
 	parsed.Path = ""
 	parsed.RawPath = ""

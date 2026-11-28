@@ -96,7 +96,7 @@ func newTestServerWithEmbedder(t *testing.T) *Server {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 
 	// If vector search is unavailable, we can't test search.
 	if !d.VSSAvailable() {
@@ -144,7 +144,7 @@ func TestGenerateAndPersistAutoTagsCreatesAndSeparatesTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	gen := &stubAutoTagGenerator{
 		suggestion: llm.AutoTagSuggestion{
@@ -190,7 +190,7 @@ func TestHandleAutoTagsRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	gen := &stubAutoTagGenerator{
 		suggestion: llm.AutoTagSuggestion{NewTags: []string{"roadmap"}},
@@ -221,7 +221,7 @@ func TestSearchFindsAutoTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 	if !d.VSSAvailable() {
 		t.Skip("sqlite-vec extension not available (vec0 missing)")
 	}
@@ -837,7 +837,7 @@ func TestSearchAfterDeleteDoesNotReturnNote(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.searchNotes(w, r)
 	var results []SearchResult
-	json.NewDecoder(w.Body).Decode(&results)
+	_ = json.NewDecoder(w.Body).Decode(&results)
 
 	found := false
 	for _, sr := range results {
@@ -1391,7 +1391,7 @@ func TestUpdateNoteConvertsPendingInlineToInlineRef(t *testing.T) {
 	s.createNote(w, req)
 
 	var noteID int64
-	s.db.QueryRow(`SELECT id FROM notes ORDER BY id DESC LIMIT 1`).Scan(&noteID)
+	_ = s.db.QueryRow(`SELECT id FROM notes ORDER BY id DESC LIMIT 1`).Scan(&noteID)
 
 	// Upload an inline file
 	ct, mpBody := multipartBody("file", "ref-me.txt", "text/plain", []byte("ref me"))
@@ -1402,7 +1402,7 @@ func TestUpdateNoteConvertsPendingInlineToInlineRef(t *testing.T) {
 	s.uploadInlineFile(w2, req2)
 
 	var fileID int64
-	s.db.QueryRow(`SELECT id FROM files WHERE filename = 'ref-me.txt'`).Scan(&fileID)
+	_ = s.db.QueryRow(`SELECT id FROM files WHERE filename = 'ref-me.txt'`).Scan(&fileID)
 
 	// Now update the note to reference the file in its body
 	updatedBody := fmt.Sprintf(`{"title":"test","body":"see [file](/file/%d/%d)"}`, noteID, fileID)
@@ -1418,14 +1418,14 @@ func TestUpdateNoteConvertsPendingInlineToInlineRef(t *testing.T) {
 
 	// Verify inline ref exists and pending state is cleared
 	var refCount int
-	s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ? AND ref_kind = 'inline'`,
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ? AND ref_kind = 'inline'`,
 		noteID, fileID).Scan(&refCount)
 	if refCount != 1 {
 		t.Errorf("expected 1 inline ref, got %d", refCount)
 	}
 
 	var pendingNoteID *int64
-	s.db.QueryRow(`SELECT pending_inline_note_id FROM files WHERE id = ?`, fileID).Scan(&pendingNoteID)
+	_ = s.db.QueryRow(`SELECT pending_inline_note_id FROM files WHERE id = ?`, fileID).Scan(&pendingNoteID)
 	if pendingNoteID != nil {
 		t.Error("expected pending_inline_note_id to be cleared")
 	}
@@ -1444,7 +1444,7 @@ func TestUpdateNoteDeletesUnusedPendingInlineFiles(t *testing.T) {
 	s.createNote(w, req)
 
 	var noteID int64
-	s.db.QueryRow(`SELECT id FROM notes ORDER BY id DESC LIMIT 1`).Scan(&noteID)
+	_ = s.db.QueryRow(`SELECT id FROM notes ORDER BY id DESC LIMIT 1`).Scan(&noteID)
 
 	// Upload an inline file that will NOT be referenced
 	ct, mpBody := multipartBody("file", "unused.txt", "text/plain", []byte("unused"))
@@ -1455,7 +1455,7 @@ func TestUpdateNoteDeletesUnusedPendingInlineFiles(t *testing.T) {
 	s.uploadInlineFile(w2, req2)
 
 	var fileID int64
-	s.db.QueryRow(`SELECT id FROM files WHERE filename = 'unused.txt'`).Scan(&fileID)
+	_ = s.db.QueryRow(`SELECT id FROM files WHERE filename = 'unused.txt'`).Scan(&fileID)
 
 	// Update the note WITHOUT referencing the file
 	updatedBody := `{"title":"test","body":"no file references here"}`
@@ -1471,7 +1471,7 @@ func TestUpdateNoteDeletesUnusedPendingInlineFiles(t *testing.T) {
 
 	// File should be soft-deleted
 	var deletedAt *string
-	s.db.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, fileID).Scan(&deletedAt)
+	_ = s.db.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, fileID).Scan(&deletedAt)
 	if deletedAt == nil {
 		t.Error("expected unreferenced pending file to be soft-deleted")
 	}
@@ -1488,7 +1488,7 @@ func TestDeleteNoteKeepsFileWhenAnotherNoteStillReferencesIt(t *testing.T) {
 	wA := httptest.NewRecorder()
 	s.createNote(wA, reqA)
 	var noteAID int64
-	s.db.QueryRow(`SELECT id FROM notes WHERE title = 'note A'`).Scan(&noteAID)
+	_ = s.db.QueryRow(`SELECT id FROM notes WHERE title = 'note A'`).Scan(&noteAID)
 
 	// Create note B
 	reqB := httptest.NewRequest(http.MethodPost, "/notes", bytes.NewReader([]byte(`{"title":"note B","body":"b"}`)))
@@ -1497,7 +1497,7 @@ func TestDeleteNoteKeepsFileWhenAnotherNoteStillReferencesIt(t *testing.T) {
 	wB := httptest.NewRecorder()
 	s.createNote(wB, reqB)
 	var noteBID int64
-	s.db.QueryRow(`SELECT id FROM notes WHERE title = 'note B'`).Scan(&noteBID)
+	_ = s.db.QueryRow(`SELECT id FROM notes WHERE title = 'note B'`).Scan(&noteBID)
 
 	// Upload file to note A
 	ct, mpBody := multipartBody("file", "shared.txt", "text/plain", []byte("shared"))
@@ -1508,10 +1508,10 @@ func TestDeleteNoteKeepsFileWhenAnotherNoteStillReferencesIt(t *testing.T) {
 	s.uploadAttachment(w, req)
 
 	var fileID int64
-	s.db.QueryRow(`SELECT id FROM files WHERE filename = 'shared.txt'`).Scan(&fileID)
+	_ = s.db.QueryRow(`SELECT id FROM files WHERE filename = 'shared.txt'`).Scan(&fileID)
 
 	// Also reference the file from note B
-	s.db.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteBID, fileID)
+	_, _ = s.db.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteBID, fileID)
 
 	// Delete note A
 	req2 := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/notes/%d", noteAID), nil)
@@ -1525,14 +1525,14 @@ func TestDeleteNoteKeepsFileWhenAnotherNoteStillReferencesIt(t *testing.T) {
 
 	// File should NOT be soft-deleted (note B still references it)
 	var deletedAt *string
-	s.db.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, fileID).Scan(&deletedAt)
+	_ = s.db.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, fileID).Scan(&deletedAt)
 	if deletedAt != nil {
 		t.Error("file should not be deleted while note B still references it")
 	}
 
 	// Note B's ref should still exist
 	var refCount int
-	s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ?`, noteBID, fileID).Scan(&refCount)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ?`, noteBID, fileID).Scan(&refCount)
 	if refCount != 1 {
 		t.Errorf("expected note B ref to remain, got %d", refCount)
 	}
@@ -1549,7 +1549,7 @@ func TestDeleteNoteDeletesFileWhenLastRefDisappears(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.createNote(w, req)
 	var noteID int64
-	s.db.QueryRow(`SELECT id FROM notes WHERE title = 'lonely'`).Scan(&noteID)
+	_ = s.db.QueryRow(`SELECT id FROM notes WHERE title = 'lonely'`).Scan(&noteID)
 
 	// Upload file
 	ct, mpBody := multipartBody("file", "lonely.txt", "text/plain", []byte("lonely"))
@@ -1560,7 +1560,7 @@ func TestDeleteNoteDeletesFileWhenLastRefDisappears(t *testing.T) {
 	s.uploadAttachment(w2, req2)
 
 	var fileID int64
-	s.db.QueryRow(`SELECT id FROM files WHERE filename = 'lonely.txt'`).Scan(&fileID)
+	_ = s.db.QueryRow(`SELECT id FROM files WHERE filename = 'lonely.txt'`).Scan(&fileID)
 
 	// Delete the note (last reference)
 	req3 := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/notes/%d", noteID), nil)
@@ -1574,7 +1574,7 @@ func TestDeleteNoteDeletesFileWhenLastRefDisappears(t *testing.T) {
 
 	// File should be soft-deleted (no refs remaining)
 	var deletedAt *string
-	s.db.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, fileID).Scan(&deletedAt)
+	_ = s.db.QueryRow(`SELECT deleted_at FROM files WHERE id = ?`, fileID).Scan(&deletedAt)
 	if deletedAt == nil {
 		t.Error("file should be soft-deleted when last ref disappears")
 	}
@@ -1643,7 +1643,7 @@ func TestResolveUploadPlaceholders(t *testing.T) {
 	s.createNote(cw2, createReq2)
 
 	var unresolvedID int64
-	s.db.QueryRow(`SELECT id FROM notes WHERE title = 'unresolved'`).Scan(&unresolvedID)
+	_ = s.db.QueryRow(`SELECT id FROM notes WHERE title = 'unresolved'`).Scan(&unresolvedID)
 
 	getReq2 := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/notes/%d", unresolvedID), nil)
 	getReq2.Header.Set("Authorization", "Bearer "+token)
@@ -1651,7 +1651,7 @@ func TestResolveUploadPlaceholders(t *testing.T) {
 	s.getNote(gw2, getReq2)
 
 	var detail2 NoteDetail
-	json.NewDecoder(gw2.Body).Decode(&detail2)
+	_ = json.NewDecoder(gw2.Body).Decode(&detail2)
 	if !strings.Contains(detail2.Body, "__upload__:no_match") {
 		t.Errorf("placeholder should be preserved for unresolved uploads, got: %s", detail2.Body)
 	}
@@ -1714,8 +1714,8 @@ func TestResolvePlaceholderViaChunkedFinish(t *testing.T) {
 	var chunkBuf bytes.Buffer
 	mw := multipart.NewWriter(&chunkBuf)
 	part, _ := mw.CreateFormFile("chunk", "chunk")
-	part.Write(chunkData)
-	mw.Close()
+	_, _ = part.Write(chunkData)
+	_ = mw.Close()
 
 	chunkReq := httptest.NewRequest(http.MethodPost,
 		fmt.Sprintf("/notes/%d/chunked/%s/chunk?index=0", noteID, startResp.UploadID),
@@ -1757,7 +1757,7 @@ func TestResolvePlaceholderViaChunkedFinish(t *testing.T) {
 	}
 
 	var refCount int
-	s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ? AND ref_kind = 'inline'`, noteID, storedFileID).Scan(&refCount)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ? AND ref_kind = 'inline'`, noteID, storedFileID).Scan(&refCount)
 	if refCount != 1 {
 		t.Fatalf("expected 1 inline ref after finish, got %d", refCount)
 	}
@@ -1852,7 +1852,7 @@ func TestUpdateNoteResolvesCompletedUploadPlaceholderBeforePersisting(t *testing
 	}
 
 	var refCount int
-	s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ? AND ref_kind = 'inline'`, noteID, rec.ID).Scan(&refCount)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM files_refs WHERE note_id = ? AND file_id = ? AND ref_kind = 'inline'`, noteID, rec.ID).Scan(&refCount)
 	if refCount != 1 {
 		t.Fatalf("expected inline ref for resolved stale placeholder, got %d", refCount)
 	}
@@ -1996,8 +1996,8 @@ func TestChunkedUploadAutoFinishResolvesPlaceholderAfterReload(t *testing.T) {
 			var chunkBuf bytes.Buffer
 			mw := multipart.NewWriter(&chunkBuf)
 			part, _ := mw.CreateFormFile("chunk", "chunk")
-			part.Write(chunkData)
-			mw.Close()
+			_, _ = part.Write(chunkData)
+			_ = mw.Close()
 
 			chunkReq := httptest.NewRequest(http.MethodPost,
 				fmt.Sprintf("/notes/%d/chunked/%s/chunk?index=0", noteID, startResp.UploadID),

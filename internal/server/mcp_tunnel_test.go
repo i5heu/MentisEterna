@@ -87,7 +87,7 @@ func TestMCPTunnelTokenPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { d1.Close() })
+	t.Cleanup(func() { _ = d1.Close() })
 	s1 := New(d1, ":0", nil, nil, nil, nil, nil, nil)
 	if s1.mcpTunnel == nil {
 		t.Fatal("mcpTunnel is nil — tunnel did not configure itself")
@@ -105,7 +105,7 @@ func TestMCPTunnelTokenPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen db: %v", err)
 	}
-	t.Cleanup(func() { d2.Close() })
+	t.Cleanup(func() { _ = d2.Close() })
 	s2 := New(d2, ":0", nil, nil, nil, nil, nil, nil)
 	token2, source2, err := s2.resolveMCPTunnelToken()
 	if err != nil {

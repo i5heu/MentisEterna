@@ -294,7 +294,7 @@ func (s *Server) handleChunkedChunk(w http.ResponseWriter, r *http.Request, note
 		http.Error(w, "missing chunk in form field 'chunk'", http.StatusBadRequest)
 		return
 	}
-	defer chunkReader.Close()
+	defer func() { _ = chunkReader.Close() }()
 
 	expectedSHA256 := r.FormValue("sha256")
 
@@ -480,12 +480,12 @@ func (s *Server) finalizeChunkedUploadSession(noteID int64, uploadID string) (ma
 		chunkPath := filepath.Join(dir, fmt.Sprintf("%d.chunk", i))
 		chunkData, err := os.ReadFile(chunkPath)
 		if err != nil {
-			out.Close()
+			_ = out.Close()
 			s.updateUploadStatus(uploadID, "failed")
 			return nil, nil, fmt.Errorf("missing chunk %d", i)
 		}
 		if _, err := multiWriter.Write(chunkData); err != nil {
-			out.Close()
+			_ = out.Close()
 			s.updateUploadStatus(uploadID, "failed")
 			return nil, nil, fmt.Errorf("assemble chunk %d: %w", i, err)
 		}
@@ -510,7 +510,7 @@ func (s *Server) finalizeChunkedUploadSession(noteID int64, uploadID string) (ma
 		s.updateUploadStatus(uploadID, "failed")
 		return nil, nil, fmt.Errorf("open assembled file: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	bgCtx := context.Background()
 	var rec media.FileRecord
@@ -722,7 +722,7 @@ func (s *Server) handleChunkedPending(w http.ResponseWriter, r *http.Request, no
 		writeErr(w, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type pendingSession struct {
 		UploadID    string `json:"upload_id"`
@@ -747,7 +747,8 @@ func (s *Server) handleChunkedPending(w http.ResponseWriter, r *http.Request, no
 		if err := rows.Scan(&r.UploadID, &r.NoteID, &r.Filename, &r.MimeType,
 			&r.TotalSize, &r.ChunkSize, &r.TotalChunks, &fileSHA256, &inlineVal,
 			&r.ChunksDone, &r.Status, &finishResult, &placeholderToken, &r.CreatedAt, &r.ExpiresAt); err != nil {
-			continue
+			writeErr(w, fmt.Errorf("scan pending upload session: %w", err))
+			return
 		}
 		var chunksDone []int
 		_ = json.Unmarshal([]byte(r.ChunksDone), &chunksDone)
@@ -766,6 +767,10 @@ func (s *Server) handleChunkedPending(w http.ResponseWriter, r *http.Request, no
 			ps.FileSHA256 = fileSHA256.String
 		}
 		pending = append(pending, ps)
+	}
+	if err := rows.Err(); err != nil {
+		writeErr(w, err)
+		return
 	}
 	if pending == nil {
 		pending = []pendingSession{}
@@ -848,7 +853,12 @@ func scanUploadSession(row *sql.Row) (*uploadSessionRow, error) {
 
 // addChunkDone appends a chunk index to the session's chunks_done JSON array.
 // It de-duplicates (idempotent for re-uploaded chunks).
+// The read-modify-write is serialized by chunkDoneMu so concurrent chunk PUTs
+// cannot drop each other's entries.
 func (s *Server) addChunkDone(uploadID string, chunkIndex int, totalChunks int) ([]int, error) {
+	s.chunkDoneMu.Lock()
+	defer s.chunkDoneMu.Unlock()
+
 	var current string
 	err := s.db.QueryRow(`SELECT chunks_done FROM upload_sessions WHERE upload_id = ?`, uploadID).Scan(&current)
 	if err != nil {
@@ -931,17 +941,21 @@ func (s *Server) CleanupExpiredUploadSessions() {
 		log.Printf("chunked upload: cleanup query: %v", err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
+			log.Printf("chunked upload: cleanup scan: %v", err)
 			continue
 		}
 		ids = append(ids, id)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		log.Printf("chunked upload: cleanup iterate: %v", err)
+	}
+	_ = rows.Close()
 
 	for _, id := range ids {
 		s.cleanupUploadSession(id)

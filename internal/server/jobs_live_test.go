@@ -49,7 +49,7 @@ func TestJobsProgressStreamsOverWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	requireLiveMessageType(t, conn, liveTypeReady)
 
 	// A task that reports progress, blocks until the test has seen the
@@ -155,7 +155,7 @@ func TestJobsCancelVisibleOverWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	requireLiveMessageType(t, conn, liveTypeReady)
 
 	if err := s.jobManager.RegisterAdHoc("test", []jobs.CronJob{{

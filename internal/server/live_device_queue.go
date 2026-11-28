@@ -198,7 +198,7 @@ func (q *deviceQueue) pendingAfter(username, toDeviceID string, afterID int64, l
 	if err != nil {
 		return nil, fmt.Errorf("%w: pending: %v", ErrDeviceQueueUnavailable, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []deviceQueuedMsg
 	for rows.Next() {
 		var m deviceQueuedMsg
@@ -250,7 +250,7 @@ func (q *deviceQueue) pendingStatsFor(username string) (map[string]deviceQueueSt
 	if err != nil {
 		return nil, fmt.Errorf("%w: stats: %v", ErrDeviceQueueUnavailable, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make(map[string]deviceQueueStat)
 	for rows.Next() {
 		var id string
@@ -293,7 +293,7 @@ func (q *deviceQueue) listDevices(username string) ([]deviceRegistryEntry, error
 	if err != nil {
 		return nil, fmt.Errorf("%w: list: %v", ErrDeviceQueueUnavailable, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []deviceRegistryEntry
 	seen := make(map[string]struct{})
 	for rows.Next() {

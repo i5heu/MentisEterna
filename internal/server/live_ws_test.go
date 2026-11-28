@@ -755,7 +755,7 @@ func TestWebSocketPingPongKeepalive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	requireLiveMessageType(t, conn, liveTypeReady)
 
@@ -813,20 +813,20 @@ func TestWebSocketMultipleClientsReceiveBroadcast(t *testing.T) {
 		conn, _, err := dialLiveWebSocket(t, wsURL, token, httpServer.URL)
 		if err != nil {
 			for _, c := range clients {
-				c.Close()
+				_ = c.Close()
 			}
 			t.Fatalf("dial client %d: %v", i, err)
 		}
 		ready := readLiveMessage(t, conn)
 		if ready.Type != liveTypeReady {
-			conn.Close()
+			_ = conn.Close()
 			for _, c := range clients {
-				c.Close()
+				_ = c.Close()
 			}
 			t.Fatalf("client %d: expected live.ready, got %s", i, ready.Type)
 		}
 		clients = append(clients, conn)
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 
 	// Guards against broadcast not reaching all connected clients.
@@ -907,7 +907,7 @@ func TestNotifyNotesChangedDeduplicatesIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	requireLiveMessageType(t, conn, liveTypeReady)
 
 	// Guards against duplicate note IDs appearing in broadcast messages.
@@ -944,7 +944,7 @@ func TestBroadcastPluginProgress(t *testing.T) {
 		var nilServer *Server
 		nilServer.broadcastPluginProgress("rss", json.RawMessage(`{"done":1}`))
 		(&Server{}).broadcastPluginProgress("rss", json.RawMessage(`{}`))
-		var s *Server = &Server{liveHub: nil}
+		var s = &Server{liveHub: nil}
 		s.broadcastPluginProgress("rss", json.RawMessage(`{"done":1}`))
 	})
 

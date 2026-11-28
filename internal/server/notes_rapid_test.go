@@ -21,7 +21,7 @@ func newServerRapid(t *testing.T) *Server {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 	return New(d, ":0", nil, nil, nil, nil, nil, nil)
 }
 

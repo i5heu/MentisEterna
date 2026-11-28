@@ -96,7 +96,7 @@ func TestWebSocketRequiresAuth(t *testing.T) {
 
 	conn, resp, err := dialLiveWebSocket(t, wsURL, "", "")
 	if conn != nil {
-		conn.Close()
+		_ = conn.Close()
 		t.Fatal("expected websocket dial without auth to fail")
 	}
 	if err == nil {
@@ -117,7 +117,7 @@ func TestWebSocketRejectsUntrustedOrigin(t *testing.T) {
 
 	conn, resp, err := dialLiveWebSocket(t, wsURL, token, "https://evil.example")
 	if conn != nil {
-		conn.Close()
+		_ = conn.Close()
 		t.Fatal("expected websocket dial with untrusted origin to fail")
 	}
 	if err == nil {
@@ -148,7 +148,7 @@ func TestWebSocketSendsReadyAndJobEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	requireLiveMessageType(t, conn, liveTypeReady)
 
@@ -186,7 +186,7 @@ func TestCreateChildNoteBroadcastsParentAndChildIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	requireLiveMessageType(t, conn, liveTypeReady)
 
 	payload := fmt.Sprintf(`{"title":"Child","body":"hello","parent_id":%d}`, parent.ID)
@@ -221,7 +221,7 @@ func TestUpdateNoteReparentBroadcastsOldAndNewParents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	requireLiveMessageType(t, conn, liveTypeReady)
 
 	payload := fmt.Sprintf(`{"title":"Child","body":"updated","parent_id":%d}`, newParent.ID)
@@ -265,7 +265,7 @@ func TestChunkedInlineFinishBroadcastsUploadResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	requireLiveMessageType(t, conn, liveTypeReady)
 
 	startBody := `{"filename":"clip.webm","mime_type":"video/webm","total_size":12,"chunk_size":1048576,"total_chunks":1,"inline":true,"placeholder_token":"live-token"}`
@@ -291,8 +291,8 @@ func TestChunkedInlineFinishBroadcastsUploadResolution(t *testing.T) {
 	var chunkBuf bytes.Buffer
 	mw := multipart.NewWriter(&chunkBuf)
 	part, _ := mw.CreateFormFile("chunk", "chunk")
-	part.Write(chunkData)
-	mw.Close()
+	_, _ = part.Write(chunkData)
+	_ = mw.Close()
 
 	chunkReq := httptest.NewRequest(http.MethodPost,
 		fmt.Sprintf("/notes/%d/chunked/%s/chunk?index=0", noteID, startResp.UploadID),
@@ -348,7 +348,7 @@ func TestDeleteNoteBroadcastsParentAndDetachedChildren(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	requireLiveMessageType(t, conn, liveTypeReady)
 
 	w := httptest.NewRecorder()
@@ -382,7 +382,7 @@ func TestGenerateTitleTaskBroadcastsNoteChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	s := New(d, ":0", nil, stubTitleGenerator{title: "Generated Title"}, nil, nil, nil, nil)
 	note := helperCreateNote(t, s, "Untitled", "body", nil)
 	token := createTestSession(t, s)
@@ -392,7 +392,7 @@ func TestGenerateTitleTaskBroadcastsNoteChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	requireLiveMessageType(t, conn, liveTypeReady)
 
 	payload, _ := json.Marshal(map[string]any{"note_id": note.ID, "body": "body"})
@@ -418,7 +418,7 @@ func TestWebSocketAppPingPong(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial websocket: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	requireLiveMessageType(t, conn, liveTypeReady)
 

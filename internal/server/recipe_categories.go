@@ -76,7 +76,7 @@ func (s *Server) classifyAllRecipeIngredients(ctx context.Context, dbConn *sql.D
 	if err != nil {
 		return 0, 0, fmt.Errorf("load recipe note ids: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	noteIDs := make([]int64, 0)
 	for rows.Next() {
@@ -122,7 +122,7 @@ func (s *Server) recipeNoteIDs(ctx context.Context, dbConn *sql.DB) ([]int64, er
 	if err != nil {
 		return nil, fmt.Errorf("load recipe note ids: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	noteIDs := make([]int64, 0)
 	for rows.Next() {

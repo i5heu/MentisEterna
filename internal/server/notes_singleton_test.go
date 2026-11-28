@@ -52,7 +52,7 @@ func TestSingletonNoteTypeUpdateRejected(t *testing.T) {
 	victim := helperCreateNoteRaw(t, s, `{"title":"Plain","body":""}`)
 
 	// Switching another note to the singleton type → 400.
-	payload := fmt.Sprintf(`{"title":"Impostor","body":"","type":"llm_inferencer"}`)
+	payload := `{"title":"Impostor","body":"","type":"llm_inferencer"}`
 	r := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/notes/%d", victim.ID), strings.NewReader(payload))
 	w := httptest.NewRecorder()
 	s.updateNote(w, r)
@@ -61,7 +61,7 @@ func TestSingletonNoteTypeUpdateRejected(t *testing.T) {
 	}
 
 	// Editing the existing singleton note (keeping its type) stays legal.
-	payload = fmt.Sprintf(`{"title":"The LLM, edited","body":"","type":"llm_inferencer","custom_data":{"provider":"mistral"}}`)
+	payload = `{"title":"The LLM, edited","body":"","type":"llm_inferencer","custom_data":{"provider":"mistral"}}`
 	r = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/notes/%d", singleton.ID), strings.NewReader(payload))
 	w = httptest.NewRecorder()
 	s.updateNote(w, r)
@@ -70,7 +70,7 @@ func TestSingletonNoteTypeUpdateRejected(t *testing.T) {
 	}
 
 	// Turning the singleton into a standard note frees the slot again.
-	payload = fmt.Sprintf(`{"title":"Downgraded","body":"","type":"standard"}`)
+	payload = `{"title":"Downgraded","body":"","type":"standard"}`
 	r = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/notes/%d", singleton.ID), strings.NewReader(payload))
 	w = httptest.NewRecorder()
 	s.updateNote(w, r)
