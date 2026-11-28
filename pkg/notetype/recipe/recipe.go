@@ -114,15 +114,33 @@ func (p *RecipePlugin) InitSchema(db *sql.DB) error {
 		return err
 	}
 	// Migrations for databases created before newer columns existed.
-	db.Exec(`ALTER TABLE ct_recipe_meta ADD COLUMN pre_cook_servings TEXT NOT NULL DEFAULT ''`)
-	db.Exec(`ALTER TABLE ct_recipe_meta ADD COLUMN rating INTEGER NOT NULL DEFAULT 0`)
-	db.Exec(`ALTER TABLE ct_recipe_meta ADD COLUMN ingredient_order_manual INTEGER NOT NULL DEFAULT 0`)
-	db.Exec(`ALTER TABLE ct_recipe_ingredients ADD COLUMN prepare TEXT NOT NULL DEFAULT ''`)
-	db.Exec(`ALTER TABLE ct_recipe_ingredients ADD COLUMN non_metric_amount TEXT NOT NULL DEFAULT ''`)
-	db.Exec(`ALTER TABLE ct_recipe_ingredients ADD COLUMN non_metric_unit TEXT NOT NULL DEFAULT ''`)
-	db.Exec(`ALTER TABLE ct_recipe_ingredients ADD COLUMN metric_validated INTEGER NOT NULL DEFAULT 0`)
-	db.Exec(`ALTER TABLE ct_recipe_ingredients ADD COLUMN grocery_category TEXT NOT NULL DEFAULT ''`)
-	db.Exec(`ALTER TABLE ct_recipe_ingredients ADD COLUMN grocery_category_manual INTEGER NOT NULL DEFAULT 0`)
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_meta ADD COLUMN pre_cook_servings TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_meta ADD COLUMN rating INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_meta ADD COLUMN ingredient_order_manual INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_ingredients ADD COLUMN prepare TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_ingredients ADD COLUMN non_metric_amount TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_ingredients ADD COLUMN non_metric_unit TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_ingredients ADD COLUMN metric_validated INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_ingredients ADD COLUMN grocery_category TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_ingredients ADD COLUMN grocery_category_manual INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -434,7 +452,7 @@ func (p *RecipePlugin) printRecipe(ctx context.Context, db *sql.DB, userID int, 
 		return nil, fmt.Errorf("recipe: get title for print: %w", err)
 	}
 	// Latest body from the updates table.
-	db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
+	_ = db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
 
 	// Build the ESC/POS buffer.
 	buf := FormatRecipeReceiptWithImages(payload, title, body, func(b *printer.Buf, fileID int64) error {
@@ -515,7 +533,7 @@ func (p *RecipePlugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, n
 	if err != nil {
 		return nil, fmt.Errorf("recipe: load ingredients: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	ingredients := []IngredientRow{}
 	for rows.Next() {

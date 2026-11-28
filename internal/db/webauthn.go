@@ -43,7 +43,7 @@ func (d *DB) GetWebAuthnCredentials(userID int64) ([]webauthn.Credential, error)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var creds []webauthn.Credential
 	for rows.Next() {

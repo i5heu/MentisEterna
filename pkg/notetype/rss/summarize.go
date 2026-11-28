@@ -301,7 +301,7 @@ func loadPendingSummaries(db *sql.DB, noteID int64) ([]itemForSummarize, error) 
 	if err != nil {
 		return nil, fmt.Errorf("rss: summarize: load pending: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var items []itemForSummarize
 	for rows.Next() {
 		var it itemForSummarize

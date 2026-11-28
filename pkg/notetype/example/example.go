@@ -119,7 +119,7 @@ func (p *ExamplePlugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []ExampleItem{}
 	for rows.Next() {
 		var item ExampleItem

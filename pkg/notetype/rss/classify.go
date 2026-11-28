@@ -428,7 +428,7 @@ func loadPendingItems(db *sql.DB, noteID int64) ([]itemForClassify, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rss: classify: load pending: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var items []itemForClassify
 	for rows.Next() {
 		var it itemForClassify

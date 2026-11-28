@@ -201,7 +201,7 @@ func newUSBDevFSPrinter(dev usbDevice) (*usbDevFSPrinter, error) {
 		usbdevfsClaimInterface,
 		uintptr(unsafe.Pointer(&iface)),
 	); errno != 0 {
-		f.Close()
+		_ = f.Close()
 		log.Printf("printer: claim interface 0 on %s failed: %v (is another driver like usblp holding it?)", devPath, errno)
 		return nil, fmt.Errorf("printer: claim interface 0 on %s: %v (is another driver like usblp holding it?)", devPath, errno)
 	}

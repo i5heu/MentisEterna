@@ -1,0 +1,21 @@
+# golangci-lint configuration — run with `golangci-lint run`.
+# The lint bar for this repo: zero findings. New code must not regress it.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck      # unchecked error return values (the biggest historical bug source here)
+    - govet         # go vet correctness checks
+    - staticcheck   # staticcheck + gopls modernize/quickfix suites (SA/S/ST/QF)
+    - unused        # dead code (funcs/types/fields)
+    - ineffassign   # ineffectual assignments
+    - misspell      # typos in comments/strings
+
+run:
+  timeout: 8m
+
+issues:
+  # Keep the signal-to-noise high: every reported issue is expected to be fixed.
+  max-issues-per-linter: 0
+  max-same-issues: 0

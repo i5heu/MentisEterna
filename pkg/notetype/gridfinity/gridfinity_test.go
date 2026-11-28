@@ -418,7 +418,7 @@ func saveWantConfig(t *testing.T, d *db.DB, wp *want.WantPlugin, noteID int64, p
 		return err
 	}
 	if err := wp.SaveConfig(context.Background(), tx, 0, noteID, raw); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		return err
 	}
 	return tx.Commit()

@@ -134,7 +134,7 @@ func loadRecentNotes(db *sql.DB, limit int) ([]RecentNote, error) {
 	if err != nil {
 		return nil, fmt.Errorf("home: load recent notes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var notes []RecentNote
 	for rows.Next() {
@@ -167,17 +167,18 @@ func computeHomeStats(db *sql.DB) (HomeStats, error) {
 	}
 
 	// Task counts (from ct_task_config)
-	db.QueryRow(`SELECT COUNT(*) FROM ct_task_config WHERE status = 'todo'`).Scan(&s.TasksTodo)
-	db.QueryRow(`SELECT COUNT(*) FROM ct_task_config WHERE status = 'in_progress'`).Scan(&s.TasksInProgress)
-	db.QueryRow(`SELECT COUNT(*) FROM ct_task_config WHERE status = 'done'`).Scan(&s.TasksDone)
+	// Best-effort dashboard counters: a missing task table reads as zero.
+	_ = db.QueryRow(`SELECT COUNT(*) FROM ct_task_config WHERE status = 'todo'`).Scan(&s.TasksTodo)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM ct_task_config WHERE status = 'in_progress'`).Scan(&s.TasksInProgress)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM ct_task_config WHERE status = 'done'`).Scan(&s.TasksDone)
 
 	// Notes in last 7 / 30 days
 	now := time.Now()
 	sevenDaysAgo := now.Add(-7 * 24 * time.Hour).Format("2006-01-02")
 	thirtyDaysAgo := now.Add(-30 * 24 * time.Hour).Format("2006-01-02")
 
-	db.QueryRow(`SELECT COUNT(*) FROM notes WHERE created_at >= ?`, sevenDaysAgo).Scan(&s.NotesLast7Days)
-	db.QueryRow(`SELECT COUNT(*) FROM notes WHERE created_at >= ?`, thirtyDaysAgo).Scan(&s.NotesLast30Days)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM notes WHERE created_at >= ?`, sevenDaysAgo).Scan(&s.NotesLast7Days)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM notes WHERE created_at >= ?`, thirtyDaysAgo).Scan(&s.NotesLast30Days)
 
 	return s, nil
 }

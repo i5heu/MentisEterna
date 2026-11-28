@@ -151,12 +151,12 @@ func openWithDriver(driverName, dsn string, useVSS bool) (*DB, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	if err := sqlDB.Ping(); err != nil {
-		sqlDB.Close()
+		_ = sqlDB.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
 	d := &DB{DB: sqlDB, vssAvailable: useVSS}
 	if err := d.migrate(); err != nil {
-		sqlDB.Close()
+		_ = sqlDB.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	return d, nil
@@ -651,7 +651,7 @@ func (d *DB) normalizeTagNames() error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	type row struct {
 		id   int64
@@ -661,7 +661,7 @@ func (d *DB) normalizeTagNames() error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	groups := make(map[string][]row)
 	var orderedNames []string
@@ -1008,7 +1008,7 @@ func (d *DB) tableColumns(table string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	cols := make(map[string]bool)
 	for rows.Next() {

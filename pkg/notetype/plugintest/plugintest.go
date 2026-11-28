@@ -76,7 +76,7 @@ func Run(t *testing.T, plugin notetype.Plugin, td TestData) {
 		if err != nil {
 			t.Fatalf("open in-memory db: %v", err)
 		}
-		defer d.Close()
+		defer func() { _ = d.Close() }()
 
 		if err := plugin.InitSchema(d.DB); err != nil {
 			t.Fatalf("first InitSchema: %v", err)
@@ -91,7 +91,7 @@ func Run(t *testing.T, plugin notetype.Plugin, td TestData) {
 		if err != nil {
 			t.Fatalf("open in-memory db: %v", err)
 		}
-		defer d.Close()
+		defer func() { _ = d.Close() }()
 
 		// Simulate the server startup order: notes table exists before plugin schema.
 		if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS notes (
@@ -196,7 +196,7 @@ func Run(t *testing.T, plugin notetype.Plugin, td TestData) {
 			if err != nil {
 				t.Fatalf("open in-memory db: %v", err)
 			}
-			defer d.Close()
+			defer func() { _ = d.Close() }()
 
 			if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS notes (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -232,7 +232,7 @@ func Run(t *testing.T, plugin notetype.Plugin, td TestData) {
 				t.Fatalf("begin tx: %v", err)
 			}
 			if err := cs.SaveConfig(context.Background(), tx, 0, noteID, config); err != nil {
-				tx.Rollback()
+				_ = tx.Rollback()
 				t.Fatalf("SaveConfig: %v", err)
 			}
 			if err := tx.Commit(); err != nil {
@@ -263,7 +263,7 @@ func Run(t *testing.T, plugin notetype.Plugin, td TestData) {
 		if err != nil {
 			t.Fatalf("open in-memory db: %v", err)
 		}
-		defer d.Close()
+		defer func() { _ = d.Close() }()
 
 		if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS notes (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -293,9 +293,17 @@ func Run(t *testing.T, plugin notetype.Plugin, td TestData) {
 		// Save config first if we have a valid payload, so view has data to work with.
 		if td.ValidPayload != "" {
 			if cs, ok := plugin.(notetype.ConfigSaver); ok {
-				tx, _ := d.Begin()
-				_ = cs.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(td.ValidPayload))
-				tx.Commit()
+				tx, txErr := d.Begin()
+				if txErr != nil {
+					t.Fatalf("begin config tx: %v", txErr)
+				}
+				if err := cs.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(td.ValidPayload)); err != nil {
+					_ = tx.Rollback()
+					t.Fatalf("save valid config: %v", err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatalf("commit config tx: %v", err)
+				}
 			}
 		}
 
@@ -368,7 +376,7 @@ func DB(t *testing.T, plugin notetype.Plugin) *db.DB {
 	if err != nil {
 		t.Fatalf("open in-memory db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 
 	// Run the standard notes migration.
 	if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS notes (

@@ -49,16 +49,36 @@ func (p *TaskOverviewPlugin) InitSchema(db *sql.DB) error {
 	}
 
 	// Best-effort migrations for older databases.
-	db.Exec(`ALTER TABLE ct_taskoverview_daily ADD COLUMN generation_id TEXT NOT NULL DEFAULT ''`)
-	db.Exec(`ALTER TABLE ct_taskoverview_daily ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
-	db.Exec(`ALTER TABLE ct_taskoverview_config ADD COLUMN daily_task_count INTEGER NOT NULL DEFAULT 3`)
-	db.Exec(`ALTER TABLE ct_taskoverview_config ADD COLUMN urgent_due_days INTEGER NOT NULL DEFAULT 3`)
-	db.Exec(`ALTER TABLE ct_taskoverview_config ADD COLUMN priority_weight REAL NOT NULL DEFAULT 4`)
-	db.Exec(`ALTER TABLE ct_taskoverview_config ADD COLUMN due_urgency_weight REAL NOT NULL DEFAULT 6`)
-	db.Exec(`ALTER TABLE ct_taskoverview_config ADD COLUMN difficulty_weight REAL NOT NULL DEFAULT -1`)
-	db.Exec(`ALTER TABLE ct_taskoverview_config ADD COLUMN fun_weight REAL NOT NULL DEFAULT 0.75`)
-	db.Exec(`ALTER TABLE ct_taskoverview_config ADD COLUMN time_estimation_weight REAL NOT NULL DEFAULT -0.5`)
-	db.Exec(`ALTER TABLE ct_taskoverview_config ADD COLUMN fun_time_weight REAL NOT NULL DEFAULT 0.1`)
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_daily ADD COLUMN generation_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_daily ADD COLUMN position INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_config ADD COLUMN daily_task_count INTEGER NOT NULL DEFAULT 3`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_config ADD COLUMN urgent_due_days INTEGER NOT NULL DEFAULT 3`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_config ADD COLUMN priority_weight REAL NOT NULL DEFAULT 4`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_config ADD COLUMN due_urgency_weight REAL NOT NULL DEFAULT 6`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_config ADD COLUMN difficulty_weight REAL NOT NULL DEFAULT -1`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_config ADD COLUMN fun_weight REAL NOT NULL DEFAULT 0.75`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_config ADD COLUMN time_estimation_weight REAL NOT NULL DEFAULT -0.5`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_taskoverview_config ADD COLUMN fun_time_weight REAL NOT NULL DEFAULT 0.1`); err != nil {
+		return err
+	}
 
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_ct_taskoverview_daily_ov ON ct_taskoverview_daily(overview_note_id, assigned_at)`); err != nil {
 		return err

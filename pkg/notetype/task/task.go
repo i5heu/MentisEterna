@@ -70,26 +70,30 @@ func (p *TaskPlugin) InitSchema(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	db.Exec(`ALTER TABLE ct_task_config ADD COLUMN pending_does_not_force_daily_inclusion INTEGER NOT NULL DEFAULT 0`)
-	db.Exec(`ALTER TABLE ct_task_subtasks ADD COLUMN description TEXT NOT NULL DEFAULT ''`)
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_task_config ADD COLUMN pending_does_not_force_daily_inclusion INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_task_subtasks ADD COLUMN description TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
 	return nil
 }
 
 // TaskConfig is the JSON structure for task configuration.
 type TaskConfig struct {
-	Status                            string `json:"status"`          // "todo", "in_progress", "done"
-	Difficulty                        int    `json:"difficulty"`      // 0 to 10
-	Fun                               int    `json:"fun"`             // -5 to 5
-	Priority                          int    `json:"priority"`        // 0 to 10
-	Description                       string `json:"description"`     // detailed task description
-	DueDate                           string `json:"due_date"`        // ISO 8601 date or empty
-	TimeEstimation                    string `json:"time_estimation"` // e.g. "2h", "30m", "1d"
-	TimeUsed                          string `json:"time_used"`       // e.g. "1h30m"
-	Recurring                         string `json:"recurring"`       // "none", "daily", "weekly", "monthly", "custom"
-	RecurringDays                     int    `json:"recurring_days"`  // custom interval in days
+	Status                            string    `json:"status"`          // "todo", "in_progress", "done"
+	Difficulty                        int       `json:"difficulty"`      // 0 to 10
+	Fun                               int       `json:"fun"`             // -5 to 5
+	Priority                          int       `json:"priority"`        // 0 to 10
+	Description                       string    `json:"description"`     // detailed task description
+	DueDate                           string    `json:"due_date"`        // ISO 8601 date or empty
+	TimeEstimation                    string    `json:"time_estimation"` // e.g. "2h", "30m", "1d"
+	TimeUsed                          string    `json:"time_used"`       // e.g. "1h30m"
+	Recurring                         string    `json:"recurring"`       // "none", "daily", "weekly", "monthly", "custom"
+	RecurringDays                     int       `json:"recurring_days"`  // custom interval in days
 	CompletedAt                       string    `json:"completed_at"`    // ISO 8601 timestamp
 	PendingDoesNotForceDailyInclusion bool      `json:"pending_does_not_force_daily_inclusion"`
-	SubTasks                          []SubTask `json:"subtasks"`        // checklist items
+	SubTasks                          []SubTask `json:"subtasks"` // checklist items
 }
 
 // SubTask is a single checklist item within a task.
@@ -378,7 +382,7 @@ func (p *TaskPlugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, not
 	if err != nil {
 		return nil, fmt.Errorf("task: load subtasks: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	subtasks := []SubTask{}
 	for rows.Next() {
 		var st SubTask

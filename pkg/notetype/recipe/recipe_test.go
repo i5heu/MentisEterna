@@ -109,7 +109,7 @@ func categoryIndex(categories []string, target string) int {
 
 func TestCategorizeIngredientsForNotesWithWorkersStoresCategories(t *testing.T) {
 	d := plugintest.DB(t, &RecipePlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	noteID := plugintest.CreateNote(t, d, "Ingredients", &RecipePlugin{})
 	if _, err := d.Exec(`
@@ -128,7 +128,7 @@ func TestCategorizeIngredientsForNotesWithWorkersStoresCategories(t *testing.T) 
 	if err != nil {
 		t.Fatalf("query categories: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	got := map[string]string{}
 	for rows.Next() {
@@ -155,7 +155,7 @@ func TestCategorizeIngredientsForNotesWithWorkersStoresCategories(t *testing.T) 
 
 func TestCategorizeIngredientsForNotesWithWorkersRunsInParallel(t *testing.T) {
 	d := plugintest.DB(t, &RecipePlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	noteID := plugintest.CreateNote(t, d, "Parallel", &RecipePlugin{})
 	if _, err := d.Exec(`
@@ -176,7 +176,7 @@ func TestCategorizeIngredientsForNotesWithWorkersRunsInParallel(t *testing.T) {
 
 func TestCategorizeIngredientsForNotesWithWorkersKeepsManualCategories(t *testing.T) {
 	d := plugintest.DB(t, &RecipePlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	noteID := plugintest.CreateNote(t, d, "Manual Categories", &RecipePlugin{})
 	if _, err := d.Exec(`
@@ -195,7 +195,7 @@ func TestCategorizeIngredientsForNotesWithWorkersKeepsManualCategories(t *testin
 	if err != nil {
 		t.Fatalf("query categories: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	got := map[string]struct {
 		category string
@@ -226,7 +226,7 @@ func TestCategorizeIngredientsForNotesWithWorkersKeepsManualCategories(t *testin
 
 func TestLoadConfigSortsIngredientsByCategoryThenNameWhenManualOrderDisabled(t *testing.T) {
 	d := plugintest.DB(t, &RecipePlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	noteID := plugintest.CreateNote(t, d, "Sorted Recipe", &RecipePlugin{})
 	if _, err := d.Exec(`
@@ -272,7 +272,7 @@ func TestLoadConfigSortsIngredientsByCategoryThenNameWhenManualOrderDisabled(t *
 
 func TestLoadConfigKeepsManualIngredientOrderWhenEnabled(t *testing.T) {
 	d := plugintest.DB(t, &RecipePlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	noteID := plugintest.CreateNote(t, d, "Manual Order", &RecipePlugin{})
 	if _, err := d.Exec(`
@@ -517,7 +517,7 @@ func TestFormatRecipeReceipt(t *testing.T) {
 
 func TestImportRecipesJSONRejectsNonIntegerRating(t *testing.T) {
 	d := plugintest.DB(t, &RecipePlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	noteID := plugintest.CreateNote(t, d, "Existing Recipe", &RecipePlugin{})
 	params, err := json.Marshal(map[string]any{
@@ -539,7 +539,7 @@ func TestImportRecipesJSONRejectsNonIntegerRating(t *testing.T) {
 
 func TestImportRecipesJSONAction(t *testing.T) {
 	d := plugintest.DB(t, &RecipePlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	parentRes, err := d.Exec(`INSERT INTO notes (title, type) VALUES ('Meals', 'standard')`)
 	if err != nil {

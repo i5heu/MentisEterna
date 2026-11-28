@@ -36,7 +36,7 @@ func regenerateAllDailyTasks(_ context.Context, rt *jobs.RunContext) (string, er
 	if err != nil {
 		return "", fmt.Errorf("query overview notes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var noteIDs []int64
 	for rows.Next() {
@@ -114,7 +114,7 @@ func loadDailyTasks(db *sql.DB, overviewNoteID int64) ([]TaskSummary, error) {
 	if err != nil {
 		return nil, fmt.Errorf("task_overview: load daily: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var tasks []TaskSummary
 	for rows.Next() {
@@ -233,7 +233,7 @@ func loadDailyHistory(db *sql.DB, overviewNoteID int64) ([]DailyHistoryEntry, er
 	if err != nil {
 		return nil, fmt.Errorf("task_overview: load history: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type row struct {
 		generationKey string

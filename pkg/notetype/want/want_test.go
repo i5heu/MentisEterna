@@ -763,7 +763,7 @@ func saveConfig(t *testing.T, d *db.DB, p *WantPlugin, noteID int64, payload Pay
 		return err
 	}
 	if err := p.SaveConfig(context.Background(), tx, 0, noteID, raw); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		return err
 	}
 	return tx.Commit()

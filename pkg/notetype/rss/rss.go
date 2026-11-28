@@ -153,7 +153,7 @@ func ensureItemColumns(db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("rss: schema check: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	existing := map[string]bool{}
 	for rows.Next() {
 		var cid int

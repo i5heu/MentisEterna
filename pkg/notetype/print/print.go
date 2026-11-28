@@ -188,7 +188,7 @@ func (p *PrintPlugin) BuildView(ctx context.Context, db *sql.DB, userID int, not
 		if err != nil {
 			return nil, fmt.Errorf("print: load candidates: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		for rows.Next() {
 			var c Candidate
@@ -277,7 +277,7 @@ func formatNote(db *sql.DB, noteType string, noteID int64, title string) (*print
 	default:
 		// Fetch latest body for generic note types.
 		var body string
-		db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
+		_ = db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
 		return formatGenericForPrint(db, title, body)
 	}
 }
@@ -299,7 +299,7 @@ func formatRecipeForPrint(db *sql.DB, noteID int64, title string) (*printer.Buf,
 
 	// Fetch latest body.
 	var body string
-	db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
+	_ = db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
 
 	buf := recipe.FormatRecipeReceiptWithImages(payload, title, body, func(b *printer.Buf, fileID int64) error {
 		return recipe.PrintNoteImage(context.Background(), b, db, fileID)

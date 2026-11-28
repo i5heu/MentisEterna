@@ -67,12 +67,12 @@ func saveCfg(t *testing.T, db *sql.DB, noteID int64, payload string) {
 	p := notetype.Registry[PluginID].(notetype.ConfigSaver)
 	if len(payload) > 0 {
 		if err := p.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(payload)); err != nil {
-			tx.Rollback()
+			_ = tx.Rollback()
 			t.Fatalf("SaveConfig: %v", err)
 		}
 	} else {
 		if err := p.SaveConfig(context.Background(), tx, 0, noteID, nil); err != nil {
-			tx.Rollback()
+			_ = tx.Rollback()
 			t.Fatalf("SaveConfig(nil): %v", err)
 		}
 	}
@@ -138,7 +138,7 @@ func TestValidateConfigRules(t *testing.T) {
 		`{"provider":"openrouter","default_tier":"huge"}`,                           // bad default tier
 		`{"provider":"openrouter","tiers":{"big":{"model":""}}}`,                    // empty model
 		`{"provider":"openrouter","tiers":{"big":{"model":"x","base_url":"nope"}}}`, // bad tier base URL
-		fmt.Sprintf(`{"provider":"openrouter","tiers":{"big":{"model":"m"}},"usages":{"rss_classify":{"tier":"big","model":"direct"}}}`),        // both
+		`{"provider":"openrouter","tiers":{"big":{"model":"m"}},"usages":{"rss_classify":{"tier":"big","model":"direct"}}}`,
 		fmt.Sprintf(`{"provider":"openrouter","tiers":{"big":{"model":"m"}},"usages":{"rss_classify":{"tier":"%s"}}}`, strings.Repeat("x", 50)), // bad usage tier
 		`{"provider":"openrouter","usages":{"rss_classify":{}}}`,                                                                                // empty binding on a known id
 		`{"provider":"openrouter","usages":{"rss_classify":{"local":true,"tier":"big"}}}`,                                                       // local + tier on a known id

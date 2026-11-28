@@ -102,13 +102,13 @@ func CategorizeIngredientsForNotesWithWorkers(ctx context.Context, db *sql.DB, e
 	if err != nil {
 		return fmt.Errorf("recipe: begin ingredient categorization tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx, `UPDATE ct_recipe_ingredients SET grocery_category = ? WHERE id = ?`)
 	if err != nil {
 		return fmt.Errorf("recipe: prepare ingredient categorization update: %w", err)
 	}
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 
 	for _, ingredient := range ingredients {
 		name := normalizeIngredientText(ingredient.Name)
@@ -166,7 +166,7 @@ func loadIngredientsForCategorization(ctx context.Context, db *sql.DB, noteIDs [
 	if err != nil {
 		return nil, fmt.Errorf("recipe: load ingredients for categorization: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]categorizedIngredient, 0)
 	for rows.Next() {

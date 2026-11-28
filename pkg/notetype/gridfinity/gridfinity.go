@@ -112,7 +112,7 @@ func (p *GridfinityPlugin) BuildView(ctx context.Context, db *sql.DB, userID int
 	if err != nil {
 		return nil, fmt.Errorf("gridfinity: load wants: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	items := []Item{}
 	for rows.Next() {
@@ -150,7 +150,7 @@ func (p *GridfinityPlugin) BuildView(ctx context.Context, db *sql.DB, userID int
 	if err != nil {
 		return nil, fmt.Errorf("gridfinity: load want log: %w", err)
 	}
-	defer logRows.Close()
+	defer func() { _ = logRows.Close() }()
 
 	logs := make(map[int64][]want.LogEntry)
 	for logRows.Next() {
@@ -181,8 +181,8 @@ func (p *GridfinityPlugin) BuildView(ctx context.Context, db *sql.DB, userID int
 		if it.Total == 0 {
 			totals.NeverWanted++
 		}
-		if it.Payload.AcquisitionCost != nil {
-			sumAcq += *it.Payload.AcquisitionCost
+		if it.AcquisitionCost != nil {
+			sumAcq += *it.AcquisitionCost
 			nAcq++
 		}
 		if it.Metrics.MonthlyNet != nil {
@@ -193,8 +193,8 @@ func (p *GridfinityPlugin) BuildView(ctx context.Context, db *sql.DB, userID int
 			sumTotal += *it.Metrics.TotalCost
 			nTotal++
 		}
-		if it.Payload.SpaceRequirementsM3 != nil {
-			sumSpace += *it.Payload.SpaceRequirementsM3
+		if it.SpaceRequirementsM3 != nil {
+			sumSpace += *it.SpaceRequirementsM3
 			nSpace++
 		}
 	}

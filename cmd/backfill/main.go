@@ -38,7 +38,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("open db: %v", err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 
 	if !database.VSSAvailable() {
 		fmt.Println("sqlite-vec is not available, so vector indexing cannot run.")
@@ -60,7 +60,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("query notes: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var noteIDs []int64
 	for rows.Next() {

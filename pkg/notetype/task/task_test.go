@@ -29,7 +29,7 @@ func TestSubTaskPersistence(t *testing.T) {
 			t.Fatalf("begin tx: %v", err)
 		}
 		if err := (&TaskPlugin{}).SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(cfgJSON)); err != nil {
-			tx.Rollback()
+			_ = tx.Rollback()
 			t.Fatalf("SaveConfig: %v", err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -106,7 +106,7 @@ func TestToggleSubtaskAction(t *testing.T) {
 		t.Fatalf("begin tx: %v", err)
 	}
 	if err := p.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(saveCfg)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -218,7 +218,7 @@ func TestTaskPlugin_MigratesLegacySubtasksTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pragma subtasks table info: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	cols := map[string]bool{}
 	for rows.Next() {

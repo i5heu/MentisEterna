@@ -468,7 +468,7 @@ func TestStatsAggregationPBT(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open db: %v", err)
 		}
-		defer handle.Close()
+		defer func() { _ = handle.Close() }()
 		if _, err := handle.Exec(`CREATE TABLE IF NOT EXISTS notes (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			title TEXT NOT NULL,

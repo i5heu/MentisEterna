@@ -164,10 +164,10 @@ func classifyFixture(t *testing.T) (*Plugin, *db.DB, int64, []int64) {
 	tx, _ := d.Begin()
 	if err := p.SaveConfig(context.Background(), tx, 0, noteID,
 		jsonRaw(`{"feeds":[{"url":"https://a.example/rss","name":"A","enabled":true}]}`)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	tx.Commit()
+	_ = tx.Commit()
 
 	var feedID int64
 	if err := d.QueryRow(`SELECT id FROM ct_rss_feeds WHERE note_id = ?`, noteID).Scan(&feedID); err != nil {
@@ -200,10 +200,10 @@ func TestStoreClassificationDiscardsOldSummary(t *testing.T) {
 	tx, _ := d.Begin()
 	if err := p.SaveConfig(context.Background(), tx, 0, noteID,
 		jsonRaw(`{"feeds":[{"url":"https://a.example/rss","name":"A","enabled":true}]}`)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	tx.Commit()
+	_ = tx.Commit()
 
 	var feedID int64
 	if err := d.QueryRow(`SELECT id FROM ct_rss_feeds WHERE note_id = ?`, noteID).Scan(&feedID); err != nil {
@@ -679,7 +679,7 @@ func saveInferencerCfg(t *testing.T, d *db.DB, noteID int64, payload string) {
 		t.Fatalf("begin: %v", err)
 	}
 	if err := saver.SaveConfig(context.Background(), tx, 0, noteID, jsonRaw(payload)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("save inferencer config: %v", err)
 	}
 	if err := tx.Commit(); err != nil {

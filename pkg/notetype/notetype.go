@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/i5heu/MentisEterna/internal/jobs"
@@ -240,5 +241,19 @@ func ValidatePlugin(p Plugin) error {
 		return fmt.Errorf("plugin %q: Editor.Mode is 'schema' but Editor.Schema is empty", p.ID())
 	}
 
+	return nil
+}
+
+// ExecAddColumn runs a best-effort "ALTER TABLE ... ADD COLUMN" migration.
+// The expected failure is "duplicate column name" (the column already exists
+// on newer databases); it is ignored. Any other error is returned so real
+// migration problems (corrupt schema, disk failure, typo) are not silently
+// swallowed by InitSchema.
+func ExecAddColumn(db *sql.DB, stmt string) error {
+	if _, err := db.Exec(stmt); err != nil {
+		if !strings.Contains(err.Error(), "duplicate column name") {
+			return err
+		}
+	}
 	return nil
 }

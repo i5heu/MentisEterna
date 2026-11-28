@@ -76,36 +76,36 @@ func (p *Plugin) RecordCall(cs llm.CallStats) {
 // StatsRow is one aggregate of the ledger: every call of one usage routed
 // one way (source) to one model. Token counts are backend-reported sums.
 type StatsRow struct {
-	Usage      string `json:"usage"`
-	Label      string `json:"label,omitempty"` // catalog label ("Connection Test" for test)
-	Source     string `json:"source"`          // llm.ChatSource*: note | local | config
-	Provider   string `json:"provider,omitempty"`
-	Model      string `json:"model"`
-	Calls      int64  `json:"calls"`
-	Errors     int64  `json:"errors"`
-	PromptTokens     int64 `json:"prompt_tokens"`
-	CompletionTokens int64 `json:"completion_tokens"`
-	TotalTokens      int64 `json:"total_tokens"`
-	AvgDurationMS    int64 `json:"avg_duration_ms"` // over successful calls
+	Usage            string `json:"usage"`
+	Label            string `json:"label,omitempty"` // catalog label ("Connection Test" for test)
+	Source           string `json:"source"`          // llm.ChatSource*: note | local | config
+	Provider         string `json:"provider,omitempty"`
+	Model            string `json:"model"`
+	Calls            int64  `json:"calls"`
+	Errors           int64  `json:"errors"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	AvgDurationMS    int64  `json:"avg_duration_ms"` // over successful calls
 	LastUsedAt       string `json:"last_used_at,omitempty"`
 }
 
 // StatsRecentCall is one of the latest recorded calls (detail incl. errors),
 // handy to see what actually fired lately.
 type StatsRecentCall struct {
-	At                string `json:"at"`
-	Usage             string `json:"usage"`
-	Label             string `json:"label,omitempty"`
-	Source            string `json:"source"`
-	Provider          string `json:"provider,omitempty"`
-	BaseURL           string `json:"base_url,omitempty"`
-	Model             string `json:"model"`
-	OK                bool   `json:"ok"`
-	Error             string `json:"error,omitempty"`
-	PromptTokens      int64  `json:"prompt_tokens"`
-	CompletionTokens  int64  `json:"completion_tokens"`
-	TotalTokens       int64  `json:"total_tokens"`
-	DurationMS        int64  `json:"duration_ms"`
+	At               string `json:"at"`
+	Usage            string `json:"usage"`
+	Label            string `json:"label,omitempty"`
+	Source           string `json:"source"`
+	Provider         string `json:"provider,omitempty"`
+	BaseURL          string `json:"base_url,omitempty"`
+	Model            string `json:"model"`
+	OK               bool   `json:"ok"`
+	Error            string `json:"error,omitempty"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	DurationMS       int64  `json:"duration_ms"`
 }
 
 // StatsSplit rolls calls/tokens up on one side of the local↔remote split.
@@ -121,21 +121,21 @@ type StatsSplit struct {
 // how many tokens, and what ran on the local config.toml system vs this
 // note's remote provider.
 type StatsView struct {
-	Rows           []StatsRow        `json:"rows"`
-	Recent         []StatsRecentCall `json:"recent"`
-	Totals         StatsSplit        `json:"totals"`
-	Local          StatsSplit        `json:"local"`  // source local + config (config.toml system)
-	Remote         StatsSplit        `json:"remote"` // source note (this note's provider)
-	FirstRecordedAt string           `json:"first_recorded_at,omitempty"`
-	LastRecordedAt  string           `json:"last_recorded_at,omitempty"`
-	RetentionDays   int              `json:"retention_days"`
+	Rows            []StatsRow        `json:"rows"`
+	Recent          []StatsRecentCall `json:"recent"`
+	Totals          StatsSplit        `json:"totals"`
+	Local           StatsSplit        `json:"local"`  // source local + config (config.toml system)
+	Remote          StatsSplit        `json:"remote"` // source note (this note's provider)
+	FirstRecordedAt string            `json:"first_recorded_at,omitempty"`
+	LastRecordedAt  string            `json:"last_recorded_at,omitempty"`
+	RetentionDays   int               `json:"retention_days"`
 }
 
 // emptyStatsView is what the view shows before any call was recorded.
 func emptyStatsView() *StatsView {
 	return &StatsView{
-		Rows:         []StatsRow{},
-		Recent:       []StatsRecentCall{},
+		Rows:          []StatsRow{},
+		Recent:        []StatsRecentCall{},
 		RetentionDays: statsRetentionDays,
 	}
 }
@@ -174,7 +174,7 @@ func loadStatsView(db *sql.DB) (*StatsView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm_inferencer: stats aggregate: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var r StatsRow
 		if err := rows.Scan(&r.Usage, &r.Source, &r.Provider, &r.Model,
@@ -204,7 +204,7 @@ func loadStatsView(db *sql.DB) (*StatsView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm_inferencer: stats recent: %w", err)
 	}
-	defer recent.Close()
+	defer func() { _ = recent.Close() }()
 	for recent.Next() {
 		var rc StatsRecentCall
 		var status string

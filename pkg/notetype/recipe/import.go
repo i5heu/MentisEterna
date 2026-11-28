@@ -67,7 +67,7 @@ func (p *RecipePlugin) importRecipesJSON(ctx context.Context, db *sql.DB, userID
 	if err != nil {
 		return nil, fmt.Errorf("recipe: begin import tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	primary := recipes[0]
 	if strings.TrimSpace(primary.Title) == "" {

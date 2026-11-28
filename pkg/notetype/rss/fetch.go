@@ -122,7 +122,7 @@ func fetchURL(ctx context.Context, rawURL, etag, lastModified, accept string) (*
 		return nil, err
 	}
 	defer func() { _, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10)) }()
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotModified {
 		return &fetchResult{NotModified: true, Status: resp.StatusCode}, nil

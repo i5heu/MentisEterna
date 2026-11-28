@@ -118,7 +118,7 @@ func TestConfigSaveLoadRoundTripAndFeedSync(t *testing.T) {
 			t.Fatalf("begin: %v", err)
 		}
 		if err := p.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(raw)); err != nil {
-			tx.Rollback()
+			_ = tx.Rollback()
 			t.Fatalf("SaveConfig: %v", err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -242,10 +242,10 @@ func TestNoteDeleteCascadesFeedsAndItems(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	if err := p.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(`{"feeds":[{"url":"https://x.example/rss","name":"X","enabled":true}]}`)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	tx.Commit()
+	_ = tx.Commit()
 
 	var feedID int64
 	if err := d.QueryRow(`SELECT id FROM ct_rss_feeds WHERE note_id = ?`, noteID).Scan(&feedID); err != nil {
@@ -282,10 +282,10 @@ func TestSetItemStateAction(t *testing.T) {
 
 	tx, _ := d.Begin()
 	if err := p.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(`{"feeds":[{"url":"https://a.example/rss","name":"A","enabled":true}]}`)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	tx.Commit()
+	_ = tx.Commit()
 
 	var feedID int64
 	if err := d.QueryRow(`SELECT id FROM ct_rss_feeds WHERE note_id = ?`, noteID).Scan(&feedID); err != nil {

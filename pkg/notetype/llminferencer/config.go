@@ -367,7 +367,7 @@ func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID 
 	if err != nil {
 		return nil, fmt.Errorf("llm_inferencer: load tiers: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var tier, model, baseURL string
 		if err := rows.Scan(&tier, &model, &baseURL); err != nil {

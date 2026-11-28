@@ -11,7 +11,7 @@ func TestBuildIndexDifferentiatesUserAndAutoTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	insertNote := func(title string) int64 {
 		t.Helper()

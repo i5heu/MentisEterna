@@ -234,17 +234,3 @@ func parseFeedDate(raw string) string {
 	}
 	return ""
 }
-
-// feedDescription returns a short plain-text snippet of the feed item
-// content for UI display.
-func feedSnippet(content string, maxRunes int) string {
-	content = strings.TrimSpace(content)
-	if content == "" {
-		return ""
-	}
-	r := []rune(content)
-	if len(r) <= maxRunes {
-		return content
-	}
-	return string(r[:maxRunes]) + "…"
-}

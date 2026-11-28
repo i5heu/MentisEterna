@@ -52,9 +52,17 @@ func (p *RecipeOverviewPlugin) InitSchema(db *sql.DB) error {
 	// Old schema: (id, note_id, generated_at, days, items_json)
 	// New schema: (id, note_id, generated_at, num_days, num_people, items_json)
 	// Ignore errors — columns may already exist or be renamed.
-	db.Exec(`ALTER TABLE ct_recipe_overview_grocery_lists RENAME COLUMN days TO num_days`)
-	db.Exec(`ALTER TABLE ct_recipe_overview_grocery_lists ADD COLUMN num_days INTEGER NOT NULL DEFAULT 8`)
-	db.Exec(`ALTER TABLE ct_recipe_overview_grocery_lists ADD COLUMN num_people INTEGER NOT NULL DEFAULT 1`)
+	// Best-effort rename for old databases; "no such column" means the
+	// rename already happened on newer schemas.
+	if _, err := db.Exec(`ALTER TABLE ct_recipe_overview_grocery_lists RENAME COLUMN days TO num_days`); err != nil && !strings.Contains(err.Error(), "no such column") {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_overview_grocery_lists ADD COLUMN num_days INTEGER NOT NULL DEFAULT 8`); err != nil {
+		return err
+	}
+	if err := notetype.ExecAddColumn(db, `ALTER TABLE ct_recipe_overview_grocery_lists ADD COLUMN num_people INTEGER NOT NULL DEFAULT 1`); err != nil {
+		return err
+	}
 
 	// Junction table: which recipes are in which grocery list.
 	_, err = db.Exec(`
@@ -249,7 +257,7 @@ func (p *RecipeOverviewPlugin) BuildView(ctx context.Context, db *sql.DB, userID
 	if err != nil {
 		return nil, fmt.Errorf("recipe_overview: load recipes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	recipes := []RecipeSummary{}
 	for rows.Next() {
@@ -291,7 +299,7 @@ func (p *RecipeOverviewPlugin) BuildView(ctx context.Context, db *sql.DB, userID
 	if err != nil {
 		return nil, fmt.Errorf("recipe_overview: load unvalid ingredients: %w", err)
 	}
-	defer ingredientRows.Close()
+	defer func() { _ = ingredientRows.Close() }()
 
 	unvalidIngredients := []UnvalidIngredient{}
 	for ingredientRows.Next() {
@@ -327,7 +335,7 @@ func (p *RecipeOverviewPlugin) BuildView(ctx context.Context, db *sql.DB, userID
 	if err != nil {
 		return nil, fmt.Errorf("recipe_overview: load grocery lists: %w", err)
 	}
-	defer listRows.Close()
+	defer func() { _ = listRows.Close() }()
 
 	lists := []GroceryList{}
 	for listRows.Next() {
@@ -363,13 +371,13 @@ func (p *RecipeOverviewPlugin) BuildView(ctx context.Context, db *sql.DB, userID
 			var rid int64
 			var title string
 			if err := recipeRows.Scan(&rid, &title); err != nil {
-				recipeRows.Close()
+				_ = recipeRows.Close()
 				return nil, fmt.Errorf("recipe_overview: scan list recipe: %w", err)
 			}
 			gl.RecipeIDs = append(gl.RecipeIDs, rid)
 			gl.RecipeNames = append(gl.RecipeNames, title)
 		}
-		recipeRows.Close()
+		_ = recipeRows.Close()
 
 		lists = append(lists, gl)
 	}

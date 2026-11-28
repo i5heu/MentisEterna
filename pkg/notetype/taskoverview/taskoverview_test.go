@@ -34,7 +34,7 @@ func TestTaskOverviewPlugin_InitSchemaMigratesLegacyDailyTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open in-memory db: %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	if _, err := d.Exec(`DROP TABLE IF EXISTS ct_taskoverview_daily`); err != nil {
 		t.Fatalf("drop ct_taskoverview_daily: %v", err)
@@ -67,7 +67,7 @@ func TestTaskOverviewPlugin_InitSchemaMigratesLegacyDailyTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pragma daily table info: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	cols := map[string]bool{}
 	for rows.Next() {
@@ -93,7 +93,7 @@ func TestTaskOverviewPlugin_InitSchemaMigratesLegacyDailyTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pragma daily index list: %v", err)
 	}
-	defer indexRows.Close()
+	defer func() { _ = indexRows.Close() }()
 
 	seenGenerationIndex := false
 	for indexRows.Next() {
@@ -132,7 +132,7 @@ func TestBuildView_IncludesSubtaskProgress(t *testing.T) {
 		t.Fatalf("begin tx: %v", err)
 	}
 	if err := taskPlugin.SaveConfig(context.Background(), tx, 0, taskID, json.RawMessage(cfgJSON)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
 	if err := tx.Commit(); err != nil {

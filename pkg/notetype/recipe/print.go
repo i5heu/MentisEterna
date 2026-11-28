@@ -393,7 +393,7 @@ func RecipeTextPrint(payload Payload, title string, body string) string {
 	sb.WriteString("Details\n")
 	detailText := func(label, value string) {
 		if value != "" {
-			sb.WriteString(fmt.Sprintf("  %s: %s\n", label, value))
+			fmt.Fprintf(&sb, "  %s: %s\n", label, value)
 		}
 	}
 	detailText("Servings", payload.Servings)

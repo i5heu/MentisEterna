@@ -11,7 +11,7 @@ func openSecretsTestDB(t *testing.T) *DB {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 	return d
 }
 
@@ -73,7 +73,7 @@ func TestSecretsSurviveReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	defer d2.Close()
+	defer func() { _ = d2.Close() }()
 	if got, err := d2.GetSecret("tunnel"); err != nil || got != "secret-value" {
 		t.Fatalf("GetSecret after reopen = %q, %v; want secret-value", got, err)
 	}

@@ -46,16 +46,16 @@ func (p *Plugin) refreshFeedsTask(ctx context.Context, rt *jobs.RunContext) (str
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return "", fmt.Errorf("rss: scan reader: %w", err)
 		}
 		noteIDs = append(noteIDs, id)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
+		_ = rows.Close()
 		return "", fmt.Errorf("rss: iterate readers: %w", err)
 	}
-	rows.Close()
+	_ = rows.Close()
 
 	summaries := make([]string, 0, len(noteIDs))
 	done := 0
@@ -112,7 +112,7 @@ func refreshDue(db *sql.DB, noteID int64, cfg Config, now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var lastFetch string
 		var enabled int

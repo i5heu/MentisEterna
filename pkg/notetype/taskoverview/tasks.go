@@ -34,7 +34,7 @@ func loadAllTasks(db *sql.DB) ([]TaskSummary, error) {
 	if err != nil {
 		return nil, fmt.Errorf("task_overview: load tasks: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var tasks []TaskSummary
 	for rows.Next() {
@@ -70,7 +70,7 @@ func loadSubtaskCounts(db *sql.DB) (map[int64][2]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("task_overview: load subtask counts: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	counts := map[int64][2]int{}
 	for rows.Next() {

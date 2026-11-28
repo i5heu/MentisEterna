@@ -399,7 +399,7 @@ func (p *WantPlugin) buildView(db *sql.DB, noteID int64) (*WantView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("want: load log: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	entries := []LogEntry{}
 	for rows.Next() {

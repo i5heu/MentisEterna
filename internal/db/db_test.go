@@ -15,7 +15,7 @@ func openTestDB(t *testing.T) *DB {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 	return d
 }
 
@@ -241,7 +241,7 @@ func TestFilesOCRInsertAndQuery(t *testing.T) {
 
 	// OCR row should be gone
 	var count int
-	d.QueryRow(`SELECT COUNT(*) FROM files_ocr WHERE file_id = ?`, fileID).Scan(&count)
+	_ = d.QueryRow(`SELECT COUNT(*) FROM files_ocr WHERE file_id = ?`, fileID).Scan(&count)
 	if count != 0 {
 		t.Error("expected OCR row to be cascade-deleted with file")
 	}
@@ -270,7 +270,7 @@ func TestFilesOCRErrorColumn(t *testing.T) {
 	}
 
 	var ocrText, errorMsg string
-	d.QueryRow(`SELECT COALESCE(ocr_text, ''), COALESCE(error, '') FROM files_ocr WHERE file_id = ?`, fileID).
+	_ = d.QueryRow(`SELECT COALESCE(ocr_text, ''), COALESCE(error, '') FROM files_ocr WHERE file_id = ?`, fileID).
 		Scan(&ocrText, &errorMsg)
 	if ocrText != "" {
 		t.Error("expected empty ocr_text on error")
@@ -314,11 +314,11 @@ func TestJobDedupeMigration(t *testing.T) {
 		);
 	`
 	if _, err := pre.Exec(oldSchema); err != nil {
-		pre.Close()
+		_ = pre.Close()
 		t.Fatalf("create old schema: %v", err)
 	}
 	if _, err := pre.Exec(`INSERT INTO job_definitions (plugin_id, name, schedule) VALUES ('test', 'dedupe_job', '')`); err != nil {
-		pre.Close()
+		_ = pre.Close()
 		t.Fatalf("insert definition: %v", err)
 	}
 	// 3 planned rows with payload A (ids 1-3), 2 running rows with payload B
@@ -326,32 +326,32 @@ func TestJobDedupeMigration(t *testing.T) {
 	// (id 7).
 	for i := range 3 {
 		if _, err := pre.Exec(`INSERT INTO job_runs (job_id, status, payload) VALUES (1, 'planned', 'A')`); err != nil {
-			pre.Close()
+			_ = pre.Close()
 			t.Fatalf("insert planned A %d: %v", i, err)
 		}
 	}
 	for i := range 2 {
 		if _, err := pre.Exec(`INSERT INTO job_runs (job_id, status, payload) VALUES (1, 'running', 'B')`); err != nil {
-			pre.Close()
+			_ = pre.Close()
 			t.Fatalf("insert running B %d: %v", i, err)
 		}
 	}
 	if _, err := pre.Exec(`INSERT INTO job_runs (job_id, status) VALUES (1, 'planned')`); err != nil {
-		pre.Close()
+		_ = pre.Close()
 		t.Fatalf("insert NULL-payload row: %v", err)
 	}
 	if _, err := pre.Exec(`INSERT INTO job_runs (job_id, status, payload) VALUES (1, 'done', 'A')`); err != nil {
-		pre.Close()
+		_ = pre.Close()
 		t.Fatalf("insert done row: %v", err)
 	}
-	pre.Close()
+	_ = pre.Close()
 
 	// db.Open runs the migration (dedupe cleanup + unique index) on open.
 	d, err := Open(prePath)
 	if err != nil {
 		t.Fatalf("open (migrate): %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	// Payload A: exactly one active row, the MIN(id) of the originals (id 1).
 	var count, id int64
@@ -426,36 +426,36 @@ func TestJobSystemV2Migration(t *testing.T) {
 			created_at  DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 		);
 	`); err != nil {
-		pre.Close()
+		_ = pre.Close()
 		t.Fatalf("create v1 schema: %v", err)
 	}
 	if _, err := pre.Exec(`INSERT INTO job_definitions (plugin_id, name, schedule) VALUES ('test', 'job', '@daily')`); err != nil {
-		pre.Close()
+		_ = pre.Close()
 		t.Fatalf("insert definition: %v", err)
 	}
 	// History: 2 done, 1 errored, 1 planned.
 	for range 2 {
 		if _, err := pre.Exec(`INSERT INTO job_runs (job_id, status, result) VALUES (1, 'done', 'ok')`); err != nil {
-			pre.Close()
+			_ = pre.Close()
 			t.Fatalf("insert done: %v", err)
 		}
 	}
 	if _, err := pre.Exec(`INSERT INTO job_runs (job_id, status, error) VALUES (1, 'errored', 'boom')`); err != nil {
-		pre.Close()
+		_ = pre.Close()
 		t.Fatalf("insert errored: %v", err)
 	}
 	if _, err := pre.Exec(`INSERT INTO job_runs (job_id, status) VALUES (1, 'planned')`); err != nil {
-		pre.Close()
+		_ = pre.Close()
 		t.Fatalf("insert planned: %v", err)
 	}
-	pre.Close()
+	_ = pre.Close()
 
 	// Open runs the v2 migration.
 	d, err := Open(prePath)
 	if err != nil {
 		t.Fatalf("open (migrate): %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	// New run columns exist and default correctly.
 	var prio int
@@ -500,12 +500,12 @@ func TestJobSystemV2Migration(t *testing.T) {
 	}
 
 	// Reopening must not double-count the backfill.
-	d.Close()
+	_ = d.Close()
 	d2, err := Open(prePath)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	defer d2.Close()
+	defer func() { _ = d2.Close() }()
 	if err := d2.QueryRow(`SELECT runs_total, runs_done, runs_errored FROM job_definition_stats WHERE job_id = 1`).
 		Scan(&runsTotal, &runsDone, &runsErrored); err != nil {
 		t.Fatalf("scan ledger on reopen: %v", err)

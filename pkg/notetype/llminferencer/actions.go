@@ -201,7 +201,7 @@ func fetchProviderModels(baseURL, key string) ([]ModelEntry, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// The URL is part of the error: endpoint 404s are base-URL

@@ -79,12 +79,12 @@ func TestInitSchemaUpgradesOldItemsTable(t *testing.T) {
 		var name, colType string
 		var dfltVal any
 		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltVal, &pk); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			t.Fatal(err)
 		}
 		cols[name] = true
 	}
-	rows.Close()
+	_ = rows.Close()
 	for _, want := range []string{"significance", "negativity", "personal_relevance",
 		"affected_now_direct", "affected_now_indirect", "affected_future_direct",
 		"affected_future_indirect", "reflection", "points", "evaluated",

@@ -110,9 +110,9 @@ func FormatGroceryListText(gl GroceryList) string {
 	sb.WriteString(strings.Repeat("-", w))
 	sb.WriteByte('\n')
 
-	sb.WriteString(fmt.Sprintf("  %d people", gl.NumPeople))
+	fmt.Fprintf(&sb, "  %d people", gl.NumPeople)
 	if gl.NumDays > 0 {
-		sb.WriteString(fmt.Sprintf(", %d days", gl.NumDays))
+		fmt.Fprintf(&sb, ", %d days", gl.NumDays)
 	}
 	sb.WriteByte('\n')
 	sb.WriteByte('\n')

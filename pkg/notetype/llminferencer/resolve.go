@@ -124,7 +124,7 @@ func loadInferencerRow(db *sql.DB, noteID int64) (*inferencerRow, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("llm_inferencer: tiers of %d: %w", noteID, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var tier, model, baseURL string
 		if err := rows.Scan(&tier, &model, &baseURL); err != nil {
@@ -297,7 +297,7 @@ func inferencerNotesWhere(db *sql.DB, where string, args ...any) ([]int64, error
 	if err != nil {
 		return nil, fmt.Errorf("llm_inferencer: scan notes (%s): %w", where, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var id int64

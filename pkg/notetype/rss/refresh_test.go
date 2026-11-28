@@ -115,10 +115,10 @@ func TestRefreshNoteEndToEnd(t *testing.T) {
 	tx, _ := d.Begin()
 	if err := p.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(
 		`{"feeds":[{"url":"`+feedURL+`","name":"","enabled":true}]}`)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	tx.Commit()
+	_ = tx.Commit()
 
 	// First refresh: both items are new; the snippet needs full-text fetch.
 	summary, err := refreshNote(d.DB, noteID, true)
@@ -265,10 +265,10 @@ func TestRefreshNoteSSRFGuard(t *testing.T) {
 	tx, _ := d.Begin()
 	if err := p.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(
 		`{"feeds":[{"url":"`+srv.URL+`/feed.xml","name":"","enabled":true}]}`)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	tx.Commit()
+	_ = tx.Commit()
 
 	summary, err := refreshNote(d.DB, noteID, true)
 	if err != nil {
@@ -294,10 +294,10 @@ func TestRetentionSweep(t *testing.T) {
 	tx, _ := d.Begin()
 	if err := p.SaveConfig(context.Background(), tx, 0, noteID, json.RawMessage(
 		`{"feeds":[{"url":"https://example.com/rss","name":"F","enabled":true}],"retention_days":7,"max_items_per_feed":10}`)); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	tx.Commit()
+	_ = tx.Commit()
 
 	var feedID int64
 	if err := d.QueryRow(`SELECT id FROM ct_rss_feeds`).Scan(&feedID); err != nil {

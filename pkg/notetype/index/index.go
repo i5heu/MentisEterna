@@ -216,7 +216,7 @@ func buildIndex(db *sql.DB, noteID int64, cfg Payload) ([]IndexEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type row struct {
 		tag        string
@@ -290,7 +290,7 @@ func localScopeIDs(db *sql.DB, noteID int64) ([]int64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("index: find siblings: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
@@ -321,12 +321,12 @@ func localScopeIDs(db *sql.DB, noteID int64) ([]int64, error) {
 		for childRows.Next() {
 			var cid int64
 			if err := childRows.Scan(&cid); err != nil {
-				childRows.Close()
+				_ = childRows.Close()
 				return nil, err
 			}
 			children = append(children, cid)
 		}
-		childRows.Close()
+		_ = childRows.Close()
 
 		if len(children) == 0 {
 			break

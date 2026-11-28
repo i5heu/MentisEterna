@@ -133,7 +133,7 @@ func generateGroceryList(db *sql.DB, noteID int64, params json.RawMessage) (any,
 	if err != nil {
 		return nil, fmt.Errorf("query ingredients: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	// Aggregate: group by category+name+unit, scaling each ingredient by
 	// (num_people / recipe_servings) before merging.
@@ -190,7 +190,7 @@ func generateGroceryList(db *sql.DB, noteID int64, params json.RawMessage) (any,
 	if err != nil {
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Store pre_cook_recipe_ids in a new column (or as JSON in a text field).
 	// For backward compatibility, we store this info in a new column.
@@ -363,7 +363,7 @@ func loadGroceryListByID(db *sql.DB, noteID int64, listID int64) (GroceryList, e
 	if err != nil {
 		return gl, fmt.Errorf("load list recipes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
 		var rid int64
@@ -449,7 +449,7 @@ func listGroceryLists(db *sql.DB, noteID int64) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query grocery lists: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
 		var gl GroceryList
@@ -477,12 +477,12 @@ func listGroceryLists(db *sql.DB, noteID int64) (any, error) {
 		for rrows.Next() {
 			var rid int64
 			if err := rrows.Scan(&rid); err != nil {
-				rrows.Close()
+				_ = rrows.Close()
 				return nil, fmt.Errorf("scan list recipe: %w", err)
 			}
 			gl.RecipeIDs = append(gl.RecipeIDs, rid)
 		}
-		rrows.Close()
+		_ = rrows.Close()
 
 		lists = append(lists, gl)
 	}

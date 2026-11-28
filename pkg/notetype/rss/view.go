@@ -154,7 +154,7 @@ func loadFeedStatuses(db *sql.DB, noteID int64) ([]FeedStatus, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rss: view: load feeds: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	feeds := []FeedStatus{}
 	for rows.Next() {
@@ -202,7 +202,7 @@ func loadItems(db *sql.DB, noteID int64, threshold, minPoints float64, feeds []F
 	if err != nil {
 		return nil, nil, counts, fmt.Errorf("rss: view: load items: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
 		var it ItemView
@@ -247,13 +247,13 @@ func loadItems(db *sql.DB, noteID int64, threshold, minPoints float64, feeds []F
 			// "Evaluate missing" action targets exactly these.
 			counts.Unevaluated++
 		}
-		switch {
-		case it.SummaryStatus == "done":
+		switch it.SummaryStatus {
+		case "done":
 			counts.Summarized++
-		case it.SummaryStatus == "pending":
+		case "pending":
 			counts.PendingSummarize++
 			counts.Unsummarized++
-		case it.SummaryStatus == "disabled":
+		case "disabled":
 			// auto_classify is off: summarization opted out entirely
 		default:
 			// '' (rows predating the summarizer) or errored runs — the

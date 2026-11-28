@@ -245,7 +245,7 @@ func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID 
 	if err != nil {
 		return nil, fmt.Errorf("rss: load feeds: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	cfg.Feeds = nil
 	for rows.Next() {

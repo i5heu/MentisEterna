@@ -171,7 +171,7 @@ func loadFeedRows(db *sql.DB, noteID int64) ([]feedRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rss: load feeds: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var feeds []feedRow
 	for rows.Next() {
@@ -391,7 +391,7 @@ func noteFeedIDs(db *sql.DB, noteID int64) ([]int64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rss: list note feeds: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var id int64

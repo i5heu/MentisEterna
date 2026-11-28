@@ -19,7 +19,7 @@ func TestRecipeOverviewPlugin(t *testing.T) {
 
 func TestBuildView_WithRealRecipes(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -29,12 +29,12 @@ func TestBuildView_WithRealRecipes(t *testing.T) {
 	note1 := plugintest.CreateNote(t, d, "Chocolate Cake", recipePlugin)
 	note2 := plugintest.CreateNote(t, d, "Tomato Soup", recipePlugin)
 
-	d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, sort_order) VALUES (?, 'Flour', '2', 'g', 0)`, note1)
-	d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, sort_order) VALUES (?, 'Sugar', '1', 'g', 1)`, note1)
-	d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, sort_order) VALUES (?, 'Tomatoes', '5', 'ml', 0)`, note2)
-	d.DB.Exec(`INSERT INTO ct_recipe_meta (note_id, rating) VALUES (?, 8), (?, 3)`, note1, note2)
+	_, _ = d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, sort_order) VALUES (?, 'Flour', '2', 'g', 0)`, note1)
+	_, _ = d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, sort_order) VALUES (?, 'Sugar', '1', 'g', 1)`, note1)
+	_, _ = d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, sort_order) VALUES (?, 'Tomatoes', '5', 'ml', 0)`, note2)
+	_, _ = d.Exec(`INSERT INTO ct_recipe_meta (note_id, rating) VALUES (?, 8), (?, 3)`, note1, note2)
 	expectedBodyThumb := fmt.Sprintf("/file/%d/%d", note1, 101)
-	d.DB.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, note1, fmt.Sprintf("![Cake](%s)\nStep 1", expectedBodyThumb))
+	_, _ = d.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, note1, fmt.Sprintf("![Cake](%s)\nStep 1", expectedBodyThumb))
 
 	overviewNote := plugintest.CreateNote(t, d, "Weekly Overview", &RecipeOverviewPlugin{})
 
@@ -76,7 +76,7 @@ func TestBuildView_WithRealRecipes(t *testing.T) {
 
 func TestBuildView_UsesImageAttachmentFallbackWhenBodyHasNoImage(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -84,10 +84,10 @@ func TestBuildView_UsesImageAttachmentFallbackWhenBodyHasNoImage(t *testing.T) {
 	}
 
 	noteID := plugintest.CreateNote(t, d, "Veggie Curry", recipePlugin)
-	d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, sort_order) VALUES (?, 'Carrot', '2', 'pcs', 0)`, noteID)
-	d.DB.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, noteID, `No inline images here.`)
+	_, _ = d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, sort_order) VALUES (?, 'Carrot', '2', 'pcs', 0)`, noteID)
+	_, _ = d.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, noteID, `No inline images here.`)
 
-	res, err := d.DB.Exec(`
+	res, err := d.Exec(`
 		INSERT INTO files (original_note_id, storage_key, filename, mime_type, size_bytes, plaintext_sha256, ciphertext_sha256, aes_key, aes_nonce)
 		VALUES (?, 'recipe-thumb', 'thumb.jpg', 'image/jpeg', 1234, 'aa', 'bb', x'0001', x'0002')
 	`, noteID)
@@ -95,7 +95,7 @@ func TestBuildView_UsesImageAttachmentFallbackWhenBodyHasNoImage(t *testing.T) {
 		t.Fatalf("insert file: %v", err)
 	}
 	fileID, _ := res.LastInsertId()
-	if _, err := d.DB.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteID, fileID); err != nil {
+	if _, err := d.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteID, fileID); err != nil {
 		t.Fatalf("insert file ref: %v", err)
 	}
 
@@ -123,7 +123,7 @@ func TestBuildView_UsesImageAttachmentFallbackWhenBodyHasNoImage(t *testing.T) {
 
 func TestBuildView_MarksPantryRecipeAndExcludesItFromUnvalidIngredients(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -131,18 +131,18 @@ func TestBuildView_MarksPantryRecipeAndExcludesItFromUnvalidIngredients(t *testi
 	}
 
 	pantryNote := plugintest.CreateNote(t, d, "Pantry Staples", recipePlugin)
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Salt', '', '', '1', 'tablespoon', 0, 0)`, pantryNote); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Salt', '', '', '1', 'tablespoon', 0, 0)`, pantryNote); err != nil {
 		t.Fatalf("insert pantry ingredient: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT OR IGNORE INTO tags (name) VALUES ('pantry')`); err != nil {
+	if _, err := d.Exec(`INSERT OR IGNORE INTO tags (name) VALUES ('pantry')`); err != nil {
 		t.Fatalf("insert pantry tag: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO tags_refs (note_id, tag_id) SELECT ?, id FROM tags WHERE name = 'pantry'`, pantryNote); err != nil {
+	if _, err := d.Exec(`INSERT INTO tags_refs (note_id, tag_id) SELECT ?, id FROM tags WHERE name = 'pantry'`, pantryNote); err != nil {
 		t.Fatalf("attach pantry tag: %v", err)
 	}
 
 	normalNote := plugintest.CreateNote(t, d, "Bread", recipePlugin)
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Flour', '', '', '1', 'cup', 0, 0)`, normalNote); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Flour', '', '', '1', 'cup', 0, 0)`, normalNote); err != nil {
 		t.Fatalf("insert normal ingredient: %v", err)
 	}
 
@@ -214,7 +214,7 @@ func TestNormalizeMetricAmountSupportsMilligrams(t *testing.T) {
 
 func TestGenerateGroceryListMergesMilligramsAndGrams(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -223,13 +223,13 @@ func TestGenerateGroceryListMergesMilligramsAndGrams(t *testing.T) {
 
 	note1 := plugintest.CreateNote(t, d, "Vitamin Mix A", recipePlugin)
 	note2 := plugintest.CreateNote(t, d, "Vitamin Mix B", recipePlugin)
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Vitamin C', '500', 'mg', '1', 'teaspoon', 1, 0)`, note1); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Vitamin C', '500', 'mg', '1', 'teaspoon', 1, 0)`, note1); err != nil {
 		t.Fatalf("insert ingredient 1: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Vitamin C', '0.5', 'g', '0.5', 'teaspoon', 1, 0)`, note2); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Vitamin C', '0.5', 'g', '0.5', 'teaspoon', 1, 0)`, note2); err != nil {
 		t.Fatalf("insert ingredient 2: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1'), (?, '1')`, note1, note2); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1'), (?, '1')`, note1, note2); err != nil {
 		t.Fatalf("insert meta: %v", err)
 	}
 
@@ -266,7 +266,7 @@ func TestGenerateGroceryListMergesMilligramsAndGrams(t *testing.T) {
 
 func TestGenerateGroceryListPrefersNonMetricWhenNotValidated(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -274,10 +274,10 @@ func TestGenerateGroceryListPrefersNonMetricWhenNotValidated(t *testing.T) {
 	}
 
 	noteID := plugintest.CreateNote(t, d, "Spice Mix", recipePlugin)
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Paprika', '5', 'g', '1', 'tablespoon', 0, 0)`, noteID); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Paprika', '5', 'g', '1', 'tablespoon', 0, 0)`, noteID); err != nil {
 		t.Fatalf("insert ingredient: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, noteID); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, noteID); err != nil {
 		t.Fatalf("insert meta: %v", err)
 	}
 
@@ -314,7 +314,7 @@ func TestGenerateGroceryListPrefersNonMetricWhenNotValidated(t *testing.T) {
 
 func TestGenerateGroceryListUsesNonMetricWhenOnlyNonMetricExists(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -322,10 +322,10 @@ func TestGenerateGroceryListUsesNonMetricWhenOnlyNonMetricExists(t *testing.T) {
 	}
 
 	noteID := plugintest.CreateNote(t, d, "Sauce", recipePlugin)
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Soy Sauce', '', '', '2', 'tablespoon', 0, 0)`, noteID); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Soy Sauce', '', '', '2', 'tablespoon', 0, 0)`, noteID); err != nil {
 		t.Fatalf("insert ingredient: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, noteID); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, noteID); err != nil {
 		t.Fatalf("insert meta: %v", err)
 	}
 
@@ -362,7 +362,7 @@ func TestGenerateGroceryListUsesNonMetricWhenOnlyNonMetricExists(t *testing.T) {
 
 func TestGenerateGroceryListIgnoresIngredientPrepare(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -370,10 +370,10 @@ func TestGenerateGroceryListIgnoresIngredientPrepare(t *testing.T) {
 	}
 
 	noteID := plugintest.CreateNote(t, d, "Salad", recipePlugin)
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, prepare, amount, unit, metric_validated, sort_order) VALUES (?, 'Onion', 'finely chopped', '1', 'pcs', 1, 0)`, noteID); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, prepare, amount, unit, metric_validated, sort_order) VALUES (?, 'Onion', 'finely chopped', '1', 'pcs', 1, 0)`, noteID); err != nil {
 		t.Fatalf("insert ingredient: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, noteID); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, noteID); err != nil {
 		t.Fatalf("insert meta: %v", err)
 	}
 
@@ -410,7 +410,7 @@ func TestGenerateGroceryListIgnoresIngredientPrepare(t *testing.T) {
 
 func TestGenerateGroceryListIncludesAndOrdersCategories(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -418,7 +418,7 @@ func TestGenerateGroceryListIncludesAndOrdersCategories(t *testing.T) {
 	}
 
 	noteID := plugintest.CreateNote(t, d, "Shop", recipePlugin)
-	if _, err := d.DB.Exec(`
+	if _, err := d.Exec(`
 		INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, metric_validated, grocery_category, sort_order)
 		VALUES
 			(?, 'Zucchini', '1', 'pcs', 1, 'vegetables', 0),
@@ -427,7 +427,7 @@ func TestGenerateGroceryListIncludesAndOrdersCategories(t *testing.T) {
 	`, noteID, noteID, noteID); err != nil {
 		t.Fatalf("insert ingredients: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, noteID); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, noteID); err != nil {
 		t.Fatalf("insert meta: %v", err)
 	}
 
@@ -471,7 +471,7 @@ func TestGenerateGroceryListIncludesAndOrdersCategories(t *testing.T) {
 
 func TestUpdateGroceryListPersistsManualEdits(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -479,10 +479,10 @@ func TestUpdateGroceryListPersistsManualEdits(t *testing.T) {
 	}
 
 	recipeNote := plugintest.CreateNote(t, d, "Pasta", recipePlugin)
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, metric_validated, sort_order) VALUES (?, 'Pasta', '200', 'g', 1, 0)`, recipeNote); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, metric_validated, sort_order) VALUES (?, 'Pasta', '200', 'g', 1, 0)`, recipeNote); err != nil {
 		t.Fatalf("insert ingredient: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, recipeNote); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_meta (note_id, servings) VALUES (?, '1')`, recipeNote); err != nil {
 		t.Fatalf("insert meta: %v", err)
 	}
 
@@ -552,7 +552,7 @@ func TestUpdateGroceryListPersistsManualEdits(t *testing.T) {
 
 func TestBuildView_IncludesUnvalidIngredientsAcrossRecipes(t *testing.T) {
 	d := plugintest.DB(t, &RecipeOverviewPlugin{})
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	recipePlugin := &recipe.RecipePlugin{}
 	if err := recipePlugin.InitSchema(d.DB); err != nil {
@@ -561,10 +561,10 @@ func TestBuildView_IncludesUnvalidIngredientsAcrossRecipes(t *testing.T) {
 
 	note1 := plugintest.CreateNote(t, d, "Spices", recipePlugin)
 	note2 := plugintest.CreateNote(t, d, "Baking", recipePlugin)
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Paprika', '5', 'g', '1', 'tablespoon', 0, 0)`, note1); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Paprika', '5', 'g', '1', 'tablespoon', 0, 0)`, note1); err != nil {
 		t.Fatalf("insert unvalidated ingredient: %v", err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Flour', '', '', '1', 'cup', 0, 0)`, note2); err != nil {
+	if _, err := d.Exec(`INSERT INTO ct_recipe_ingredients (note_id, name, amount, unit, non_metric_amount, non_metric_unit, metric_validated, sort_order) VALUES (?, 'Flour', '', '', '1', 'cup', 0, 0)`, note2); err != nil {
 		t.Fatalf("insert missing metric ingredient: %v", err)
 	}
 

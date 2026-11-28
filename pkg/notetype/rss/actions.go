@@ -655,12 +655,12 @@ func actionReapplyRules(db *sql.DB, noteID int64) (any, error) {
 			&it.metrics.NowDirect, &it.metrics.NowIndirect,
 			&it.metrics.FutureDirect, &it.metrics.FutureIndirect,
 			&it.evaluated); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, err
 		}
 		items = append(items, it)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}

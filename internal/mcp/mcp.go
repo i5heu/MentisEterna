@@ -240,8 +240,8 @@ func (s *Server) Handle(ctx context.Context, body []byte) (Response, bool) {
 		}
 		return Response{
 			JSONRPC: JSONRPCVersion,
-			ID:     req.ID,
-			Result: ToolListResult{Tools: tools},
+			ID:      req.ID,
+			Result:  ToolListResult{Tools: tools},
 		}, true
 
 	case "tools/call":
@@ -279,8 +279,8 @@ func (s *Server) Handle(ctx context.Context, body []byte) (Response, bool) {
 			if errors.As(err, &pub) {
 				return Response{
 					JSONRPC: JSONRPCVersion,
-					ID:     req.ID,
-					Result: CallToolResult{Content: []Content{{Type: "text", Text: pub.Message}}, IsError: true},
+					ID:      req.ID,
+					Result:  CallToolResult{Content: []Content{{Type: "text", Text: pub.Message}}, IsError: true},
 				}, true
 			}
 			// Internal error: the raw message stays in the server log and
