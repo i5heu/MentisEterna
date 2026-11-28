@@ -431,6 +431,50 @@ frontend/src/note-types/
     └── index.js
 ```
 
+### Notes view decomposition
+
+`views/NotesView.vue` is the orchestration shell; its responsibilities live
+in composables (state + logic, all API functions injected via options for
+testability) and two components (template + scoped CSS):
+
+```
+frontend/src/
+├── views/NotesView.vue                  # shell: notes list, selectNote/newNote/save wiring,
+│                                        #   shortcut definitions, live-sync wiring, layout
+├── views/notesViewSearch.js             # pure search helpers + streamed search runner
+├── views/noteMarkdown.js                # shared markdown renderer + media-tag post-processing
+├── format.js                            # fmtDate / fmtDateFull
+├── styles/chat.css                      # GLOBAL chat/message/composer/markdown styles shared by
+│                                        #   the main pane and ThreadSidebar.vue (imported in main.js)
+├── components/ThreadSidebar.vue         # right thread pane (state via props from the shell)
+├── components/NoteLinkSearchPopup.vue   # the [[ link popup (one component, was 3 template copies)
+└── composables/
+    ├── useNoteEditor.js                 # selected note + editable fields + save/create
+    ├── useNoteSearch.js                 # sidebar search state/type picker/keyboard mode
+    ├── useParentSearch.js               # parent picker state + streamed search
+    ├── useSearchListKeyboard.js         # shared arrow/enter/escape dispatch (sidebar/parent/link)
+    ├── useNoteTags.js                   # manual + auto tags
+    ├── useNoteChildren.js               # children feed of the selected note
+    ├── useReplyComposer.js              # quick-reply composer (creates child notes)
+    ├── useThreadSidebar.js              # thread state, reply composer, Ctrl-double-tap
+    ├── useNoteHistory.js                # inline history toggle/restore
+    ├── useRelatedNotes.js               # semantic neighbors (stale-response guarded)
+    ├── useAttachmentUploads.js         # attach modal, drag-drop/paste inline uploads
+    ├── useNoteUrlSync.js                # /note/<id:slug>[/thread/<id:slug>] routing
+    ├── useMobileLayout.js               # 767px breakpoint + sidebar drawer
+    └── (pre-existing: useNoteLinkSearch, useKeyboardShortcuts, useNotesLiveSync,
+        useUploadQueue, useLiveStatus)
+```
+
+Composable convention: each factory takes a plain options object — `token` as
+a ref, API functions injected (never imported inside the composable), refs it
+does not own passed in, and cross-composable callbacks as late-bound wrappers
+(`() => keyboard.handleArrowShortcut(event)` style) since wiring order is
+constrained by cycles. New composables get Jest tests in
+`src/__tests__` (node env, no DOM). `scripts/audit-vue-bindings.mjs` checks
+that every template identifier resolves against script setup — run it after
+template surgery: `node scripts/audit-vue-bindings.mjs src/views/*.vue`.
+
 ### Component contract
 
 Every note-type component receives the same props:

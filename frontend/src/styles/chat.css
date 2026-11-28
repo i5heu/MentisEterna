@@ -1,0 +1,419 @@
+/* Shared chat styles for the notes view: markdown bodies, chat feed
+ * message bubbles, reply composers, and breadcrumbs. Used by BOTH
+ * NotesView.vue (main editor pane) and components/ThreadSidebar.vue,
+ * so these live globally — the class names are notes-view-specific.
+ * (Section comments preserved from their original home.)
+ */
+
+.breadcrumb-seg {
+    color: var(--accent-teal);
+    cursor: pointer;
+    transition:
+        color 0.15s,
+        text-decoration 0.15s;
+    white-space: nowrap;
+}
+
+.breadcrumb-seg:hover {
+    color: var(--header-title-color);
+    text-decoration: underline;
+}
+
+.breadcrumb-current {
+    color: var(--font-color);
+    cursor: default;
+    font-weight: 600;
+}
+
+.breadcrumb-current:hover {
+    color: var(--font-color);
+    text-decoration: none;
+}
+
+.breadcrumb-colon {
+    color: var(--font-color-secondary);
+    margin: 0 0.15rem;
+    cursor: default;
+}
+
+.markdown-body {
+    width: 100%;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+    color: var(--header-title-color);
+    margin: 1.3em 0 0.5em;
+    line-height: 1.25;
+}
+
+.markdown-body h1 {
+    font-size: 1.8rem;
+    border-bottom: 1px solid var(--border-color);
+    padding-bottom: 0.3em;
+}
+.markdown-body h2 {
+    font-size: 1.5rem;
+    border-bottom: 1px solid var(--border-color);
+    padding-bottom: 0.25em;
+}
+.markdown-body h3 {
+    font-size: 1.25rem;
+}
+.markdown-body h4 {
+    font-size: 1.1rem;
+}
+
+.markdown-body p {
+    margin: 0.6em 0;
+}
+
+.markdown-body a {
+    color: var(--accent-teal);
+    text-decoration: underline;
+}
+
+.markdown-body strong,
+.markdown-body b {
+    color: var(--font-color);
+    font-weight: 700;
+}
+
+.markdown-body em,
+.markdown-body i {
+    color: var(--font-color);
+}
+
+.markdown-body code {
+    background: var(--raised-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    padding: 0.15em 0.4em;
+    font-size: 0.88em;
+    color: var(--pre-text-color);
+    font-family:
+        "Cascadia Code", "Fira Code", "JetBrains Mono", "Consolas", monospace;
+}
+
+.markdown-body pre {
+    background: var(--panel-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 1rem;
+    overflow-x: auto;
+    margin: 0.8em 0;
+}
+
+.markdown-body pre code {
+    background: none;
+    border: none;
+    padding: 0;
+    font-size: 0.85rem;
+    color: var(--pre-text-color);
+}
+
+.markdown-body blockquote {
+    border-left: 3px solid var(--accent-teal);
+    padding: 0.3em 0.8em;
+    margin: 0.8em 0;
+    color: var(--font-color-secondary);
+    background: rgba(63, 224, 207, 0.08);
+    border-radius: 0 6px 6px 0;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+    padding-left: 1.5em;
+    margin: 0.6em 0;
+}
+
+.markdown-body li {
+    margin: 0.25em 0;
+}
+
+.markdown-body hr {
+    border: none;
+    border-top: 1px solid var(--border-color);
+    margin: 1.5em 0;
+}
+
+.markdown-body table {
+    border-collapse: collapse;
+    width: 100%;
+    margin: 0.8em 0;
+}
+
+.markdown-body th,
+.markdown-body td {
+    border: 1px solid var(--border-color);
+    padding: 0.45em 0.75em;
+    text-align: left;
+}
+
+.markdown-body th {
+    background: var(--panel-bg);
+    color: var(--header-title-color);
+    font-weight: 600;
+}
+
+.markdown-body img,
+.markdown-body picture,
+.markdown-body video {
+    display: block;
+    max-width: 100%;
+    max-height: max(25vh, 20em);
+    margin: 0.6em auto;
+    border-radius: 3px;
+}
+
+/* Footnotes */
+.markdown-body .footnote-ref {
+    color: var(--accent-teal);
+    text-decoration: none;
+    font-size: 0.8em;
+}
+.markdown-body .footnote-backref {
+    color: var(--accent-teal);
+    text-decoration: none;
+}
+.markdown-body section.footnotes {
+    border-top: 1px solid var(--border-color);
+    margin-top: 2em;
+    padding-top: 1em;
+}
+.markdown-body section.footnotes ol {
+    font-size: 0.88em;
+    color: var(--font-color-secondary);
+}
+.markdown-body section.footnotes li {
+    margin: 0.4em 0;
+}
+
+/* ── Spoiler / accordion ── */
+.markdown-body details.spoiler {
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    margin: 0.8em 0;
+    padding: 0;
+    overflow: hidden;
+}
+.markdown-body details.spoiler[open] {
+    background: var(--panel-bg);
+}
+.markdown-body details.spoiler summary {
+    padding: 0.65em 1em;
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--accent-teal);
+    background: var(--raised-bg);
+    user-select: none;
+    border-radius: 3px;
+    transition: background 0.15s;
+    list-style: none;
+}
+.markdown-body details.spoiler summary::-webkit-details-marker {
+    display: none;
+}
+.markdown-body details.spoiler summary::marker {
+    display: none;
+    content: "";
+}
+.markdown-body details.spoiler summary:hover {
+    background: var(--hover-bg);
+}
+.markdown-body details.spoiler[open] summary {
+    border-radius: 3px 8px 0 0;
+}
+/* Inner content wrapper */
+.markdown-body .spoiler-content {
+    padding: 0.75em 1em;
+}
+
+.chat-feed {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    overflow-y: auto;
+    padding: 1rem 1.25rem;
+    background: var(--html-bg);
+}
+
+/* Chat message bubble */
+.chat-message {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.9rem 1rem;
+    border-radius: 4px;
+    background: var(--panel-bg);
+    overflow-wrap: break-word;
+    border: 1px solid var(--border-color);
+    box-shadow: 0 1px 4px var(--shadow-color, rgba(0, 0, 0, 0.15));
+    max-width: 100%;
+    transition:
+        background 0.15s,
+        border-color 0.15s;
+}
+
+/* Root message (the selected note) – stands out slightly */
+.chat-message-root {
+    background: var(--raised-bg);
+    border-color: var(--accent-teal);
+    border-left: 4px solid var(--accent-teal);
+}
+
+/* Child messages – slightly inset, visually subordinate */
+.chat-message-child {
+    max-width: 80%;
+    align-self: flex-start;
+    border-left: 3px solid var(--border-color);
+}
+
+@media only screen and (max-width: 700px) {
+    .chat-message,
+    .chat-message-child {
+        max-width: 100%;
+    }
+}
+
+.chat-message-child:hover {
+    border-left-color: var(--accent-teal);
+    background: var(--raised-bg);
+}
+
+/* Message metadata row */
+.message-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.message-author {
+    font-weight: 600;
+    font-size: 0.9rem;
+    color: var(--header-title-color);
+}
+
+.message-author.clickable {
+    cursor: pointer;
+}
+
+.message-author.clickable:hover {
+    color: var(--accent-amber);
+}
+
+.message-date {
+    font-size: 0.72rem;
+    color: var(--date-color);
+}
+
+.message-badge {
+    font-size: 0.65rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent-teal);
+    background: rgba(63, 224, 207, 0.15);
+    padding: 0.15rem 0.5rem;
+    border-radius: 3px;
+}
+
+/* Message body inside bubbles */
+.message-body {
+    font-size: 0.92rem;
+    line-height: 1.65;
+    color: var(--font-color);
+}
+
+.message-body .body-monaco {
+    flex: unset;
+    min-height: 120px;
+    border-radius: 3px;
+    background: var(--raised-bg);
+    border: 1px solid var(--border-color);
+    width: 100%;
+}
+
+.message-body .body-rendered {
+    padding: 0;
+    overflow-y: visible;
+}
+
+/* Thread / actions row */
+.message-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding-top: 0.3rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.btn-thread {
+    font-size: 0.78rem;
+    color: var(--accent-teal);
+    padding: 0.25rem 0.65rem;
+}
+
+.btn-thread:hover {
+    background: rgba(63, 224, 207, 0.12);
+    color: var(--accent-teal);
+}
+
+/* Status / empty row */
+.chat-status {
+    padding: 0.85rem 1.1rem;
+    font-size: 0.82rem;
+    color: var(--font-color-secondary);
+    text-align: center;
+    font-style: italic;
+}
+
+.composer-title {
+    font-size: 0.85rem;
+    padding: 0.4rem 0.7rem;
+    border-radius: 3px;
+    border: 1px solid var(--border-color);
+    background: var(--raised-bg);
+    color: var(--font-color);
+    width: 100%;
+}
+
+.composer-body-row {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: 0.5rem;
+    overflow: visible;
+}
+
+.composer-textarea {
+    flex: 1;
+    font-size: 0.85rem;
+    padding: 0.45rem 0.7rem;
+    border-radius: 3px;
+    border: 1px solid var(--border-color);
+    background: var(--raised-bg);
+    color: var(--font-color);
+    resize: none;
+    line-height: 1.5;
+    font-family: inherit;
+    min-height: 36px;
+}
+
+.composer-textarea:focus {
+    min-height: 250px;
+}
+
+.composer-send {
+    flex-shrink: 0;
+    padding: 0.45rem 1.1rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    border-radius: 3px;
+}

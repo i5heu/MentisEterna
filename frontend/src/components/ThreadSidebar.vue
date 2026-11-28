@@ -1,0 +1,356 @@
+<template>
+    <aside class="thread-sidebar">
+        <div class="thread-sidebar-header">
+            <button
+                class="btn-ghost icon-btn shortcut-anchor"
+                :title="getShortcutLabel('close-thread')"
+                @click="close"
+            >
+                ✕
+                <ShortcutHint
+                    v-if="
+                        hintsVisible && isShortcutEnabled('close-thread')
+                    "
+                    :label="getHintLabel('close-thread')"
+                />
+            </button>
+            <span class="thread-sidebar-title">Thread</span>
+            <button
+                class="btn-ghost icon-btn shortcut-anchor"
+                :title="getShortcutLabel('open-thread-main-view')"
+                @click="openInMain(note)"
+            >
+                ⤢
+                <ShortcutHint
+                    v-if="
+                        hintsVisible &&
+                        isShortcutEnabled('open-thread-main-view')
+                    "
+                    :label="getHintLabel('open-thread-main-view')"
+                />
+            </button>
+        </div>
+        <!-- Breadcrumb -->
+        <div v-if="ancestors.length" class="thread-breadcrumb">
+            <span
+                v-for="(anc, i) in ancestors"
+                :key="anc.id"
+                class="breadcrumb-seg"
+                :class="{
+                    'breadcrumb-current': i === ancestors.length - 1,
+                }"
+                @click="openBreadcrumb(anc)"
+                >{{ anc.title || "Untitled"
+                }}<span
+                    v-if="i < ancestors.length - 1"
+                    class="breadcrumb-colon"
+                    >:</span
+                ></span
+            >
+        </div>
+        <!-- Chat feed (same structure as main) -->
+        <div :ref="chatFeedRef" class="chat-feed" @scroll="onFeedScroll">
+            <!-- Root message: the thread note -->
+            <div class="chat-message chat-message-root">
+                <div class="message-meta">
+                    <span class="message-author">{{
+                        note.title || "Untitled"
+                    }}</span>
+                    <span class="message-date">{{
+                        fmtDateFull(note.created_at)
+                    }}</span>
+                    <span class="message-badge">root</span>
+                </div>
+                <div
+                    class="message-body markdown-body"
+                    v-html="renderMarkdown(note.body, note.attachments)"
+                />
+                <NoteTypeRenderer
+                    :key="rendererKey"
+                    :note="note"
+                    :token="token"
+                    :editing="false"
+                    :customData="note.plugin?.config || note.custom_data"
+                    :uiSchema="note.ui_schema || note.plugin?.view"
+                    @selectNote="(id) => openNoteById(id)"
+                />
+                <NoteAttachments
+                    :attachments="note.attachments"
+                    :editing="false"
+                    :token="token"
+                    :note-id="note.id"
+                />
+            </div>
+
+            <!-- Child messages of the thread note -->
+            <div
+                v-for="tc in children"
+                :key="tc.id"
+                class="chat-message chat-message-child"
+            >
+                <div class="message-meta">
+                    <span
+                        class="message-author clickable"
+                        @click="selectChild(tc)"
+                        title="Open in thread"
+                        >{{ tc.title || "Untitled" }}</span
+                    >
+                    <span class="message-date">{{
+                        fmtDateFull(tc.created_at)
+                    }}</span>
+                </div>
+                <div
+                    class="message-body markdown-body"
+                    v-html="renderMarkdown(tc.body, tc.attachments)"
+                />
+                <div class="message-actions">
+                    <button class="btn-ghost btn-thread" @click="selectChild(tc)">
+                        → ({{ tc.child_count ?? 0 }})
+                    </button>
+                </div>
+            </div>
+
+            <div
+                v-if="!childrenLoaded && isLazyChildren(note?.type)"
+                class="chat-status"
+            >
+                <button class="btn-ghost btn-sm" @click="loadChildren">
+                    📋 Load children
+                </button>
+            </div>
+            <div v-else-if="childrenLoading" class="chat-status">
+                Loading replies…
+            </div>
+            <div v-else-if="children.length === 0" class="chat-status">
+                No replies yet
+            </div>
+        </div>
+        <!-- Thread composer -->
+        <div class="thread-composer">
+            <div class="shortcut-anchor composer-title-anchor">
+                <input
+                    :ref="replyTitleRef"
+                    v-model="replyTitle"
+                    class="composer-title"
+                    :title="getShortcutLabel('focus-thread-reply-title')"
+                    placeholder="Reply title (optional — auto-generated if blank)"
+                />
+                <ShortcutHint
+                    v-if="
+                        hintsVisible &&
+                        isShortcutEnabled('focus-thread-reply-title')
+                    "
+                    :label="getHintLabel('focus-thread-reply-title')"
+                    position="top-left"
+                />
+            </div>
+            <div class="composer-body-row shortcut-anchor">
+                <textarea
+                    :ref="replyBodyRef"
+                    v-model="replyBody"
+                    class="composer-textarea"
+                    :title="getShortcutLabel('focus-thread-reply-body')"
+                    placeholder="Write a reply…"
+                    rows="2"
+                    @input="onLinkInput('threadReply')"
+                    @click="onLinkCaretMove('threadReply', $event)"
+                    @keyup="onLinkCaretMove('threadReply', $event)"
+                    @keydown="onLinkKeydown('threadReply', $event)"
+                    @scroll="onLinkScroll('threadReply')"
+                    @keydown.enter.meta.exact="sendReply"
+                    @keydown.enter.ctrl.exact="sendReply"
+                />
+                <ShortcutHint
+                    v-if="
+                        hintsVisible &&
+                        isShortcutEnabled('focus-thread-reply-body')
+                    "
+                    :label="getHintLabel('focus-thread-reply-body')"
+                    position="top-left"
+                />
+                <button
+                    class="btn-primary composer-send shortcut-anchor"
+                    :title="getShortcutLabel('send-thread-reply')"
+                    :disabled="!canSendReply"
+                    @click="sendReply"
+                >
+                    {{ sendingReply ? "…" : "Send" }}
+                    <ShortcutHint
+                        v-if="
+                            hintsVisible &&
+                            isShortcutEnabled('send-thread-reply')
+                        "
+                        :label="getHintLabel('send-thread-reply')"
+                        position="top-left"
+                    />
+                </button>
+                <NoteLinkSearchPopup
+                    v-if="linkSearchVisible && linkSearchTarget === 'threadReply'"
+                    :popup-style="linkPopupStyle"
+                    :query="linkSearchQuery"
+                    :status-message="linkSearchStatusMessage"
+                    :sections="linkSearchSectionGroups"
+                    :keyboard-mode="linkKeyboardMode"
+                    :highlight-index="linkSearchIndex"
+                    :selectable-entries="linkSelectableEntries"
+                    :searching="linkSearching"
+                    :results="linkSearchResults"
+                    @toggle-section="toggleLinkSection"
+                    @select-result="selectLinkResult"
+                    @hover-index="(i) => $emit('link-hover-index', i)"
+                />
+            </div>
+        </div>
+    </aside>
+</template>
+
+<script setup>
+// The thread sidebar (right pane): one note's thread — the note, its children
+// as chat replies, breadcrumbs, and a reply composer. Extracted verbatim from
+// NotesView.vue; all state stays in the view's composables and flows in via
+// props. The [[ link-search popup state is shared with the main view
+// (useNoteLinkSearch); only the popup's render lives here.
+import { fmtDateFull } from "../format.js";
+import { renderMarkdown } from "../views/noteMarkdown.js";
+import { isLazyChildren } from "../note-types/registry.js";
+import ShortcutHint from "./ShortcutHint.vue";
+import NoteTypeRenderer from "./NoteTypeRenderer.vue";
+import NoteAttachments from "./NoteAttachments.vue";
+import NoteLinkSearchPopup from "./NoteLinkSearchPopup.vue";
+
+defineProps({
+    // The note whose thread is shown
+    note: { type: Object, required: true },
+    token: { type: String, default: "" },
+    // Children feed
+    children: { type: Array, default: () => [] },
+    childrenLoading: { type: Boolean, default: false },
+    childrenLoaded: { type: Boolean, default: false },
+    // Breadcrumb ancestors
+    ancestors: { type: Array, default: () => [] },
+    // Remount key for the note-type renderer
+    rendererKey: { type: Number, default: 0 },
+    // Reply composer
+    sendingReply: { type: Boolean, default: false },
+    canSendReply: { type: Boolean, default: false },
+    // Template refs owned by the parent (link-search caret tracking + shortcut
+    // focus targets live in the view).
+    replyTitleRef: { type: Object, default: null },
+    replyBodyRef: { type: Object, default: null },
+    chatFeedRef: { type: Object, default: null },
+    // Shortcut hints (owned by useKeyboardShortcuts in the view)
+    hintsVisible: { type: Boolean, default: false },
+    getHintLabel: { type: Function, required: true },
+    getShortcutLabel: { type: Function, required: true },
+    isShortcutEnabled: { type: Function, required: true },
+    // Link-hint overlay refresh on scroll
+    onFeedScroll: { type: Function, required: true },
+    // [[ link-search editor hooks (target is always "threadReply" here)
+    onLinkInput: { type: Function, required: true },
+    onLinkCaretMove: { type: Function, required: true },
+    onLinkKeydown: { type: Function, required: true },
+    onLinkScroll: { type: Function, required: true },
+    // [[ link-search popup state (shared with the main view)
+    linkSearchVisible: { type: Boolean, default: false },
+    linkSearchTarget: { type: String, default: "" },
+    linkPopupStyle: { type: Object, default: null },
+    linkSearchQuery: { type: String, default: "" },
+    linkSearchStatusMessage: { type: String, default: "" },
+    linkSearchSectionGroups: { type: Array, default: () => [] },
+    linkKeyboardMode: { type: Boolean, default: false },
+    linkSearchIndex: { type: Number, default: -1 },
+    linkSelectableEntries: { type: Array, default: () => [] },
+    linkSearching: { type: Boolean, default: false },
+    linkSearchResults: { type: Array, default: () => [] },
+    toggleLinkSection: { type: Function, required: true },
+    selectLinkResult: { type: Function, required: true },
+    // Actions
+    sendReply: { type: Function, required: true },
+    loadChildren: { type: Function, required: true },
+    selectChild: { type: Function, required: true },
+    openBreadcrumb: { type: Function, required: true },
+    close: { type: Function, required: true },
+    openInMain: { type: Function, required: true },
+    openNoteById: { type: Function, required: true },
+});
+
+defineEmits(["link-hover-index"]);
+
+const replyTitle = defineModel("replyTitle", { type: String, default: "" });
+const replyBody = defineModel("replyBody", { type: String, default: "" });
+</script>
+
+<style scoped>
+/* Duplicated from NotesView.vue: generic anchor/icon-button utilities used by
+   the header buttons here. */
+.shortcut-anchor {
+    position: relative;
+}
+
+.icon-btn {
+    flex-shrink: 0;
+}
+
+/* =============================================
+   Thread Sidebar (right)
+   ============================================= */
+
+.thread-sidebar {
+    width: 75%;
+    min-width: 260px;
+    background: var(--panel-bg);
+    border-left: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.thread-sidebar .chat-feed {
+    flex: 1;
+}
+
+.thread-sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.6rem 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+    gap: 0.4rem;
+}
+
+.thread-sidebar-title {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--font-color);
+    flex: 1;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.thread-breadcrumb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 0.35rem 0.75rem;
+    font-size: 0.72rem;
+    border-bottom: 1px solid var(--border-color);
+    gap: 0;
+}
+
+.thread-composer {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.5rem 0.75rem;
+    border-top: 1px solid var(--border-color);
+    background: var(--panel-bg);
+}
+
+@media (max-width: 767px) {
+    .thread-sidebar {
+        display: none;
+    }
+}
+</style>

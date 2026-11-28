@@ -806,133 +806,21 @@
                                     position="top-left"
                                 />
                                 <!-- [[ Link search popup -->
-                                <div
-                                    v-if="
-                                        linkSearchVisible &&
-                                        linkSearchTarget === 'body'
-                                    "
-                                    class="link-search-popup"
-                                    :style="linkPopupStyle"
-                                >
-                                    <div
-                                        v-if="!linkSearchQuery.trim()"
-                                        class="link-search-status"
-                                    >
-                                        Start typing to search notes…
-                                    </div>
-                                    <div
-                                        v-if="linkSearchStatusMessage"
-                                        class="link-search-status"
-                                    >
-                                        {{ linkSearchStatusMessage }}
-                                    </div>
-                                    <template
-                                        v-for="section in linkSearchSectionGroups"
-                                        :key="section.key"
-                                    >
-                                        <button
-                                            type="button"
-                                            class="link-search-section-header"
-                                            :class="{
-                                                collapsed: section.collapsed,
-                                                highlighted:
-                                                    linkKeyboardMode &&
-                                                    linkSearchIndex >= 0 &&
-                                                    linkSelectableEntries[
-                                                        linkSearchIndex
-                                                    ]?.kind === 'section' &&
-                                                    linkSelectableEntries[
-                                                        linkSearchIndex
-                                                    ]?.key === section.key,
-                                            }"
-                                            @click="toggleLinkSearchSection(section.key)"
-                                        >
-                                            <span class="link-search-section-heading">
-                                                <span class="link-search-caret">{{
-                                                    section.collapsed ? '▸' : '▾'
-                                                }}</span>
-                                                <span>{{ section.label }}</span>
-                                            </span>
-                                            <span>{{ section.items.length }}</span>
-                                        </button>
-                                        <div
-                                            v-if="!section.collapsed"
-                                            v-for="item in section.items"
-                                            :key="item.key"
-                                            class="link-search-item"
-                                            :class="{
-                                                highlighted:
-                                                    linkKeyboardMode &&
-                                                    linkSearchIndex >= 0 &&
-                                                    linkSelectableEntries[
-                                                        linkSearchIndex
-                                                    ]?.kind === 'result' &&
-                                                    linkSelectableEntries[
-                                                        linkSearchIndex
-                                                    ]?.item?.key === item.key,
-                                            }"
-                                            @click="selectLinkResult(item.result)"
-                                            @mouseenter="
-                                                linkSearchIndex = item.flatIndex
-                                            "
-                                        >
-                                            <div class="link-search-body">
-                                                <span class="link-search-title-row">
-                                                    <span class="link-search-title">{{
-                                                        item.result.title ||
-                                                        "Untitled"
-                                                    }}</span>
-                                                    <span
-                                                        v-if="
-                                                            item.result.type &&
-                                                            item.result.type !==
-                                                                'standard'
-                                                        "
-                                                        class="search-result-type"
-                                                    >
-                                                        {{
-                                                            noteTypeLabel(
-                                                                item.result.type,
-                                                            )
-                                                        }}
-                                                    </span>
-                                                </span>
-                                                <span
-                                                    v-if="item.result.path"
-                                                    class="link-search-meta"
-                                                    >{{ item.result.path }}</span
-                                                >
-                                                <span
-                                                    v-if="
-                                                        item.result.tags &&
-                                                        item.result.tags.length
-                                                    "
-                                                    class="link-search-meta"
-                                                    >{{
-                                                        formatSearchTags(
-                                                            item.result.tags,
-                                                        )
-                                                    }}</span
-                                                >
-                                            </div>
-                                            <span class="link-search-relevance">{{
-                                                relevancePct(
-                                                    item.result.distance,
-                                                )
-                                            }}</span>
-                                        </div>
-                                    </template>
-                                    <div
-                                        v-if="
-                                            !linkSearching &&
-                                            linkSearchQuery.trim() &&
-                                            linkSearchResults.length === 0
-                                        "
-                                        class="link-search-status"
-                                    >
-                                        No notes found
-                                    </div>
-                                </div>
+                            <NoteLinkSearchPopup
+                                v-if="linkSearchVisible && linkSearchTarget === 'body'"
+                                :popup-style="linkPopupStyle"
+                                :query="linkSearchQuery"
+                                :status-message="linkSearchStatusMessage"
+                                :sections="linkSearchSectionGroups"
+                                :keyboard-mode="linkKeyboardMode"
+                                :highlight-index="linkSearchIndex"
+                                :selectable-entries="linkSelectableEntries"
+                                :searching="linkSearching"
+                                :results="linkSearchResults"
+                                @toggle-section="toggleLinkSearchSection"
+                                @select-result="selectLinkResult"
+                                @hover-index="(i) => (linkSearchIndex = i)"
+                            />
                             </div>
                             <div
                                 v-else
@@ -1130,131 +1018,21 @@
                                 position="top-left"
                             />
                         </button>
-                        <div
-                            v-if="
-                                linkSearchVisible &&
-                                linkSearchTarget === 'reply'
-                            "
-                            class="link-search-popup"
-                            :style="linkPopupStyle"
-                        >
-                            <div
-                                v-if="!linkSearchQuery.trim()"
-                                class="link-search-status"
-                            >
-                                Start typing to search notes…
-                            </div>
-                            <div
-                                v-if="linkSearchStatusMessage"
-                                class="link-search-status"
-                            >
-                                {{ linkSearchStatusMessage }}
-                            </div>
-                            <template
-                                v-for="section in linkSearchSectionGroups"
-                                :key="section.key"
-                            >
-                                <button
-                                    type="button"
-                                    class="link-search-section-header"
-                                    :class="{
-                                        collapsed: section.collapsed,
-                                        highlighted:
-                                            linkKeyboardMode &&
-                                            linkSearchIndex >= 0 &&
-                                            linkSelectableEntries[
-                                                linkSearchIndex
-                                            ]?.kind === 'section' &&
-                                            linkSelectableEntries[
-                                                linkSearchIndex
-                                            ]?.key === section.key,
-                                    }"
-                                    @click="toggleLinkSearchSection(section.key)"
-                                >
-                                    <span class="link-search-section-heading">
-                                        <span class="link-search-caret">{{
-                                            section.collapsed ? '▸' : '▾'
-                                        }}</span>
-                                        <span>{{ section.label }}</span>
-                                    </span>
-                                    <span>{{ section.items.length }}</span>
-                                </button>
-                                <div
-                                    v-if="!section.collapsed"
-                                    v-for="item in section.items"
-                                    :key="item.key"
-                                    class="link-search-item"
-                                    :class="{
-                                        highlighted:
-                                            linkKeyboardMode &&
-                                            linkSearchIndex >= 0 &&
-                                            linkSelectableEntries[
-                                                linkSearchIndex
-                                            ]?.kind === 'result' &&
-                                            linkSelectableEntries[
-                                                linkSearchIndex
-                                            ]?.item?.key === item.key,
-                                    }"
-                                    @click="selectLinkResult(item.result)"
-                                    @mouseenter="
-                                        linkSearchIndex = item.flatIndex
-                                    "
-                                >
-                                    <div class="link-search-body">
-                                        <span class="link-search-title-row">
-                                            <span class="link-search-title">{{
-                                                item.result.title ||
-                                                "Untitled"
-                                            }}</span>
-                                            <span
-                                                v-if="
-                                                    item.result.type &&
-                                                    item.result.type !==
-                                                        'standard'
-                                                "
-                                                class="search-result-type"
-                                            >
-                                                {{
-                                                    noteTypeLabel(
-                                                        item.result.type,
-                                                    )
-                                                }}
-                                            </span>
-                                        </span>
-                                        <span
-                                            v-if="item.result.path"
-                                            class="link-search-meta"
-                                            >{{ item.result.path }}</span
-                                        >
-                                        <span
-                                            v-if="
-                                                item.result.tags &&
-                                                item.result.tags.length
-                                            "
-                                            class="link-search-meta"
-                                            >{{
-                                                formatSearchTags(
-                                                    item.result.tags,
-                                                )
-                                            }}</span
-                                        >
-                                    </div>
-                                    <span class="link-search-relevance">{{
-                                        relevancePct(item.result.distance)
-                                    }}</span>
-                                </div>
-                            </template>
-                            <div
-                                v-if="
-                                    !linkSearching &&
-                                    linkSearchQuery.trim() &&
-                                    linkSearchResults.length === 0
-                                "
-                                class="link-search-status"
-                            >
-                                No notes found
-                            </div>
-                        </div>
+                        <NoteLinkSearchPopup
+                            v-if="linkSearchVisible && linkSearchTarget === 'reply'"
+                            :popup-style="linkPopupStyle"
+                            :query="linkSearchQuery"
+                            :status-message="linkSearchStatusMessage"
+                            :sections="linkSearchSectionGroups"
+                            :keyboard-mode="linkKeyboardMode"
+                            :highlight-index="linkSearchIndex"
+                            :selectable-entries="linkSelectableEntries"
+                            :searching="linkSearching"
+                            :results="linkSearchResults"
+                            @toggle-section="toggleLinkSearchSection"
+                            @select-result="selectLinkResult"
+                            @hover-index="(i) => (linkSearchIndex = i)"
+                        />
                     </div>
                 </div>
 
@@ -1290,330 +1068,53 @@
         </main>
 
         <!-- Thread Sidebar (right) -->
-        <aside v-if="threadNote" class="thread-sidebar">
-            <div class="thread-sidebar-header">
-                <button
-                    class="btn-ghost icon-btn shortcut-anchor"
-                    :title="getShortcutLabel('close-thread')"
-                    @click="closeThreadSidebar"
-                >
-                    ✕
-                    <ShortcutHint
-                        v-if="
-                            shortcutHintsVisible &&
-                            isShortcutEnabled('close-thread')
-                        "
-                        :label="getHintLabel('close-thread')"
-                    />
-                </button>
-                <span class="thread-sidebar-title">Thread</span>
-                <button
-                    class="btn-ghost icon-btn shortcut-anchor"
-                    :title="getShortcutLabel('open-thread-main-view')"
-                    @click="selectNote(threadNote)"
-                >
-                    ⤢
-                    <ShortcutHint
-                        v-if="
-                            shortcutHintsVisible &&
-                            isShortcutEnabled('open-thread-main-view')
-                        "
-                        :label="getHintLabel('open-thread-main-view')"
-                    />
-                </button>
-            </div>
-            <!-- Breadcrumb -->
-            <div v-if="threadAncestors.length" class="thread-breadcrumb">
-                <span
-                    v-for="(anc, i) in threadAncestors"
-                    :key="anc.id"
-                    class="breadcrumb-seg"
-                    :class="{
-                        'breadcrumb-current': i === threadAncestors.length - 1,
-                    }"
-                    @click="openThreadSidebar(anc)"
-                    >{{ anc.title || "Untitled"
-                    }}<span
-                        v-if="i < threadAncestors.length - 1"
-                        class="breadcrumb-colon"
-                        >:</span
-                    ></span
-                >
-            </div>
-            <!-- Chat feed (same structure as main) -->
-            <div
-                ref="threadChatFeedEl"
-                class="chat-feed"
-                @scroll="scheduleLinkHintRefresh"
-            >
-                <!-- Root message: the thread note -->
-                <div class="chat-message chat-message-root">
-                    <div class="message-meta">
-                        <span class="message-author">{{
-                            threadNote.title || "Untitled"
-                        }}</span>
-                        <span class="message-date">{{
-                            fmtDateFull(threadNote.created_at)
-                        }}</span>
-                        <span class="message-badge">root</span>
-                    </div>
-                    <div
-                        class="message-body markdown-body"
-                        v-html="renderMarkdown(threadNote.body, threadNote.attachments)"
-                    />
-                    <NoteTypeRenderer
-                        :key="threadRendererKey"
-                        :note="threadNote"
-                        :token="token"
-                        :editing="false"
-                        :customData="
-                            threadNote.plugin?.config || threadNote.custom_data
-                        "
-                        :uiSchema="
-                            threadNote.ui_schema || threadNote.plugin?.view
-                        "
-                        @selectNote="(id) => selectNoteById(id)"
-                    />
-                    <NoteAttachments
-                        :attachments="threadNote.attachments"
-                        :editing="false"
-                        :token="token"
-                        :note-id="threadNote.id"
-                    />
-                </div>
-
-                <!-- Child messages of the thread note -->
-                <div
-                    v-for="tc in threadChildren"
-                    :key="tc.id"
-                    class="chat-message chat-message-child"
-                >
-                    <div class="message-meta">
-                        <span
-                            class="message-author clickable"
-                            @click="selectThreadChild(tc)"
-                            title="Open in thread"
-                            >{{ tc.title || "Untitled" }}</span
-                        >
-                        <span class="message-date">{{
-                            fmtDateFull(tc.created_at)
-                        }}</span>
-                    </div>
-                    <div
-                        class="message-body markdown-body"
-                        v-html="renderMarkdown(tc.body, tc.attachments)"
-                    />
-                    <div class="message-actions">
-                        <button
-                            class="btn-ghost btn-thread"
-                            @click="selectThreadChild(tc)"
-                        >
-                            → ({{ tc.child_count ?? 0 }})
-                        </button>
-                    </div>
-                </div>
-
-                <div
-                    v-if="
-                        !threadChildrenLoaded &&
-                        isLazyChildren(threadNote?.type)
-                    "
-                    class="chat-status"
-                >
-                    <button
-                        class="btn-ghost btn-sm"
-                        @click="loadThreadChildren"
-                    >
-                        📋 Load children
-                    </button>
-                </div>
-                <div v-else-if="threadChildrenLoading" class="chat-status">
-                    Loading replies…
-                </div>
-                <div
-                    v-else-if="threadChildren.length === 0"
-                    class="chat-status"
-                >
-                    No replies yet
-                </div>
-            </div>
-            <!-- Thread composer -->
-            <div class="thread-composer">
-                <div class="shortcut-anchor composer-title-anchor">
-                    <input
-                        ref="threadReplyTitleInput"
-                        v-model="threadReplyTitle"
-                        class="composer-title"
-                        :title="getShortcutLabel('focus-thread-reply-title')"
-                        placeholder="Reply title (optional — auto-generated if blank)"
-                    />
-                    <ShortcutHint
-                        v-if="
-                            shortcutHintsVisible &&
-                            isShortcutEnabled('focus-thread-reply-title')
-                        "
-                        :label="getHintLabel('focus-thread-reply-title')"
-                        position="top-left"
-                    />
-                </div>
-                <div class="composer-body-row shortcut-anchor">
-                    <textarea
-                        ref="threadReplyTextarea"
-                        v-model="threadReplyBody"
-                        class="composer-textarea"
-                        :title="getShortcutLabel('focus-thread-reply-body')"
-                        placeholder="Write a reply…"
-                        rows="2"
-                        @input="onLinkEditorInput('threadReply')"
-                        @click="onLinkEditorCaretMove('threadReply', $event)"
-                        @keyup="onLinkEditorCaretMove('threadReply', $event)"
-                        @keydown="onLinkEditorKeydown('threadReply', $event)"
-                        @scroll="onLinkEditorScroll('threadReply')"
-                        @keydown.enter.meta.exact="sendThreadReply"
-                        @keydown.enter.ctrl.exact="sendThreadReply"
-                    />
-                    <ShortcutHint
-                        v-if="
-                            shortcutHintsVisible &&
-                            isShortcutEnabled('focus-thread-reply-body')
-                        "
-                        :label="getHintLabel('focus-thread-reply-body')"
-                        position="top-left"
-                    />
-                    <button
-                        class="btn-primary composer-send shortcut-anchor"
-                        :title="getShortcutLabel('send-thread-reply')"
-                        :disabled="!canSendThreadReply"
-                        @click="sendThreadReply"
-                    >
-                        {{ threadSendingReply ? "…" : "Send" }}
-                        <ShortcutHint
-                            v-if="
-                                shortcutHintsVisible &&
-                                isShortcutEnabled('send-thread-reply')
-                            "
-                            :label="getHintLabel('send-thread-reply')"
-                            position="top-left"
-                        />
-                    </button>
-                    <div
-                        v-if="
-                            linkSearchVisible &&
-                            linkSearchTarget === 'threadReply'
-                        "
-                        class="link-search-popup"
-                        :style="linkPopupStyle"
-                    >
-                        <div
-                            v-if="!linkSearchQuery.trim()"
-                            class="link-search-status"
-                        >
-                            Start typing to search notes…
-                        </div>
-                        <div
-                            v-if="linkSearchStatusMessage"
-                            class="link-search-status"
-                        >
-                            {{ linkSearchStatusMessage }}
-                        </div>
-                        <template
-                            v-for="section in linkSearchSectionGroups"
-                            :key="section.key"
-                        >
-                            <button
-                                type="button"
-                                class="link-search-section-header"
-                                :class="{
-                                    collapsed: section.collapsed,
-                                    highlighted:
-                                        linkKeyboardMode &&
-                                        linkSearchIndex >= 0 &&
-                                        linkSelectableEntries[
-                                            linkSearchIndex
-                                        ]?.kind === 'section' &&
-                                        linkSelectableEntries[
-                                            linkSearchIndex
-                                        ]?.key === section.key,
-                                }"
-                                @click="toggleLinkSearchSection(section.key)"
-                            >
-                                <span class="link-search-section-heading">
-                                    <span class="link-search-caret">{{
-                                        section.collapsed ? '▸' : '▾'
-                                    }}</span>
-                                    <span>{{ section.label }}</span>
-                                </span>
-                                <span>{{ section.items.length }}</span>
-                            </button>
-                            <div
-                                v-if="!section.collapsed"
-                                v-for="item in section.items"
-                                :key="item.key"
-                                class="link-search-item"
-                                :class="{
-                                    highlighted:
-                                        linkKeyboardMode &&
-                                        linkSearchIndex >= 0 &&
-                                        linkSelectableEntries[
-                                            linkSearchIndex
-                                        ]?.kind === 'result' &&
-                                        linkSelectableEntries[
-                                            linkSearchIndex
-                                        ]?.item?.key === item.key,
-                                }"
-                                @click="selectLinkResult(item.result)"
-                                @mouseenter="linkSearchIndex = item.flatIndex"
-                            >
-                                <div class="link-search-body">
-                                    <span class="link-search-title-row">
-                                        <span class="link-search-title">{{
-                                            item.result.title || "Untitled"
-                                        }}</span>
-                                        <span
-                                            v-if="
-                                                item.result.type &&
-                                                item.result.type !== 'standard'
-                                            "
-                                            class="search-result-type"
-                                        >
-                                            {{ noteTypeLabel(item.result.type) }}
-                                        </span>
-                                    </span>
-                                    <span
-                                        v-if="item.result.path"
-                                        class="link-search-meta"
-                                        >{{ item.result.path }}</span
-                                    >
-                                    <span
-                                        v-if="
-                                            item.result.tags &&
-                                            item.result.tags.length
-                                        "
-                                        class="link-search-meta"
-                                        >{{
-                                            formatSearchTags(item.result.tags)
-                                        }}</span
-                                    >
-                                </div>
-                                <span class="link-search-relevance">{{
-                                    relevancePct(item.result.distance)
-                                }}</span>
-                            </div>
-                        </template>
-                        <div
-                            v-if="
-                                !linkSearching &&
-                                linkSearchQuery.trim() &&
-                                linkSearchResults.length === 0
-                            "
-                            class="link-search-status"
-                        >
-                            No notes found
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </aside>
+        <ThreadSidebar
+            v-if="threadNote"
+            :note="threadNote"
+            :token="token"
+            :children="threadChildren"
+            :children-loading="threadChildrenLoading"
+            :children-loaded="threadChildrenLoaded"
+            :ancestors="threadAncestors"
+            :renderer-key="threadRendererKey"
+            v-model:reply-title="threadReplyTitle"
+            v-model:reply-body="threadReplyBody"
+            :sending-reply="threadSendingReply"
+            :can-send-reply="canSendThreadReply"
+            :reply-title-ref="threadReplyTitleInput"
+            :reply-body-ref="threadReplyTextarea"
+            :chat-feed-ref="threadChatFeedEl"
+            :hints-visible="shortcutHintsVisible"
+            :get-hint-label="getHintLabel"
+            :get-shortcut-label="getShortcutLabel"
+            :is-shortcut-enabled="isShortcutEnabled"
+            :on-feed-scroll="scheduleLinkHintRefresh"
+            :on-link-input="onLinkEditorInput"
+            :on-link-caret-move="onLinkEditorCaretMove"
+            :on-link-keydown="onLinkEditorKeydown"
+            :on-link-scroll="onLinkEditorScroll"
+            :link-search-visible="linkSearchVisible"
+            :link-search-target="linkSearchTarget"
+            :link-popup-style="linkPopupStyle"
+            :link-search-query="linkSearchQuery"
+            :link-search-status-message="linkSearchStatusMessage"
+            :link-search-section-groups="linkSearchSectionGroups"
+            :link-keyboard-mode="linkKeyboardMode"
+            :link-search-index="linkSearchIndex"
+            :link-selectable-entries="linkSelectableEntries"
+            :link-searching="linkSearching"
+            :link-search-results="linkSearchResults"
+            :toggle-link-section="toggleLinkSearchSection"
+            :select-link-result="selectLinkResult"
+            @link-hover-index="(i) => (linkSearchIndex = i)"
+            :send-reply="sendThreadReply"
+            :load-children="loadThreadChildren"
+            :select-child="selectThreadChild"
+            :open-breadcrumb="openThreadSidebar"
+            :close="closeThreadSidebar"
+            :open-in-main="selectNote"
+            :open-note-by-id="selectNoteById"
+        />
 
         <!-- Delete confirm modal -->
         <div
@@ -1698,12 +1199,14 @@ import {
     onUnmounted,
     watch,
 } from "vue";
-import MarkdownIt from "markdown-it";
-import markdownItFootnote from "markdown-it-footnote";
-import spoilerPlugin from "../spoilerPlugin.js";
-const md = new MarkdownIt({ html: false, linkify: true, breaks: true }).use(
-    markdownItFootnote,
-).use(spoilerPlugin);
+import { useRelatedNotes } from "../composables/useRelatedNotes.js";
+import { useMobileLayout } from "../composables/useMobileLayout.js";
+import { useNoteChildren } from "../composables/useNoteChildren.js";
+import { useNoteHistory } from "../composables/useNoteHistory.js";
+import {
+    renderEditorPreview,
+    renderMarkdown,
+} from "./noteMarkdown.js";
 import {
     fetchNotes,
     fetchNote,
@@ -1726,6 +1229,8 @@ import NoteTypeRenderer from "../components/NoteTypeRenderer.vue";
 import NoteAttachments from "../components/NoteAttachments.vue";
 import ShortcutHint from "../components/ShortcutHint.vue";
 import LinkHintOverlay from "../components/LinkHintOverlay.vue";
+import NoteLinkSearchPopup from "../components/NoteLinkSearchPopup.vue";
+import ThreadSidebar from "../components/ThreadSidebar.vue";
 import KeyboardShortcutsHelpModal from "../components/KeyboardShortcutsHelpModal.vue";
 import UploadModal from "../components/UploadModal.vue";
 import UploadProgress from "../components/UploadProgress.vue";
@@ -1740,7 +1245,6 @@ import {
     getNoteTypeOrDefault,
     getDefaultChildType,
     isLazyChildren,
-    isSingletonType,
     fetchAndMergeManifests,
 } from "../note-types/registry.js";
 import {
@@ -1748,19 +1252,20 @@ import {
     useKeyboardShortcuts,
 } from "../composables/useKeyboardShortcuts.js";
 import {
-    abortSearchRequest,
-    buildSectionGroups,
-    flattenVisibleSectionGroups,
     formatSearchTags,
-    normalizeSearchTypes,
     noteTypeLabel,
-    parseSearchMode,
     relevancePct,
-    runStreamedSearch,
-    sectionKeyForFlatIndex,
-    setCollapsedSection,
-    toggleCollapsedSection,
 } from "./notesViewSearch.js";
+import { useNoteEditor } from "../composables/useNoteEditor.js";
+import { fmtDate, fmtDateFull } from "../format.js";
+import { useNoteTags } from "../composables/useNoteTags.js";
+import { useReplyComposer } from "../composables/useReplyComposer.js";
+import { useThreadSidebar } from "../composables/useThreadSidebar.js";
+import { useAttachmentUploads } from "../composables/useAttachmentUploads.js";
+import { useNoteUrlSync } from "../composables/useNoteUrlSync.js";
+import { useNoteSearch } from "../composables/useNoteSearch.js";
+import { useParentSearch } from "../composables/useParentSearch.js";
+import { useSearchListKeyboard } from "../composables/useSearchListKeyboard.js";
 import {
     createMonacoLinkTarget,
     createTextareaLinkTarget,
@@ -1790,26 +1295,60 @@ const wsIndicatorTitle = computed(() => {
 });
 const emit = defineEmits(["logout", "navigate-options"]);
 
+// API token as a ref so composables can read it reactively.
+const tokenRef = computed(() => props.token);
+
 const notes = ref([]);
 const loading = ref(false);
-const selected = ref(null);
-const editTitle = ref("");
-const editBody = ref("");
-const noteType = ref("standard");
-const customData = ref(null);
-const dirty = ref(false);
-const saving = ref(false);
-const isMobile = ref(false);
-const isEditing = ref(false);
 
-// Mobile breakpoint matching (same 767px as the CSS media query + innerWidth < 768 checks).
-let mobileMQ = null;
-let onMobileChange = null;
-const selectedRendererKey = ref(0);
-const threadRendererKey = ref(0);
+// Note-type options from the registry (single source of truth)
+const typeOptions = getTypeOptions();
+
+// ── Note editor core (selected note, editable fields, save) ──
+const editor = useNoteEditor({
+    token: tokenRef,
+    typeOptions,
+    notes,
+    updateNote,
+    createNote,
+    loadNotes,
+    refreshHistoryAfterSave: async (noteId) => {
+        if (showHistory.value) await loadHistory(noteId);
+    },
+    afterSave: (updated) => {
+        populateParentSearch(updated);
+        loadChildren(updated.id);
+        loadAncestors(updated.id);
+        pushURL();
+    },
+    hydrateTags: (detail) => hydrateTags(detail),
+    onNoteApplied: () => {
+        liveRefreshPending.value = false;
+    },
+});
+const {
+    selected,
+    editTitle,
+    editTags,
+    editBody,
+    noteType,
+    customData,
+    dirty,
+    saving,
+    saveError,
+    isEditing,
+    selectedRendererKey,
+    editableTypeOptions,
+    applySelectedDetail,
+    toggleEdit,
+    onTypeChange,
+    hasUnsavedSelectedChanges,
+    confirmLeaveCurrentNote,
+    ensureSelectedNoteSaved,
+    save,
+    saveReplacedPlaceholder,
+} = editor;
 const editTitleInput = ref(null);
-const UNSAVED_NOTE_WARNING =
-    "You have unsaved changes in this note. Leave without saving?";
 const searchInputEl = ref(null);
 const monacoBody = ref(null);
 const bodyEditorWrapper = ref(null);
@@ -1820,17 +1359,137 @@ const threadReplyTextarea = ref(null);
 const mainChatFeedEl = ref(null);
 const threadChatFeedEl = ref(null);
 
-// Tags state
-const editTags = ref([]);
-const tagSearch = ref("");
-const tagOptions = ref([]);
-const autoTagsRefreshing = ref(false);
-const autoTagsError = ref("");
-const autoTagsInfo = ref("");
+// Tags (manual + auto) for the selected note
+const {
+    tagSearch,
+    tagOptions,
+    autoTagsRefreshing,
+    autoTagsError,
+    autoTagsInfo,
+    hydrateTags,
+    resetTags,
+    onTagInput,
+    addTag,
+    addTagFromSearch,
+    onTagBackspace,
+    refreshAutoTags,
+} = useNoteTags({
+    token: tokenRef,
+    selected,
+    dirty,
+    saving,
+    editTags,
+    fetchTags,
+    generateAutoTags,
+});
 
 // Upload queue composable + upload modal
 const { enqueueAttachment, enqueueInline, enqueueMultipleInline, resumeStoredUploads, active: activeUploads } = useUploadQueue();
 const showUploadModal = ref(false);
+
+// --- Composable wiring (extracted responsibilities) ---
+const { isMobile, mobileSidebarOpen, openMobileSidebar, closeMobileSidebar } =
+    useMobileLayout();
+const { children, childrenLoading, childrenLoaded, loadChildren } =
+    useNoteChildren({ token: tokenRef, fetchChildren });
+const {
+    showHistory,
+    history,
+    historyLoading,
+    toggleHistory,
+    loadHistory,
+    clearHistory,
+    restoreBody,
+} = useNoteHistory({
+    token: tokenRef,
+    selected,
+    editBody,
+    dirty,
+    fetchNoteHistory,
+});
+const { relatedNotes, loadRelated } = useRelatedNotes({
+    token: tokenRef,
+    fetchRelatedNotes,
+});
+
+// Quick-reply composer under the selected note (creates child notes)
+const {
+    newReplyTitle,
+    newReplyBody,
+    sendingReply,
+    canSendReply,
+    sendReply,
+} = useReplyComposer({
+    token: tokenRef,
+    selected,
+    dirty,
+    save,
+    saveError,
+    children,
+    childrenLoaded,
+    loadNotes,
+    createNote,
+});
+
+// Thread sidebar (right pane): thread view + reply composer + Ctrl-double-tap
+const {
+    threadNote,
+    threadRendererKey,
+    threadChildren,
+    threadChildrenLoading,
+    threadChildrenLoaded,
+    threadAncestors,
+    threadReplyTitle,
+    threadReplyBody,
+    threadSendingReply,
+    canSendThreadReply,
+    applyThreadDetail,
+    loadThreadChildren,
+    openThreadSidebar,
+    closeThreadSidebar,
+    sendThreadReply,
+    selectThreadChild,
+    onThreadSidebarCtrlKeyDown,
+    onThreadSidebarCtrlKeyUp,
+    onThreadSidebarCtrlBlur,
+} = useThreadSidebar({
+    token: tokenRef,
+    fetchNote,
+    fetchChildren,
+    fetchAncestors,
+    createNote,
+    loadNotes,
+    children,
+    saveError,
+    selectNote,
+    linkHintActive: () => linkHintMode.value,
+    hideHints: () => hideHintOverlay?.(),
+    pushURL: () => pushURL(),
+});
+
+// File attachments: attach modal, drag-drop/paste inline uploads, removal
+const {
+    onAttachFile,
+    onChunkedUploadComplete,
+    onBodyDrop,
+    onBodyPaste,
+    addAttachmentIfNew,
+    removeAttachment,
+    applyInlineUploadResolution,
+} = useAttachmentUploads({
+    token: tokenRef,
+    selected,
+    threadNote,
+    editBody,
+    saving,
+    saveError,
+    showUploadModal,
+    ensureSelectedNoteSaved,
+    saveReplacedPlaceholder,
+    insertAtCursor,
+    enqueueMultipleInline,
+    deleteAttachment,
+});
 
 function insertAtCursor(text) {
     const editor = monacoBody.value;
@@ -1881,241 +1540,87 @@ function interceptMonacoBodyKey(event) {
     }
 }
 
-// Note-type options from the registry (single source of truth)
-const typeOptions = getTypeOptions();
-
-// Singleton note types (one per app, e.g. llm_inferencer): track which
-// already exist so pickers stop offering them once taken.
-const singletonTypeTaken = computed(() => {
-    const taken = new Set();
-    for (const n of notes.value) {
-        if (n?.type && isSingletonType(n.type)) taken.add(n.type);
-    }
-    if (selected.value?.type && isSingletonType(selected.value.type)) {
-        taken.add(selected.value.type);
-    }
-    return taken;
-});
-
-// Options for the edit-mode type select. Singleton types stay listed while
-// they belong to the selected note or while no instance exists yet; once
-// another note holds the type it disappears (the server 400s anyway).
-const editableTypeOptions = computed(() =>
-    typeOptions.filter((opt) => {
-        if (!isSingletonType(opt.value)) return true;
-        if (opt.value === selected.value?.type) return true;
-        return !singletonTypeTaken.value.has(opt.value);
-    })
-);
-const saveError = ref("");
 const loadError = ref("");
 const showDeleteModal = ref(false);
 const deleting = ref(false);
-const showHistory = ref(false);
-const history = ref([]);
-const historyLoading = ref(false);
-
-// Search state
-const searchQuery = ref("");
-const searchSections = ref([]);
-const searchCollapsedSections = ref({});
-const searchStatusMessage = ref("");
-const searchError = ref("");
-const searching = ref(false);
-const highlightedIndex = ref(-1);
-const searchKeyboardMode = ref(false);
-const searchSelectedTypes = ref(["standard"]);
-const activeSearchSectionKey = ref("");
-const searchResults = computed(() =>
-    flattenVisibleSectionGroups(searchSectionGroups.value),
-);
-let searchTimeout = null;
-const sidebarSearchRequest = { controller: null };
-
-// Children state
-const children = ref([]);
-const childrenLoading = ref(false);
-const childrenLoaded = ref(false);
-
-// Thread sidebar state
-const threadNote = ref(null); // the note whose thread is shown in the right sidebar
-const threadChildren = ref([]);
-const threadChildrenLoading = ref(false);
-const threadChildrenLoaded = ref(false);
-const threadAncestors = ref([]);
-const threadReplyTitle = ref("");
-const threadReplyBody = ref("");
-const threadSendingReply = ref(false);
-const DOUBLE_CONTROL_OPEN_MS = 350;
-let threadSidebarCtrlTapArmed = false;
-let lastThreadSidebarCtrlTapAt = 0;
-let threadSidebarCtrlChordUsed = false;
-
-// Reply composer state
-const newReplyTitle = ref("");
-const newReplyBody = ref("");
-const sendingReply = ref(false);
-
-function hasReplyDraft(title, body) {
-    return Boolean(String(title || "").trim() || String(body || "").trim());
-}
-
-function applySelectedDetail(detail, { remount = true } = {}) {
-    if (!detail) return;
-    selected.value = {
-        ...detail,
-        tags: Array.isArray(detail.tags) ? detail.tags : [],
-        auto_tags: Array.isArray(detail.auto_tags) ? detail.auto_tags : [],
-    };
-    editTitle.value = detail.title || "";
-    editBody.value = detail.body || "";
-    noteType.value = detail.type || "standard";
-    customData.value = detail.plugin?.config || detail.custom_data || null;
-    editTags.value = Array.isArray(detail.tags) ? [...detail.tags] : [];
-    autoTagsRefreshing.value = false;
-    autoTagsError.value = "";
-    autoTagsInfo.value = "";
-    liveRefreshPending.value = false;
-    if (remount) {
-        selectedRendererKey.value += 1;
-    }
-}
-
-function applyThreadDetail(detail, { remount = true } = {}) {
-    if (!detail) return;
-    threadNote.value = detail;
-    if (remount) {
-        threadRendererKey.value += 1;
-    }
-}
-
-const canSendReply = computed(
-    () =>
-        Boolean(selected.value?.id) &&
-        !sendingReply.value &&
-        hasReplyDraft(newReplyTitle.value, newReplyBody.value),
-);
-
-const canSendThreadReply = computed(
-    () =>
-        Boolean(threadNote.value?.id) &&
-        !threadSendingReply.value &&
-        hasReplyDraft(threadReplyTitle.value, threadReplyBody.value),
-);
-
-// Parent selector state
-const parentSearch = ref("");
-const parentSearchSections = ref([]);
-const parentSearchCollapsedSections = ref({});
-const parentSearchStatusMessage = ref("");
-const parentOptions = computed(() =>
-    flattenVisibleSectionGroups(parentSectionGroups.value),
-);
-
-const ancestors = ref([]);
-const parentSearching = ref(false);
-const showParentPicker = ref(false);
-const parentSearchActive = ref(false);
-const parentKeyboardMode = ref(false);
-const parentHighlightedIndex = ref(-1);
-let parentSearchTimeout = null;
-const parentSearchRequest = { controller: null };
 
 // Root notes (no parent_id) — shown in the sidebar
 const rootNotes = computed(() =>
     notes.value.filter((n) => n.parent_id == null),
 );
 
-// The list currently shown in the sidebar (search results or root notes)
-const allSearchTypeValues = computed(() => typeOptions.map((opt) => opt.value));
-const searchMode = computed(() =>
-    parseSearchMode(searchQuery.value, searchSelectedTypes.value),
-);
-const hasSidebarSearch = computed(() => Boolean(searchMode.value.query));
-const searchSelectableEntries = computed(() => {
-    const entries = [];
-    for (const section of searchSectionGroups.value) {
-        if (section.collapsed) {
-            entries.push({
-                kind: "section",
-                key: section.key,
-                collapsed: true,
-                section,
-            });
-            continue;
-        }
-        for (const item of section.items) {
-            entries.push({
-                kind: "result",
-                key: item.key,
-                item,
-                section,
-            });
-        }
-    }
-    return entries;
+// ── Sidebar search + parent picker (extracted composables) ──
+const searchStore = useNoteSearch({
+    token: tokenRef,
+    streamSearchNotes,
+    typeOptions,
+    rootNotes,
+    searchInputEl,
+    handleArrowShortcut: (event) => keyboard.handleArrowShortcut(event),
+    handleEnterShortcut: (event) => keyboard.handleEnterShortcut(event),
 });
+const {
+    searchQuery,
+    searchSections,
+    searchStatusMessage,
+    searchError,
+    searching,
+    highlightedIndex,
+    searchKeyboardMode,
+    searchSelectedTypes,
+    activeSearchSectionKey,
+    searchSectionGroups,
+    searchResults,
+    searchSelectableEntries,
+    allSearchTypeValues,
+    hasSidebarSearch,
+    sidebarList,
+    searchTypePickerVisible,
+    searchFilterSummary,
+    setSearchTypes,
+    toggleSearchType,
+    toggleSearchSection,
+    selectableEntryKeyForIndex,
+    exitSearchSelectionMode,
+    focusSearchInput,
+    clearSearchInput,
+    onSearchInput,
+    doSearch,
+    onSearchFieldKeydown,
+} = searchStore;
 
-const sidebarList = computed(() => {
-    if (hasSidebarSearch.value) {
-        return searchKeyboardMode.value
-            ? searchSelectableEntries.value
-            : searchResults.value;
-    }
-    return rootNotes.value;
+// Breadcrumb ancestors of the selected note (main view)
+const ancestors = ref([]);
+
+const parentStore = useParentSearch({
+    token: tokenRef,
+    streamSearchNotes,
+    selected,
+    notes,
+    dirty,
+    ancestors,
+    handleArrowShortcut: (event) => keyboard.handleArrowShortcut(event),
+    handleEnterShortcut: (event) => keyboard.handleEnterShortcut(event),
 });
-const searchTypePickerVisible = computed(() => searchMode.value.useTypePicker);
-const searchFilterSummary = computed(() => {
-    if (!searchQuery.value.trim()) return "";
-    if (searchMode.value.tagOnly) {
-        return "Tag-only search. Add .i to choose note types or .a for all.";
-    }
-    if (searchMode.value.includeAllTypes) {
-        return "Including all note types.";
-    }
-    if (searchMode.value.useTypePicker) {
-        const labels = searchMode.value.types.map((type) =>
-            noteTypeLabel(type, typeOptions),
-        );
-        if (labels.length <= 3) {
-            return `Including: ${labels.join(", ")}`;
-        }
-        return `Including ${labels.length} note types.`;
-    }
-    return "Searching standard notes only. Add .i to choose note types or .a for all.";
-});
-const searchSectionGroups = computed(() =>
-    buildSectionGroups(searchSections.value, {
-        collapsedMap: searchCollapsedSections.value,
-    }),
-);
-const parentSectionGroups = computed(() =>
-    buildSectionGroups(parentSearchSections.value, {
-        collapsedMap: parentSearchCollapsedSections.value,
-    }),
-);
-const parentSelectableEntries = computed(() => {
-    const entries = [];
-    for (const section of parentSectionGroups.value) {
-        entries.push({
-            kind: "section",
-            key: section.key,
-            collapsed: section.collapsed,
-            section,
-        });
-        if (!section.collapsed) {
-            for (const item of section.items) {
-                entries.push({
-                    kind: "result",
-                    key: item.key,
-                    item,
-                    section,
-                });
-            }
-        }
-    }
-    return entries;
-});
+const {
+    parentSearch,
+    parentSearchStatusMessage,
+    parentSearching,
+    showParentPicker,
+    parentSearchActive,
+    parentKeyboardMode,
+    parentHighlightedIndex,
+    parentSectionGroups,
+    parentOptions,
+    parentSelectableEntries,
+    populateParentSearch,
+    resetParentSearch,
+    onParentSearchInput,
+    selectParent,
+    clearParent,
+    toggleParentSearchSection,
+    onParentFieldKeydown,
+} = parentStore;
 const {
     closeLinkHintMode,
     closeLinkSearch,
@@ -2185,193 +1690,6 @@ const {
     ],
 });
 
-watch(searchTypePickerVisible, (visible) => {
-    if (visible && searchSelectedTypes.value.length === 0) {
-        searchSelectedTypes.value = ["standard"];
-    }
-});
-
-function setSearchTypes(types) {
-    searchSelectedTypes.value = normalizeSearchTypes(types);
-    onSearchInput();
-}
-
-function toggleSearchType(type, enabled) {
-    const next = new Set(searchSelectedTypes.value);
-    if (enabled) {
-        next.add(type);
-    } else {
-        next.delete(type);
-    }
-    searchSelectedTypes.value = Array.from(next);
-    if (searchSelectedTypes.value.length === 0) {
-        searchSelectedTypes.value = ["standard"];
-    }
-    onSearchInput();
-}
-
-function toggleSearchSection(key) {
-    activeSearchSectionKey.value = key || "";
-    toggleCollapsedSection(searchCollapsedSections, key);
-    highlightedIndex.value = -1;
-}
-
-function selectableEntryKeyForIndex(index) {
-    const entry = searchSelectableEntries.value[index];
-    if (!entry) return "";
-    if (entry.kind === "section") {
-        return entry.key || "";
-    }
-    return entry.section?.key || "";
-}
-
-function toggleParentSearchSection(key) {
-    toggleCollapsedSection(parentSearchCollapsedSections, key);
-    parentHighlightedIndex.value = -1;
-}
-
-function selectableParentEntryKeyForIndex(index) {
-    const entry = parentSelectableEntries.value[index];
-    if (!entry) return "";
-    if (entry.kind === "section") {
-        return entry.key || "";
-    }
-    return entry.section?.key || "";
-}
-
-function collapseActiveParentSection() {
-    if (!parentKeyboardMode.value || parentHighlightedIndex.value < 0) return false;
-    const entry = parentSelectableEntries.value[parentHighlightedIndex.value];
-    const key = entry?.kind === "section" ? entry.key : entry?.section?.key;
-    if (!key || parentSearchCollapsedSections.value?.[key]) return false;
-    setCollapsedSection(parentSearchCollapsedSections, key, true);
-    parentHighlightedIndex.value = parentSelectableEntries.value.findIndex(
-        (candidate) => candidate.kind === "section" && candidate.key === key,
-    );
-    return parentHighlightedIndex.value >= 0;
-}
-
-function expandActiveParentSection() {
-    if (!parentKeyboardMode.value || parentHighlightedIndex.value < 0) return false;
-    const entry = parentSelectableEntries.value[parentHighlightedIndex.value];
-    const key = entry?.kind === "section" ? entry.key : entry?.section?.key;
-    if (!key || !parentSearchCollapsedSections.value?.[key]) return false;
-    setCollapsedSection(parentSearchCollapsedSections, key, false);
-    parentHighlightedIndex.value = parentSelectableEntries.value.findIndex(
-        (candidate) => candidate.kind === "section" && candidate.key === key,
-    );
-    return parentHighlightedIndex.value >= 0;
-}
-
-
-function collapseActiveSearchSection() {
-    if (!searchKeyboardMode.value || highlightedIndex.value < 0) return false;
-    const entry = searchSelectableEntries.value[highlightedIndex.value];
-    const key =
-        entry?.kind === "section"
-            ? entry.key
-            : entry?.section?.key || activeSearchSectionKey.value;
-    if (!key || searchCollapsedSections.value?.[key]) return false;
-    activeSearchSectionKey.value = key;
-    setCollapsedSection(searchCollapsedSections, key, true);
-    highlightedIndex.value = searchSelectableEntries.value.findIndex(
-        (candidate) => candidate.kind === "section" && candidate.key === key,
-    );
-    return highlightedIndex.value >= 0;
-}
-
-function expandActiveSearchSection() {
-    if (!searchKeyboardMode.value || highlightedIndex.value < 0) return false;
-    const entry = searchSelectableEntries.value[highlightedIndex.value];
-    const key =
-        entry?.kind === "section"
-            ? entry.key
-            : entry?.section?.key || activeSearchSectionKey.value;
-    if (!key || !searchCollapsedSections.value?.[key]) return false;
-    activeSearchSectionKey.value = key;
-    setCollapsedSection(searchCollapsedSections, key, false);
-    highlightedIndex.value = searchSelectableEntries.value.findIndex(
-        (candidate) =>
-            candidate.kind === "result" && candidate.section?.key === key,
-    );
-    return highlightedIndex.value >= 0;
-}
-
-function onSearchFieldKeydown(event) {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        searchKeyboardMode.value = true;
-        handleArrowShortcut(event);
-        return;
-    }
-    if (event.key === "Enter") {
-        handleEnterShortcut(event);
-        return;
-    }
-    if (!searchKeyboardMode.value) {
-        return;
-    }
-    if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        collapseActiveSearchSection();
-        return;
-    }
-    if (event.key === "ArrowRight") {
-        event.preventDefault();
-        expandActiveSearchSection();
-        return;
-    }
-    exitSearchSelectionMode();
-}
-
-function onParentFieldKeydown(event) {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        parentKeyboardMode.value = true;
-        handleArrowShortcut(event);
-        return;
-    }
-    if (event.key === "Enter") {
-        handleEnterShortcut(event);
-        return;
-    }
-    if (!parentKeyboardMode.value) {
-        return;
-    }
-    if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        collapseActiveParentSection();
-        return;
-    }
-    if (event.key === "ArrowRight") {
-        event.preventDefault();
-        expandActiveParentSection();
-    }
-}
-
-
-function hasUnsavedSelectedChanges() {
-    return Boolean(selected.value) && dirty.value;
-}
-
-function confirmLeaveCurrentNote() {
-    if (!hasUnsavedSelectedChanges()) return true;
-    return window.confirm(UNSAVED_NOTE_WARNING);
-}
-
-// Mobile: the note-list sidebar is a drawer you open with the ☰ menu button in
-// the editor header. It overlays the editor; the ✕ button (or picking a note)
-// closes it, always returning to the open note.
-const mobileSidebarOpen = ref(false);
-
-function openMobileSidebar() {
-    mobileSidebarOpen.value = true;
-}
-
-function closeMobileSidebar() {
-    mobileSidebarOpen.value = false;
-}
-
 function onBeforeUnload(event) {
     if (!hasUnsavedSelectedChanges()) return;
     event.preventDefault();
@@ -2381,35 +1699,6 @@ function onBeforeUnload(event) {
 function openOptions() {
     if (!confirmLeaveCurrentNote()) return;
     emit("navigate-options");
-}
-
-function exitSearchSelectionMode() {
-    searchKeyboardMode.value = false;
-    highlightedIndex.value = -1;
-}
-
-function focusSearchInput() {
-    exitSearchSelectionMode();
-    const input = searchInputEl.value || document.querySelector(".search-input");
-    if (input) input.focus();
-}
-
-function clearSearchInput({ focus = false } = {}) {
-    searchQuery.value = "";
-    searchSections.value = [];
-    searchCollapsedSections.value = {};
-    activeSearchSectionKey.value = "";
-    searchKeyboardMode.value = false;
-    searchStatusMessage.value = "";
-    searchError.value = "";
-    abortSearchRequest(sidebarSearchRequest);
-    clearTimeout(searchTimeout);
-    highlightedIndex.value = -1;
-    if (focus) {
-        requestAnimationFrame(() => {
-            searchInputEl.value?.focus();
-        });
-    }
 }
 
 function focusNoteTitle() {
@@ -2712,56 +2001,55 @@ const {
     suspendWhen: () => linkHintMode.value,
 });
 
-// Edit / View toggle
-const renderedBody = computed(() => {
-    if (!editBody.value)
-        return '<p style="color: var(--font-color-secondary);">Nothing to preview</p>';
-	    return postProcessMediaTags(md.render(editBody.value), selected.value?.attachments);
+// Shared list-keyboard dispatch (sidebar search / parent picker / link search)
+const keyboard = useSearchListKeyboard({
+    linkHintMode,
+    closeLinkHintMode,
+    linkSearchVisible,
+    closeLinkSearch,
+    linkSearchOwnsFocus,
+    linkKeyboardMode,
+    linkSelectableEntries,
+    linkSearchResults,
+    linkSearchIndex,
+    toggleLinkSearchSection,
+    selectLinkResult,
+    searchKeyboardMode,
+    highlightedIndex,
+    sidebarList,
+    hasSidebarSearch,
+    searchQuery,
+    activeSearchSectionKey,
+    activeSectionKeyForIndex: searchStore.activeSectionKeyForIndex,
+    exitSearchSelectionMode,
+    clearSearchInput,
+    searchInputEl,
+    toggleSearchSection,
+    parentKeyboardMode,
+    parentSelectableEntries,
+    parentOptions,
+    parentHighlightedIndex,
+    showParentPicker,
+    toggleParentSearchSection,
+    selectParent,
+    showHotkeys,
+    showDeleteModal,
+    showHistory,
+    threadNote,
+    closeThreadSidebar,
+    selectNote,
+    selectSearchResult,
 });
+const {
+    handleEscapeShortcut,
+    handleArrowShortcut,
+    handleEnterShortcut,
+} = keyboard;
 
-// Render any markdown body (used for child messages)
-function renderMarkdown(body, attachments) {
-    if (!body)
-        return '<p style="color: var(--font-color-secondary);">Empty</p>';
-	    return postProcessMediaTags(md.render(body), attachments);
-}
-
-// Post-process rendered HTML: convert <img> tags to <video>/<audio> for media files.
-function postProcessMediaTags(html, attachments) {
-    if (!html || !attachments?.length) return html;
-    const mediaFiles = new Map();
-    for (const f of attachments) {
-        if ((f.is_video || f.is_audio) && f.url) {
-            mediaFiles.set(f.url, f);
-        }
-    }
-    if (mediaFiles.size === 0) return html;
-    // Replace <img src="/file/X/Y" ...> with <video> or <audio> for known media files
-    return html.replace(/<img\b[^>]*\bsrc="([^"]*\/file\/[^"]+)"[^>]*>/gi, (match, src) => {
-        const file = mediaFiles.get(src);
-        if (!file) return match;
-        if (file.is_audio) {
-            return `<audio src="${src}" controls class="inline-audio" preload="metadata"></audio>`;
-        }
-        return `<video src="${src}" controls class="inline-video" preload="metadata"></video>`;
-    });
-}
-
-function toggleEdit() {
-    isEditing.value = !isEditing.value;
-}
-
-function onTypeChange() {
-    const def = getNoteTypeOrDefault(noteType.value);
-    customData.value = def.emptyCustomData();
-    dirty.value = true;
-}
-
-async function ensureSelectedNoteSaved() {
-    if (!selected.value?.id) await save();
-    if (!selected.value?.id)
-        throw new Error("Save the note before uploading files");
-}
+// Edit / View toggle
+const renderedBody = computed(() =>
+    renderEditorPreview(editBody.value, selected.value?.attachments),
+);
 
 async function togglePin(note) {
     if (!note?.id) return;
@@ -2795,29 +2083,6 @@ async function toggleHighPrivate(note) {
     }
 }
 
-// --- related notes (semantic neighbors of the selected note) ---
-
-const relatedNotes = ref([]);
-let relatedRequestSeq = 0;
-
-async function loadRelated(noteId) {
-    if (!noteId) {
-        relatedNotes.value = [];
-        return;
-    }
-    const seq = ++relatedRequestSeq;
-    try {
-        const resp = await fetchRelatedNotes(props.token, noteId);
-        if (seq !== relatedRequestSeq) return; // stale response
-        relatedNotes.value =
-            resp && Array.isArray(resp.results) ? resp.results : [];
-    } catch {
-        if (seq === relatedRequestSeq) {
-            relatedNotes.value = [];
-        }
-    }
-}
-
 // --- archive chat (RAG) ---
 
 const showArchiveChat = ref(false);
@@ -2832,12 +2097,7 @@ async function refreshSelectedCollections(noteId, typeValue = null) {
     populateParentSearch(selected.value);
     await loadAncestors(noteId);
     if (showHistory.value) {
-        historyLoading.value = true;
-        try {
-            history.value = await fetchNoteHistory(props.token, noteId);
-        } finally {
-            historyLoading.value = false;
-        }
+        await loadHistory(noteId);
     }
     const effectiveType = typeValue || selected.value?.type || noteType.value;
     if (childrenLoaded.value || !isLazyChildren(effectiveType || "standard")) {
@@ -2890,69 +2150,6 @@ async function refreshThreadNoteInPlace(noteId = threadNote.value?.id) {
         if ((e?.message || "").includes("not found")) {
             closeThreadSidebar({ updateURL: false });
         }
-    }
-}
-
-function escapeMarkdownLabel(text) {
-    return String(text || "")
-        .replace(/\\/g, "\\\\")
-        .replace(/\[/g, "\\[")
-        .replace(/\]/g, "\\]");
-}
-
-function replaceUploadPlaceholderInText(body, placeholderToken, markdown) {
-    if (
-        typeof body !== "string" ||
-        !placeholderToken ||
-        !markdown ||
-        !body.includes(`__upload__:${placeholderToken}`)
-    ) {
-        return body;
-    }
-    const escaped = placeholderToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`!\\[.*?\\]\\(__upload__:${escaped}\\)`, "g");
-    return body.replace(re, markdown);
-}
-
-function addAttachmentIfNewToNote(note, file) {
-    if (!note || !file) return;
-    if (!Array.isArray(note.attachments)) {
-        note.attachments = [];
-    }
-    if (!note.attachments.some((attachment) => attachment.id === file.id)) {
-        note.attachments.push(file);
-    }
-}
-
-function applyInlineUploadResolution(resolution) {
-    const noteID = Number(resolution?.note_id || 0);
-    const placeholderToken = resolution?.placeholder_token || "";
-    const markdown = resolution?.markdown || "";
-    if (!noteID || !placeholderToken || !markdown) {
-        return;
-    }
-
-    if (selected.value?.id === noteID) {
-        selected.value.body = replaceUploadPlaceholderInText(
-            selected.value.body || "",
-            placeholderToken,
-            markdown,
-        );
-        editBody.value = replaceUploadPlaceholderInText(
-            editBody.value || "",
-            placeholderToken,
-            markdown,
-        );
-        addAttachmentIfNewToNote(selected.value, resolution.file);
-    }
-
-    if (threadNote.value?.id === noteID) {
-        threadNote.value.body = replaceUploadPlaceholderInText(
-            threadNote.value.body || "",
-            placeholderToken,
-            markdown,
-        );
-        addAttachmentIfNewToNote(threadNote.value, resolution.file);
     }
 }
 
@@ -3020,8 +2217,7 @@ async function selectNote(
     }
     dirty.value = false;
     saveError.value = "";
-    showHistory.value = false;
-    history.value = [];
+    clearHistory();
     isEditing.value = false;
     highlightedIndex.value = rootNotes.value.indexOf(note);
     const noteTypeVal = noteType.value || "standard";
@@ -3074,8 +2270,7 @@ async function selectSearchResult(
     }
     dirty.value = false;
     saveError.value = "";
-    showHistory.value = false;
-    history.value = [];
+    clearHistory();
     isEditing.value = false;
     if (preserveHighlight && highlightIndex >= 0) {
         highlightedIndex.value = highlightIndex;
@@ -3099,22 +2294,6 @@ async function selectSearchResult(
         pushURL();
     }
     return true;
-}
-
-function populateParentSearch(note) {
-    abortSearchRequest(parentSearchRequest);
-    parentSearchActive.value = false;
-    parentKeyboardMode.value = false;
-    parentHighlightedIndex.value = -1;
-    parentSearchSections.value = [];
-    parentSearchCollapsedSections.value = {};
-    parentSearchStatusMessage.value = "";
-    if (note?.parent_id) {
-        const p = notes.value.find((n) => n.id === note.parent_id);
-        parentSearch.value = p ? p.title : "";
-    } else {
-        parentSearch.value = "";
-    }
 }
 
 function newNote(
@@ -3143,20 +2322,14 @@ function newNote(
     noteType.value = defaultType;
     const typeDef = getNoteTypeOrDefault(defaultType);
     customData.value = typeDef.emptyCustomData();
-    editTags.value = [];
+    resetTags();
     dirty.value = true;
     saveError.value = "";
-    showHistory.value = false;
-    history.value = [];
+    clearHistory();
     highlightedIndex.value = -1;
     children.value = [];
     childrenLoaded.value = false;
-    parentSearch.value = "";
-    parentSearchActive.value = false;
-    parentSearchSections.value = [];
-    parentSearchCollapsedSections.value = {};
-    parentSearchStatusMessage.value = "";
-    showParentPicker.value = false;
+    resetParentSearch();
     ancestors.value = [];
     isEditing.value = true;
     if (parentNote) {
@@ -3197,119 +2370,6 @@ async function doDelete() {
     } finally {
         deleting.value = false;
     }
-}
-
-async function toggleHistory() {
-    if (!selected.value?.id) return;
-    showHistory.value = !showHistory.value;
-    if (showHistory.value && history.value.length === 0) {
-        historyLoading.value = true;
-        try {
-            history.value = await fetchNoteHistory(
-                props.token,
-                selected.value.id,
-            );
-        } finally {
-            historyLoading.value = false;
-        }
-    }
-}
-
-async function loadChildren(noteId) {
-    if (!noteId) {
-        children.value = [];
-        childrenLoaded.value = false;
-        return;
-    }
-    childrenLoading.value = true;
-    try {
-        children.value = await fetchChildren(props.token, noteId);
-    } catch {
-        children.value = [];
-    } finally {
-        childrenLoading.value = false;
-        childrenLoaded.value = true;
-    }
-}
-
-async function loadThreadChildren() {
-    if (!threadNote.value?.id) return;
-    threadChildrenLoading.value = true;
-    try {
-        threadChildren.value = await fetchChildren(
-            props.token,
-            threadNote.value.id,
-        );
-    } catch {
-        threadChildren.value = [];
-    } finally {
-        threadChildrenLoading.value = false;
-        threadChildrenLoaded.value = true;
-    }
-}
-
-function onParentSearchInput() {
-    parentSearchActive.value = Boolean(parentSearch.value.trim());
-    parentKeyboardMode.value = false;
-    parentHighlightedIndex.value = -1;
-    clearTimeout(parentSearchTimeout);
-    parentSearchTimeout = setTimeout(doParentSearch, 200);
-}
-
-async function doParentSearch() {
-    const q = parentSearch.value.trim();
-    parentSearchCollapsedSections.value = {};
-    await runStreamedSearch({
-        query: q,
-        token: props.token,
-        streamSearchNotes,
-        sectionsRef: parentSearchSections,
-        statusRef: parentSearchStatusMessage,
-        searchingRef: parentSearching,
-        requestStore: parentSearchRequest,
-        filterResult: (result) => result.id !== selected.value?.id,
-        onFirstResult: () => {
-            if (
-                parentHighlightedIndex.value < 0 &&
-                parentOptions.value.length > 0
-            ) {
-                parentHighlightedIndex.value = 0;
-            }
-        },
-        onReset: () => {
-            parentSearchSections.value = [];
-            parentSearchCollapsedSections.value = {};
-            parentKeyboardMode.value = false;
-            parentHighlightedIndex.value = -1;
-        },
-        onDone: () => {
-            parentSearchStatusMessage.value = "";
-        },
-    });
-}
-
-function selectParent(note) {
-    selected.value = { ...selected.value, parent_id: note.id };
-    parentSearch.value = note.title;
-    parentSearchActive.value = false;
-    parentSearchStatusMessage.value = "";
-    abortSearchRequest(parentSearchRequest);
-    showParentPicker.value = true;
-    dirty.value = true;
-}
-
-function clearParent() {
-    selected.value = { ...selected.value, parent_id: null };
-    parentSearch.value = "";
-    parentSearchActive.value = false;
-    parentKeyboardMode.value = false;
-    parentHighlightedIndex.value = -1;
-    ancestors.value = [];
-    parentSearchSections.value = [];
-    parentSearchCollapsedSections.value = {};
-    parentSearchStatusMessage.value = "";
-    abortSearchRequest(parentSearchRequest);
-    dirty.value = true;
 }
 
 async function loadAncestors(noteId) {
@@ -3366,295 +2426,7 @@ async function selectNoteById(id) {
     openThreadSidebar(note);
 }
 
-async function openThreadSidebar(note, { updateURL = true } = {}) {
-    // Fetch the full enriched note so plugin data is available for rendering.
-    try {
-        applyThreadDetail(await fetchNote(props.token, note.id));
-    } catch {
-        applyThreadDetail(note);
-    }
-    threadReplyTitle.value = "";
-    threadReplyBody.value = "";
-    const noteTypeVal = threadNote.value?.type || "standard";
-    if (isLazyChildren(noteTypeVal)) {
-        threadChildren.value = [];
-        threadChildrenLoaded.value = false;
-    } else {
-        threadChildrenLoading.value = true;
-        try {
-            threadChildren.value = await fetchChildren(props.token, note.id);
-        } catch {
-            threadChildren.value = [];
-        } finally {
-            threadChildrenLoading.value = false;
-            threadChildrenLoaded.value = true;
-        }
-    }
-    // Load ancestors for breadcrumb
-    try {
-        threadAncestors.value = await fetchAncestors(props.token, note.id);
-    } catch {
-        threadAncestors.value = [];
-    }
-    if (updateURL) {
-        pushURL();
-    }
-}
-
-function closeThreadSidebar({ updateURL = true } = {}) {
-    threadNote.value = null;
-    threadChildren.value = [];
-    threadAncestors.value = [];
-    if (updateURL) {
-        pushURL();
-    }
-}
-
-async function sendThreadReply() {
-    if (threadSendingReply.value) return;
-    if (!threadNote.value?.id) return;
-    if (!hasReplyDraft(threadReplyTitle.value, threadReplyBody.value)) return;
-    threadSendingReply.value = true;
-    try {
-        const childType = getDefaultChildType(threadNote.value.type);
-        const child = await createNote(
-            props.token,
-            threadReplyTitle.value,
-            threadReplyBody.value,
-            threadNote.value.id,
-            childType,
-        );
-        // Reload the note list so sort order is correct.
-        await loadNotes();
-        threadChildrenLoaded.value = true;
-        threadChildren.value.push(child);
-        threadReplyTitle.value = "";
-        threadReplyBody.value = "";
-        // Update the child_count on the original child in the main children list
-        const idx = children.value.findIndex(
-            (c) => c.id === threadNote.value.id,
-        );
-        if (idx !== -1 && children.value[idx].child_count != null) {
-            children.value[idx] = {
-                ...children.value[idx],
-                child_count: children.value[idx].child_count + 1,
-            };
-        }
-    } catch (e) {
-        saveError.value = e.message;
-    } finally {
-        threadSendingReply.value = false;
-    }
-}
-
-function selectThreadChild(child) {
-    // Open the child's thread in the sidebar (drill down)
-    openThreadSidebar(child);
-}
-
-function resetThreadSidebarCtrlTapState() {
-    threadSidebarCtrlTapArmed = false;
-    lastThreadSidebarCtrlTapAt = 0;
-    threadSidebarCtrlChordUsed = false;
-}
-
-function onThreadSidebarCtrlKeyDown(event) {
-    if (linkHintMode.value) return;
-    if (event.key === "Control") {
-        if (
-            event.repeat ||
-            event.altKey ||
-            event.metaKey ||
-            event.shiftKey ||
-            !threadNote.value
-        ) {
-            return;
-        }
-
-        const now = Date.now();
-        if (
-            threadSidebarCtrlTapArmed &&
-            now - lastThreadSidebarCtrlTapAt <= DOUBLE_CONTROL_OPEN_MS
-        ) {
-            hideHintOverlay();
-            resetThreadSidebarCtrlTapState();
-            selectNote(threadNote.value);
-        }
-        return;
-    }
-
-    if (event.ctrlKey) {
-        resetThreadSidebarCtrlTapState();
-        threadSidebarCtrlChordUsed = true;
-    }
-}
-
-function onThreadSidebarCtrlKeyUp(event) {
-    if (linkHintMode.value || event.key !== "Control") return;
-    if (
-        event.altKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        !threadNote.value ||
-        threadSidebarCtrlChordUsed
-    ) {
-        resetThreadSidebarCtrlTapState();
-        return;
-    }
-
-    threadSidebarCtrlTapArmed = true;
-    lastThreadSidebarCtrlTapAt = Date.now();
-}
-
-function onThreadSidebarCtrlBlur() {
-    resetThreadSidebarCtrlTapState();
-}
-
-// --- Tag functions ---
-
-function normalizeTagName(name) {
-    return name
-        .trim()
-        .replace(/^#+/, "")
-        .trim()
-        .replace(/\s+/g, " ")
-        .toLowerCase();
-}
-
-async function onTagInput() {
-    const q = normalizeTagName(tagSearch.value);
-    try {
-        const result = await fetchTags(props.token, q || "");
-        tagOptions.value = Array.isArray(result) ? result : [];
-    } catch {
-        tagOptions.value = [];
-    }
-}
-
-function addTag(name) {
-    name = normalizeTagName(name);
-    if (!name) return;
-    if (!editTags.value.includes(name)) {
-        editTags.value.push(name);
-        dirty.value = true;
-    }
-    tagSearch.value = "";
-    tagOptions.value = [];
-}
-
-function addTagFromSearch() {
-    const trimmed = tagSearch.value.trim();
-    if (trimmed) {
-        addTag(trimmed);
-    }
-}
-
-function onTagBackspace() {
-    if (tagSearch.value === "" && editTags.value.length > 0) {
-        editTags.value.pop();
-        dirty.value = true;
-    }
-}
-
-async function refreshAutoTags() {
-    if (
-        !selected.value?.id ||
-        autoTagsRefreshing.value ||
-        dirty.value ||
-        saving.value
-    ) {
-        return;
-    }
-    autoTagsRefreshing.value = true;
-    autoTagsError.value = "";
-    autoTagsInfo.value = "";
-    try {
-        const result = await generateAutoTags(props.token, selected.value.id);
-        selected.value = {
-            ...selected.value,
-            auto_tags: Array.isArray(result?.auto_tags)
-                ? result.auto_tags
-                : [],
-        };
-        autoTagsInfo.value = "Auto tags refreshed.";
-    } catch (e) {
-        autoTagsError.value = e.message;
-    } finally {
-        autoTagsRefreshing.value = false;
-    }
-}
-
-async function save() {
-    saveError.value = "";
-    saving.value = true;
-    try {
-        let updated;
-        if (selected.value.id) {
-            updated = await updateNote(
-                props.token,
-                selected.value.id,
-                editTitle.value,
-                editBody.value,
-                selected.value.parent_id,
-                noteType.value,
-                customData.value,
-                editTags.value,
-            );
-            if (showHistory.value) {
-                history.value = await fetchNoteHistory(props.token, updated.id);
-            }
-        } else {
-            updated = await createNote(
-                props.token,
-                editTitle.value,
-                editBody.value,
-                selected.value.parent_id,
-                noteType.value,
-                customData.value,
-                editTags.value,
-            );
-        }
-        // Reload the full note list so sort order is correct.
-        await loadNotes();
-        applySelectedDetail(updated);
-        dirty.value = false;
-        isEditing.value = false;
-        populateParentSearch(updated);
-        loadChildren(updated.id);
-        await loadAncestors(updated.id);
-        pushURL();
-    } catch (e) {
-        saveError.value = e.message;
-    	} finally {
-    		saving.value = false;
-    	}
-    }
-
-    // saveReplacedPlaceholder silently persists the body when a placeholder
-    // markdown link has been replaced with a real file URL. Unlike save(),
-    // this doesn't exit edit mode or reload history. It's lightweight —
-    // only the body is sent to the server.
-    async function saveReplacedPlaceholder() {
-    	if (!selected.value?.id || saving.value) return;
-    	try {
-    		await updateNote(
-    			props.token,
-    			selected.value.id,
-    			editTitle.value,
-    			editBody.value,
-    			selected.value.parent_id,
-    			noteType.value,
-    			customData.value,
-    			editTags.value,
-    		);
-    		dirty.value = false;
-    	} catch {
-    		// Silently ignore — the placeholder will be replaced on next
-    		// explicit save or the user can save manually.
-    	}
-    }
-
-    async function importRecipes(importJSON) {
+async function importRecipes(importJSON) {
     if (!selected.value || typeof importJSON !== "string") {
         return;
     }
@@ -3688,456 +2460,6 @@ async function save() {
     }
 }
 
-// --- File attachment handlers ---
-
-async function onAttachFile() {
-    try {
-        await ensureSelectedNoteSaved();
-    } catch (e) {
-        saveError.value = e.message;
-        return;
-    }
-    showUploadModal.value = true;
-}
-
-function onChunkedUploadComplete(result) {
-    if (!selected.value) return;
-    addAttachmentIfNew(result?.file);
-}
-
-	async function onBodyDrop(e) {
-		const files = e.dataTransfer.files;
-		if (!files || files.length === 0) return;
-		try {
-			await ensureSelectedNoteSaved();
-		} catch (err) {
-			saveError.value = err.message;
-			return;
-		}
-		const noteID = selected.value.id;
-		const fileArray = Array.from(files);
-		const uploadIDs = enqueueMultipleInline(fileArray, noteID, props.token, {
-			onComplete: (result) => {
-				if (result && result.markdown) {
-					// Replace the placeholder with the real markdown.
-					if (result._placeholderToken) {
-						const escaped = result._placeholderToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-						const re = new RegExp(`!\\[.*?\\]\\(__upload__:${escaped}\\)`, 'g');
-						if (re.test(editBody.value)) {
-							editBody.value = editBody.value.replace(re, result.markdown);
-							// Auto-save to persist the real URL on the server.
-							// Only if this note is still selected and not being
-							// edited by the user for other changes.
-							if (selected.value?.id === noteID && !saving.value) {
-								saveReplacedPlaceholder();
-							}
-							return;
-						}
-					}
-					// Fallback: placeholder not found — append the markdown
-					insertAtCursor("\n" + result.markdown);
-				}
-				addAttachmentIfNew(result?.file);
-			},
-		});
-		// Insert placeholder markdown links immediately.
-		for (let i = 0; i < fileArray.length && i < uploadIDs.length; i++) {
-			const placeholderMd = `![${escapeMarkdownLabel(fileArray[i].name)}](__upload__:${uploadIDs[i]})`;
-			insertAtCursor((i > 0 ? "\n" : "") + placeholderMd);
-		}
-	}
-
-async function onBodyPaste(e) {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-
-    const files = [];
-    for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        if (item.kind === "file") {
-            const file = item.getAsFile();
-            if (file) files.push(file);
-        }
-    }
-    if (files.length === 0) return;
-
-    // If there are text items too, let the default paste handle the text.
-    // We prevent default only for the file items so text still pastes normally.
-    const hasText = Array.from(items).some(item => item.kind === "string");
-    if (!hasText) {
-        e.preventDefault();
-    }
-
-	try {
-		await ensureSelectedNoteSaved();
-	} catch (err) {
-		saveError.value = err.message;
-		return;
-	}
-
-	const noteID = selected.value.id;
-	const uploadIDs = enqueueMultipleInline(files, noteID, props.token, {
-		onComplete: (result) => {
-			if (result && result.markdown) {
-				// Replace the placeholder with the real markdown.
-				if (result._placeholderToken) {
-					const escaped = result._placeholderToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-					const re = new RegExp(`!\\[.*?\\]\\(__upload__:${escaped}\\)`, 'g');
-					if (re.test(editBody.value)) {
-						editBody.value = editBody.value.replace(re, result.markdown);
-						// Auto-save to persist the real URL on the server.
-						if (selected.value?.id === noteID && !saving.value) {
-							saveReplacedPlaceholder();
-						}
-						return;
-					}
-				}
-				// Fallback: placeholder not found — append the markdown
-				insertAtCursor("\n" + result.markdown);
-			}
-			addAttachmentIfNew(result?.file);
-		},
-	});
-	// Insert placeholder markdown links immediately.
-	for (let i = 0; i < files.length && i < uploadIDs.length; i++) {
-		const placeholderMd = `![${escapeMarkdownLabel(files[i].name)}](__upload__:${uploadIDs[i]})`;
-		insertAtCursor((i > 0 ? "\n" : "") + placeholderMd);
-	}
-}
-
-function addAttachmentIfNew(file) {
-    // Avoid duplicates — a save between upload completion and this callback
-    // may have already populated attachments from the server.
-    addAttachmentIfNewToNote(selected.value, file);
-}
-
-async function removeAttachment(file) {
-    try {
-        await deleteAttachment(props.token, selected.value.id, file.id);
-        selected.value.attachments = selected.value.attachments.filter(
-            (f) => f.id !== file.id,
-        );
-    } catch (e) {
-        saveError.value = e.message;
-    }
-}
-
-// Send a reply (creates a new child note)
-async function sendReply() {
-    if (sendingReply.value) return;
-    if (!hasReplyDraft(newReplyTitle.value, newReplyBody.value)) return;
-    if (!selected.value?.id) {
-        // If the current note is not yet saved, save it first
-        if (dirty.value) await save();
-        if (!selected.value?.id) return;
-    }
-    sendingReply.value = true;
-    try {
-        const childType = getDefaultChildType(selected.value.type);
-        const child = await createNote(
-            props.token,
-            newReplyTitle.value,
-            newReplyBody.value,
-            selected.value.id,
-            childType,
-        );
-        // Reload the note list so sort order is correct.
-        await loadNotes();
-        // Mark children as loaded so the reply appears.
-        childrenLoaded.value = true;
-        // Append to children so it appears in the chat feed
-        children.value.push(child);
-        newReplyTitle.value = "";
-        newReplyBody.value = "";
-    } catch (e) {
-        saveError.value = e.message;
-    } finally {
-        sendingReply.value = false;
-    }
-}
-
-function restoreBody(body) {
-    editBody.value = body;
-    dirty.value = true;
-}
-
-function fmtDate(iso) {
-    if (!iso) return "";
-    return new Date(iso).toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-    });
-}
-
-function fmtDateFull(iso) {
-    if (!iso) return "";
-    return new Date(iso).toLocaleString(undefined, {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-    });
-}
-
-function onSearchInput() {
-    clearTimeout(searchTimeout);
-    searchTimeout = setTimeout(doSearch, 300);
-    highlightedIndex.value = -1;
-}
-
-async function doSearch() {
-    const mode = searchMode.value;
-    const q = mode.query;
-    searchCollapsedSections.value = {};
-    activeSearchSectionKey.value = "";
-    await runStreamedSearch({
-        query: q,
-        token: props.token,
-        streamSearchNotes,
-        types: mode.types,
-        tagOnly: mode.tagOnly,
-        sectionsRef: searchSections,
-        statusRef: searchStatusMessage,
-        searchingRef: searching,
-        requestStore: sidebarSearchRequest,
-        errorRef: searchError,
-        onFirstResult: () => {
-            if (highlightedIndex.value < 0 && searchResults.value.length > 0) {
-                highlightedIndex.value = 0;
-            }
-        },
-        onReset: () => {
-            searchSections.value = [];
-            searchCollapsedSections.value = {};
-            activeSearchSectionKey.value = "";
-            searchKeyboardMode.value = false;
-            searchStatusMessage.value = "";
-            highlightedIndex.value = -1;
-        },
-        onDone: () => {
-            searchStatusMessage.value = "";
-        },
-    });
-}
-
-function handleEscapeShortcut(event) {
-    if (linkHintMode.value) {
-        event.preventDefault();
-        closeLinkHintMode();
-        return;
-    }
-    if (linkSearchVisible.value) {
-        event.preventDefault();
-        closeLinkSearch();
-        return;
-    }
-    if (showHotkeys.value) {
-        showHotkeys.value = false;
-        return;
-    }
-    if (showDeleteModal.value) {
-        showDeleteModal.value = false;
-        return;
-    }
-    if (showHistory.value) {
-        showHistory.value = false;
-        return;
-    }
-    if (threadNote.value) {
-        closeThreadSidebar();
-        return;
-    }
-
-    const active = document.activeElement;
-    const inSearch = active?.classList.contains("search-input");
-
-    if (inSearch && searchQuery.value.trim()) {
-        clearSearchInput();
-        return;
-    }
-    if (highlightedIndex.value >= 0) {
-        exitSearchSelectionMode();
-        return;
-    }
-    if (isEditableElement(active)) {
-        active.blur();
-    }
-}
-
-function handleArrowShortcut(event) {
-    if (linkSearchOwnsFocus()) {
-        const linkList = linkKeyboardMode.value
-            ? linkSelectableEntries.value
-            : linkSearchResults.value;
-        if (linkList.length === 0) return;
-        event.preventDefault();
-        if (linkSearchIndex.value < 0) {
-            linkSearchIndex.value =
-                event.key === "ArrowDown" ? 0 : linkList.length - 1;
-        } else if (event.key === "ArrowDown") {
-            linkSearchIndex.value =
-                (linkSearchIndex.value + 1) % linkList.length;
-        } else {
-            linkSearchIndex.value =
-                (linkSearchIndex.value - 1 + linkList.length) % linkList.length;
-        }
-        requestAnimationFrame(() => {
-            const selector = linkKeyboardMode.value
-                ? ".link-search-section-header.highlighted, .link-search-item.highlighted"
-                : ".link-search-item.highlighted";
-            const el = document.querySelector(selector);
-            if (el) el.scrollIntoView({ block: "nearest" });
-        });
-        return;
-    }
-
-    const active = document.activeElement;
-    const inSearch = active?.classList.contains("search-input");
-    const inParentSearch = active?.classList.contains("parent-input");
-
-    if (inParentSearch) {
-        const list = parentKeyboardMode.value
-            ? parentSelectableEntries.value
-            : parentOptions.value;
-        if (list.length === 0) return;
-        event.preventDefault();
-        showParentPicker.value = true;
-        if (parentHighlightedIndex.value < 0) {
-            parentHighlightedIndex.value =
-                event.key === "ArrowDown" ? 0 : list.length - 1;
-        } else if (event.key === "ArrowDown") {
-            parentHighlightedIndex.value =
-                (parentHighlightedIndex.value + 1) % list.length;
-        } else {
-            parentHighlightedIndex.value =
-                (parentHighlightedIndex.value - 1 + list.length) % list.length;
-        }
-        requestAnimationFrame(() => {
-            const selector = parentKeyboardMode.value
-                ? ".parent-dropdown-section-label.highlighted, .parent-dropdown-item.highlighted"
-                : ".parent-dropdown-item.highlighted";
-            const el = document.querySelector(selector);
-            if (el) el.scrollIntoView({ block: "nearest" });
-        });
-        return;
-    }
-
-    if (!inSearch && isEditableElement(active)) {
-        return;
-    }
-    if (hasSidebarSearch.value && !searchKeyboardMode.value) {
-        searchKeyboardMode.value = true;
-        highlightedIndex.value = -1;
-    }
-
-    const list = sidebarList.value;
-    if (list.length === 0) return;
-    event.preventDefault();
-    if (highlightedIndex.value < 0) {
-        highlightedIndex.value =
-            event.key === "ArrowDown" ? 0 : list.length - 1;
-    } else if (event.key === "ArrowDown") {
-        highlightedIndex.value = (highlightedIndex.value + 1) % list.length;
-    } else {
-        highlightedIndex.value =
-            (highlightedIndex.value - 1 + list.length) % list.length;
-    }
-    activeSearchSectionKey.value = searchKeyboardMode.value
-        ? selectableEntryKeyForIndex(highlightedIndex.value)
-        : sectionKeyForFlatIndex(searchSectionGroups.value, highlightedIndex.value);
-    requestAnimationFrame(() => {
-        const selector = searchKeyboardMode.value
-            ? ".search-section-header.highlighted, .search-note-item.highlighted"
-            : ".note-item.highlighted";
-        const el = document.querySelector(selector);
-        if (el) el.scrollIntoView({ block: "nearest" });
-    });
-}
-
-function handleEnterShortcut(event) {
-    if (linkSearchOwnsFocus()) {
-        const linkList = linkKeyboardMode.value
-            ? linkSelectableEntries.value
-            : linkSearchResults.value;
-        if (
-            linkList.length > 0 &&
-            linkSearchIndex.value >= 0 &&
-            linkSearchIndex.value < linkList.length
-        ) {
-            event.preventDefault();
-            const item = linkList[linkSearchIndex.value];
-            if (linkKeyboardMode.value && item?.kind === "section") {
-                toggleLinkSearchSection(item.key);
-            } else {
-                const result = linkKeyboardMode.value ? item?.item?.result : item;
-                if (result) {
-                    selectLinkResult(result);
-                }
-            }
-        }
-        return;
-    }
-
-    const active = document.activeElement;
-    const inSearch = active?.classList.contains("search-input");
-    const inParentSearch = active?.classList.contains("parent-input");
-
-    if (inParentSearch) {
-        const list = parentKeyboardMode.value
-            ? parentSelectableEntries.value
-            : parentOptions.value;
-        const idx =
-            parentHighlightedIndex.value >= 0 ? parentHighlightedIndex.value : 0;
-        if (idx < 0 || idx >= list.length) return;
-        event.preventDefault();
-        const item = list[idx];
-        if (parentKeyboardMode.value && item?.kind === "section") {
-            toggleParentSearchSection(item.key);
-            return;
-        }
-        const result = parentKeyboardMode.value ? item?.item?.result : item;
-        if (!result) return;
-        selectParent(result);
-        return;
-    }
-
-    if (!inSearch && isEditableElement(active)) {
-        return;
-    }
-
-    const idx = inSearch
-        ? highlightedIndex.value >= 0
-            ? highlightedIndex.value
-            : 0
-        : highlightedIndex.value;
-    if (idx < 0 || idx >= sidebarList.value.length) return;
-
-    event.preventDefault();
-    const item = sidebarList.value[idx];
-    if (hasSidebarSearch.value) {
-        if (searchKeyboardMode.value && item?.kind === "section") {
-            toggleSearchSection(item.key);
-            return;
-        }
-        const result = searchKeyboardMode.value ? item?.item?.result : item;
-        if (!result) return;
-        const preservedIndex = highlightedIndex.value;
-        Promise.resolve(
-            selectSearchResult(result, {
-                preserveHighlight: inSearch && searchKeyboardMode.value,
-                highlightIndex: preservedIndex,
-            }),
-        ).then((opened) => {
-            if (!opened || !inSearch) return;
-            requestAnimationFrame(() => {
-                searchInputEl.value?.focus();
-            });
-        });
-    } else {
-        selectNote(item);
-    }
-}
-
 onMounted(() => {
     window.addEventListener("click", onClickOutside);
     window.addEventListener("popstate", onPopstate);
@@ -4145,14 +2467,6 @@ onMounted(() => {
     window.addEventListener("keydown", onThreadSidebarCtrlKeyDown, true);
     window.addEventListener("keyup", onThreadSidebarCtrlKeyUp, true);
     window.addEventListener("blur", onThreadSidebarCtrlBlur);
-    // Mobile detection (same 767px breakpoint as CSS + innerWidth checks)
-    mobileMQ = window.matchMedia("(max-width: 767px)");
-    onMobileChange = (e) => {
-        isMobile.value = e.matches;
-        if (!e.matches) mobileSidebarOpen.value = false;
-    };
-    onMobileChange(mobileMQ);
-    mobileMQ.addEventListener("change", onMobileChange);
     // Restore state from URL on initial load
     loadFromURL();
 });
@@ -4164,13 +2478,8 @@ onUnmounted(() => {
     window.removeEventListener("keydown", onThreadSidebarCtrlKeyDown, true);
     window.removeEventListener("keyup", onThreadSidebarCtrlKeyUp, true);
     window.removeEventListener("blur", onThreadSidebarCtrlBlur);
-    if (mobileMQ && onMobileChange) {
-        mobileMQ.removeEventListener("change", onMobileChange);
-    }
-    clearTimeout(searchTimeout);
-    clearTimeout(parentSearchTimeout);
-    abortSearchRequest(sidebarSearchRequest);
-    abortSearchRequest(parentSearchRequest);
+    searchStore.dispose();
+    parentStore.dispose();
 });
 
 function onClickOutside(e) {
@@ -4182,178 +2491,23 @@ function onClickOutside(e) {
     }
 }
 
-// ── URL routing ──
-// URL scheme:
-//   /                                          → no selection
-//   /note/175:this:is:a:example                → note 175 selected (titles for history only)
-//   /note/175:this:is:a:example/thread/178:foo → note 175 with thread 178 in sidebar
-//   /note/new                                  → compose a new note
-// Only the numeric IDs are parsed on nav; titles are cosmetic.
-
-function notePath(note) {
-    // Build "id:ancestor:ancestor:self" slug for a note
-    const chain = ancestors.value;
-    let slug = String(note.id);
-    for (const n of chain) {
-        slug += ":" + (n.title || "Untitled").replace(/[\/:]/g, "-");
-    }
-    return slug;
-}
-
-function threadNotePath(note) {
-    // Build "id:ancestor:ancestor:self" slug for the thread note
-    const chain = threadAncestors.value;
-    let slug = String(note.id);
-    for (const n of chain) {
-        slug += ":" + (n.title || "Untitled").replace(/[\/:]/g, "-");
-    }
-    return slug;
-}
-
-function buildURL() {
-    let url = "/";
-    if (selected.value) {
-        if (selected.value.id) {
-            url = `/note/${notePath(selected.value)}`;
-        } else {
-            url = "/note/new";
-        }
-    }
-    if (threadNote.value) {
-        url += `/thread/${threadNotePath(threadNote.value)}`;
-    }
-    return url;
-}
-
-function pushURL() {
-    const url = buildURL();
-    window.history.pushState({}, "", url);
-}
-
-function replaceURL() {
-    const url = buildURL();
-    window.history.replaceState({}, "", url);
-}
-
-// extractID pulls just the leading numeric ID from a slug like "175:foo:bar"
-function extractID(slug) {
-    if (!slug) return null;
-    const id = parseInt(slug.split(":")[0], 10);
-    return isNaN(id) || id <= 0 ? null : id;
-}
-
-async function loadFromURL() {
-    const path = location.pathname;
-    // Match: /note/<slug>  or  /note/<slug>/thread/<slug>
-    // Slugs: "new" or "123:title:title" — we only care about the numeric ID before any colon.
-    const m = path.match(/^\/note\/([^/]+)(?:\/thread\/([^/]+))?\/?$/);
-    if (!m) {
-        if (selected.value || threadNote.value) {
-            selected.value = null;
-            threadNote.value = null;
-            replaceURL();
-        }
-        return;
-    }
-
-    const noteSlug = m[1];
-    const threadSlug = m[2];
-
-    // On mobile the thread sidebar is hidden, so a thread URL is treated as a
-    // request to open the thread's target note as the main editor view.
-    if (isMobile.value && threadSlug) {
-        const tid = extractID(threadSlug);
-        let tNote = notes.value.find((n) => n.id === tid);
-        if (!tNote) {
-            try {
-                tNote = await fetchNote(props.token, tid);
-                if (tNote && !notes.value.some((n) => n.id === tNote.id)) {
-                    notes.value.push(tNote);
-                }
-            } catch {
-                tNote = null;
-            }
-        }
-        if (tNote) {
-            await selectNote(tNote, { skipDirtyCheck: true, updateURL: false });
-        }
-        replaceURL();
-        return;
-    }
-
-    // Handle /note/new
-    if (noteSlug === "new") {
-        if (!selected.value || selected.value.id !== null) {
-            newNote(null, { skipDirtyCheck: true, updateURL: false });
-        }
-    } else {
-        const id = extractID(noteSlug);
-        if (!id) return;
-
-        if (!selected.value || selected.value.id !== id) {
-            let note = notes.value.find((n) => n.id === id);
-            if (!note) {
-                try {
-                    note = await fetchNote(props.token, id);
-                    if (note && !notes.value.some((n) => n.id === note.id)) {
-                        notes.value.push(note);
-                    }
-                } catch {
-                    replaceURL();
-                    return;
-                }
-            }
-            if (note) {
-                await selectNote(note, {
-                    skipDirtyCheck: true,
-                    updateURL: false,
-                });
-            } else {
-                replaceURL();
-                return;
-            }
-        }
-    }
-
-    // Handle thread sidebar
-    if (threadSlug) {
-        const tid = extractID(threadSlug);
-        if (tid) {
-            if (!threadNote.value || threadNote.value.id !== tid) {
-                let tNote = notes.value.find((n) => n.id === tid);
-                if (!tNote) {
-                    try {
-                        tNote = await fetchNote(props.token, tid);
-                        if (
-                            tNote &&
-                            !notes.value.some((n) => n.id === tNote.id)
-                        ) {
-                            notes.value.push(tNote);
-                        }
-                    } catch {
-                        // Thread note not found — just clear it
-                    }
-                }
-                if (tNote) {
-                    await openThreadSidebar(tNote, { updateURL: false });
-                }
-            }
-        }
-    } else {
-        if (threadNote.value) {
-            closeThreadSidebar({ updateURL: false });
-        }
-    }
-}
-
-function onPopstate() {
-    closeLinkHintMode();
-    if (!confirmLeaveCurrentNote()) {
-        pushURL();
-        return;
-    }
-    loadFromURL();
-}
+// URL routing: /note/<id:slug>[/thread/<id:slug>] ↔ note + thread selection
+const { pushURL, replaceURL, loadFromURL, onPopstate } = useNoteUrlSync({
+    token: tokenRef,
+    notes,
+    selected,
+    threadNote,
+    ancestors,
+    threadAncestors,
+    isMobile,
+    fetchNote,
+    selectNote,
+    newNote,
+    openThreadSidebar,
+    closeThreadSidebar,
+    confirmLeaveCurrentNote,
+    closeLinkHintMode,
+});
 </script>
 <style scoped>
 .shortcut-anchor {
@@ -5287,37 +3441,6 @@ function onPopstate() {
     margin-top: 0.3rem;
 }
 
-.breadcrumb-seg {
-    color: var(--accent-teal);
-    cursor: pointer;
-    transition:
-        color 0.15s,
-        text-decoration 0.15s;
-    white-space: nowrap;
-}
-
-.breadcrumb-seg:hover {
-    color: var(--header-title-color);
-    text-decoration: underline;
-}
-
-.breadcrumb-current {
-    color: var(--font-color);
-    cursor: default;
-    font-weight: 600;
-}
-
-.breadcrumb-current:hover {
-    color: var(--font-color);
-    text-decoration: none;
-}
-
-.breadcrumb-colon {
-    color: var(--font-color-secondary);
-    margin: 0 0.15rem;
-    cursor: default;
-}
-
 .editor-body {
     flex: 1;
     display: flex;
@@ -5337,145 +3460,6 @@ function onPopstate() {
     overflow: visible;
 }
 
-/* [[ Link search popup */
-.link-search-popup {
-    position: absolute;
-    width: 340px;
-    max-width: min(340px, calc(100% - 16px));
-    max-height: 260px;
-    overflow-y: auto;
-    background: var(--raised-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
-    z-index: 50;
-}
-
-.link-search-section-header {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    padding: 0.5rem 0.85rem;
-    font-size: 0.68rem;
-    font-weight: 800;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: color-mix(in srgb, var(--accent-teal) 70%, var(--font-color-secondary));
-    background: linear-gradient(
-        180deg,
-        color-mix(in srgb, var(--accent-teal) 12%, rgba(63, 224, 207, 0.03)),
-        rgba(63, 224, 207, 0.03)
-    );
-    border: none;
-    border-top: 1px solid var(--border-color);
-    cursor: pointer;
-    text-align: left;
-}
-
-.link-search-section-header:first-of-type {
-    border-top: none;
-}
-
-.link-search-section-heading {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-}
-
-.link-search-caret {
-    color: var(--accent-teal);
-}
-
-.link-search-item {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.8rem;
-    padding: 0.65rem 0.85rem;
-    cursor: pointer;
-    border-bottom: 1px solid var(--border-color);
-    font-size: 0.85rem;
-    transition:
-        background 0.12s,
-        box-shadow 0.12s,
-        outline-color 0.12s;
-}
-
-.link-search-item:last-child {
-    border-bottom: none;
-}
-
-.link-search-item:hover {
-    background: rgba(63, 224, 207, 0.05);
-}
-
-.link-search-section-header.highlighted {
-    box-shadow: inset 4px 0 0 var(--tag-bg-color);
-    outline: 1px solid rgba(255, 179, 71, 0.35);
-    background: rgba(255, 179, 71, 0.1);
-    color: var(--font-color);
-}
-
-.link-search-item.highlighted {
-    background: rgba(255, 179, 71, 0.1);
-    color: var(--font-color);
-    box-shadow: inset 4px 0 0 var(--tag-bg-color);
-    outline: 1px solid rgba(255, 179, 71, 0.35);
-}
-
-.link-search-item.highlighted .link-search-meta,
-.link-search-item.highlighted .link-search-relevance {
-    color: rgba(203, 232, 220, 0.92);
-}
-
-.link-search-body {
-    display: flex;
-    flex-direction: column;
-    gap: 0.18rem;
-    min-width: 0;
-    flex: 1;
-}
-
-.link-search-title-row {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-}
-
-.link-search-title {
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-    flex: 1;
-}
-
-.link-search-meta {
-    font-size: 0.72rem;
-    color: var(--date-color);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.link-search-relevance {
-    color: var(--font-color-secondary);
-    font-size: 0.75rem;
-    flex-shrink: 0;
-    margin-left: 0.5rem;
-    padding-top: 0.05rem;
-}
-
-.link-search-status {
-    padding: 0.65rem 0.85rem;
-    font-size: 0.8rem;
-    color: var(--font-color-secondary);
-    text-align: center;
-}
-
 /* Markdown rendered view */
 .body-rendered {
     flex: 1;
@@ -5483,203 +3467,6 @@ function onPopstate() {
     padding: 1.25rem;
     line-height: 1.7;
     font-size: 0.95rem;
-}
-
-.markdown-body {
-    width: 100%;
-}
-
-.markdown-body :deep(h1),
-.markdown-body :deep(h2),
-.markdown-body :deep(h3),
-.markdown-body :deep(h4),
-.markdown-body :deep(h5),
-.markdown-body :deep(h6) {
-    color: var(--header-title-color);
-    margin: 1.3em 0 0.5em;
-    line-height: 1.25;
-}
-
-.markdown-body :deep(h1) {
-    font-size: 1.8rem;
-    border-bottom: 1px solid var(--border-color);
-    padding-bottom: 0.3em;
-}
-.markdown-body :deep(h2) {
-    font-size: 1.5rem;
-    border-bottom: 1px solid var(--border-color);
-    padding-bottom: 0.25em;
-}
-.markdown-body :deep(h3) {
-    font-size: 1.25rem;
-}
-.markdown-body :deep(h4) {
-    font-size: 1.1rem;
-}
-
-.markdown-body :deep(p) {
-    margin: 0.6em 0;
-}
-
-.markdown-body :deep(a) {
-    color: var(--accent-teal);
-    text-decoration: underline;
-}
-
-.markdown-body :deep(strong),
-.markdown-body :deep(b) {
-    color: var(--font-color);
-    font-weight: 700;
-}
-
-.markdown-body :deep(em),
-.markdown-body :deep(i) {
-    color: var(--font-color);
-}
-
-.markdown-body :deep(code) {
-    background: var(--raised-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    padding: 0.15em 0.4em;
-    font-size: 0.88em;
-    color: var(--pre-text-color);
-    font-family:
-        "Cascadia Code", "Fira Code", "JetBrains Mono", "Consolas", monospace;
-}
-
-.markdown-body :deep(pre) {
-    background: var(--panel-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    padding: 1rem;
-    overflow-x: auto;
-    margin: 0.8em 0;
-}
-
-.markdown-body :deep(pre code) {
-    background: none;
-    border: none;
-    padding: 0;
-    font-size: 0.85rem;
-    color: var(--pre-text-color);
-}
-
-.markdown-body :deep(blockquote) {
-    border-left: 3px solid var(--accent-teal);
-    padding: 0.3em 0.8em;
-    margin: 0.8em 0;
-    color: var(--font-color-secondary);
-    background: rgba(63, 224, 207, 0.08);
-    border-radius: 0 6px 6px 0;
-}
-
-.markdown-body :deep(ul),
-.markdown-body :deep(ol) {
-    padding-left: 1.5em;
-    margin: 0.6em 0;
-}
-
-.markdown-body :deep(li) {
-    margin: 0.25em 0;
-}
-
-.markdown-body :deep(hr) {
-    border: none;
-    border-top: 1px solid var(--border-color);
-    margin: 1.5em 0;
-}
-
-.markdown-body :deep(table) {
-    border-collapse: collapse;
-    width: 100%;
-    margin: 0.8em 0;
-}
-
-.markdown-body :deep(th),
-.markdown-body :deep(td) {
-    border: 1px solid var(--border-color);
-    padding: 0.45em 0.75em;
-    text-align: left;
-}
-
-.markdown-body :deep(th) {
-    background: var(--panel-bg);
-    color: var(--header-title-color);
-    font-weight: 600;
-}
-
-.markdown-body :deep(img),
-.markdown-body :deep(picture),
-.markdown-body :deep(video) {
-    display: block;
-    max-width: 100%;
-    max-height: max(25vh, 20em);
-    margin: 0.6em auto;
-    border-radius: 3px;
-}
-
-/* Footnotes */
-.markdown-body :deep(.footnote-ref) {
-    color: var(--accent-teal);
-    text-decoration: none;
-    font-size: 0.8em;
-}
-.markdown-body :deep(.footnote-backref) {
-    color: var(--accent-teal);
-    text-decoration: none;
-}
-.markdown-body :deep(section.footnotes) {
-    border-top: 1px solid var(--border-color);
-    margin-top: 2em;
-    padding-top: 1em;
-}
-.markdown-body :deep(section.footnotes ol) {
-    font-size: 0.88em;
-    color: var(--font-color-secondary);
-}
-.markdown-body :deep(section.footnotes li) {
-    margin: 0.4em 0;
-}
-
-/* ── Spoiler / accordion ── */
-.markdown-body :deep(details.spoiler) {
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    margin: 0.8em 0;
-    padding: 0;
-    overflow: hidden;
-}
-.markdown-body :deep(details.spoiler[open]) {
-    background: var(--panel-bg);
-}
-.markdown-body :deep(details.spoiler summary) {
-    padding: 0.65em 1em;
-    cursor: pointer;
-    font-weight: 600;
-    color: var(--accent-teal);
-    background: var(--raised-bg);
-    user-select: none;
-    border-radius: 3px;
-    transition: background 0.15s;
-    list-style: none;
-}
-.markdown-body :deep(details.spoiler summary::-webkit-details-marker) {
-    display: none;
-}
-.markdown-body :deep(details.spoiler summary::marker) {
-    display: none;
-    content: "";
-}
-.markdown-body :deep(details.spoiler summary:hover) {
-    background: var(--hover-bg);
-}
-.markdown-body :deep(details.spoiler[open] summary) {
-    border-radius: 3px 8px 0 0;
-}
-/* Inner content wrapper */
-.markdown-body :deep(.spoiler-content) {
-    padding: 0.75em 1em;
 }
 
 .history-panel {
@@ -5839,204 +3626,7 @@ function onPopstate() {
     justify-content: flex-end;
 }
 
-/* =============================================
-   Chat Feed Styles
-   ============================================= */
-
-.chat-feed {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 0.85rem;
-    overflow-y: auto;
-    padding: 1rem 1.25rem;
-    background: var(--html-bg);
-}
-
-/* Chat message bubble */
-.chat-message {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    padding: 0.9rem 1rem;
-    border-radius: 4px;
-    background: var(--panel-bg);
-    overflow-wrap: break-word;
-    border: 1px solid var(--border-color);
-    box-shadow: 0 1px 4px var(--shadow-color, rgba(0, 0, 0, 0.15));
-    max-width: 100%;
-    transition:
-        background 0.15s,
-        border-color 0.15s;
-}
-
-/* Root message (the selected note) – stands out slightly */
-.chat-message-root {
-    background: var(--raised-bg);
-    border-color: var(--accent-teal);
-    border-left: 4px solid var(--accent-teal);
-}
-
-/* Child messages – slightly inset, visually subordinate */
-.chat-message-child {
-    max-width: 80%;
-    align-self: flex-start;
-    border-left: 3px solid var(--border-color);
-}
-
-@media only screen and (max-width: 700px) {
-    .chat-message,
-    .chat-message-child {
-        max-width: 100%;
-    }
-}
-
-.chat-message-child:hover {
-    border-left-color: var(--accent-teal);
-    background: var(--raised-bg);
-}
-
-/* Message metadata row */
-.message-meta {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    flex-wrap: wrap;
-}
-
-.message-author {
-    font-weight: 600;
-    font-size: 0.9rem;
-    color: var(--header-title-color);
-}
-
-.message-author.clickable {
-    cursor: pointer;
-}
-
-.message-author.clickable:hover {
-    color: var(--accent-amber);
-}
-
-.message-date {
-    font-size: 0.72rem;
-    color: var(--date-color);
-}
-
-.message-badge {
-    font-size: 0.65rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--accent-teal);
-    background: rgba(63, 224, 207, 0.15);
-    padding: 0.15rem 0.5rem;
-    border-radius: 3px;
-}
-
-/* Message body inside bubbles */
-.message-body {
-    font-size: 0.92rem;
-    line-height: 1.65;
-    color: var(--font-color);
-}
-
-.message-body .body-monaco {
-    flex: unset;
-    min-height: 120px;
-    border-radius: 3px;
-    background: var(--raised-bg);
-    border: 1px solid var(--border-color);
-    width: 100%;
-}
-
-.message-body .body-rendered {
-    padding: 0;
-    overflow-y: visible;
-}
-
-/* Thread / actions row */
-.message-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 0.5rem;
-    padding-top: 0.3rem;
-    border-top: 1px solid var(--border-color);
-}
-
-.btn-thread {
-    font-size: 0.78rem;
-    color: var(--accent-teal);
-    padding: 0.25rem 0.65rem;
-}
-
-.btn-thread:hover {
-    background: rgba(63, 224, 207, 0.12);
-    color: var(--accent-teal);
-}
-
-/* =============================================
-   Thread Sidebar (right)
-   ============================================= */
-
-.thread-sidebar {
-    width: 75%;
-    min-width: 260px;
-    background: var(--panel-bg);
-    border-left: 1px solid var(--border-color);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-}
-
-.thread-sidebar .chat-feed {
-    flex: 1;
-}
-
-.thread-sidebar-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0.6rem 0.75rem;
-    border-bottom: 1px solid var(--border-color);
-    gap: 0.4rem;
-}
-
-.thread-sidebar-title {
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--font-color);
-    flex: 1;
-    text-align: center;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.thread-breadcrumb {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    padding: 0.35rem 0.75rem;
-    font-size: 0.72rem;
-    border-bottom: 1px solid var(--border-color);
-    gap: 0;
-}
-
-.thread-composer {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    padding: 0.5rem 0.75rem;
-    border-top: 1px solid var(--border-color);
-    background: var(--panel-bg);
-}
-
 @media (max-width: 767px) {
-    .thread-sidebar {
-        display: none;
-    }
-
     .layout {
         height: 100vh;
         height: 100dvh;
@@ -6128,15 +3718,6 @@ function onPopstate() {
     }
 }
 
-/* Status / empty row */
-.chat-status {
-    padding: 0.85rem 1.1rem;
-    font-size: 0.82rem;
-    color: var(--font-color-secondary);
-    text-align: center;
-    font-style: italic;
-}
-
 /* History inline section */
 .chat-history-section {
     background: var(--panel-bg);
@@ -6164,49 +3745,6 @@ function onPopstate() {
     background: var(--panel-bg);
 }
 
-.composer-title {
-    font-size: 0.85rem;
-    padding: 0.4rem 0.7rem;
-    border-radius: 3px;
-    border: 1px solid var(--border-color);
-    background: var(--raised-bg);
-    color: var(--font-color);
-    width: 100%;
-}
-
-.composer-body-row {
-    position: relative;
-    display: flex;
-    align-items: flex-end;
-    gap: 0.5rem;
-    overflow: visible;
-}
-
-.composer-textarea {
-    flex: 1;
-    font-size: 0.85rem;
-    padding: 0.45rem 0.7rem;
-    border-radius: 3px;
-    border: 1px solid var(--border-color);
-    background: var(--raised-bg);
-    color: var(--font-color);
-    resize: none;
-    line-height: 1.5;
-    font-family: inherit;
-    min-height: 36px;
-}
-
-.composer-textarea:focus {
-    min-height: 250px;
-}
-
-.composer-send {
-    flex-shrink: 0;
-    padding: 0.45rem 1.1rem;
-    font-size: 0.85rem;
-    font-weight: 600;
-    border-radius: 3px;
-}
 /* ================================================
    HACKER TERMINAL DESIGN OVERRIDES
    Sharp corners, uppercase micro-labels, prompt glyph.
