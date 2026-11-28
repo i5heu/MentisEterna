@@ -318,6 +318,9 @@
                 <div v-if="loading && !hasSidebarSearch" class="empty-list">
                     Loading…
                 </div>
+                <div v-if="loadError" class="empty-list load-error">
+                    {{ loadError }}
+                </div>
                 </div>
             </div>
         </aside>
@@ -1905,6 +1908,7 @@ const editableTypeOptions = computed(() =>
     })
 );
 const saveError = ref("");
+const loadError = ref("");
 const showDeleteModal = ref(false);
 const deleting = ref(false);
 const showHistory = ref(false);
@@ -2986,8 +2990,11 @@ onMounted(() => {
 
 async function loadNotes() {
     loading.value = true;
+    loadError.value = "";
     try {
         notes.value = await fetchNotes(props.token);
+    } catch (e) {
+        loadError.value = e?.message || String(e);
     } finally {
         loading.value = false;
     }
@@ -3176,6 +3183,7 @@ function confirmDelete() {
 
 async function doDelete() {
     deleting.value = true;
+    saveError.value = "";
     try {
         await deleteNote(props.token, selected.value.id);
         notes.value = notes.value.filter((n) => n.id !== selected.value.id);
@@ -3184,6 +3192,8 @@ async function doDelete() {
         threadNote.value = null;
         showDeleteModal.value = false;
         pushURL();
+    } catch (e) {
+        saveError.value = e?.message || String(e);
     } finally {
         deleting.value = false;
     }
@@ -3320,13 +3330,6 @@ function selectBreadcrumb(anc) {
 }
 
 // Child path: breadcrumb-based path for a child note
-function childPath(child) {
-    const chain = ancestors.value;
-    const titles = chain.map((n) => n.title || "Untitled");
-    titles.push(child.title || "Untitled");
-    return titles.join(":");
-}
-
 function selectNoteFromChild(child) {
     // On mobile / narrow screens, navigate into the note directly
     if (window.innerWidth < 768) {
@@ -4837,6 +4840,11 @@ function onPopstate() {
     color: var(--font-color-secondary);
     font-size: 0.85rem;
     text-align: center;
+}
+
+.load-error {
+    color: var(--heading-color);
+    word-break: break-word;
 }
 
 /* Editor */

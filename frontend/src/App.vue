@@ -150,6 +150,8 @@ onUnmounted(() => {
     /* UI Elements & Accents */
     --border-color: #143c46;
     --accent-teal: #3fe0cf;
+    --accent-amber: #d9a441;
+    --accent-amber-dim: rgba(217, 164, 65, 0.35);
     --category-bg-color: #06231d;
     --tag-bg-color: #ffb347;
     --content-type-bg-color: #b23a1a;

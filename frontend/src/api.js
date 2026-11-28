@@ -413,13 +413,6 @@ function buildSearchParams(query, options = {}) {
     return params;
 }
 
-export async function searchNotes(token, query, options = {}) {
-    const params = buildSearchParams(query, options);
-    return request(`/notes/search?${params.toString()}`, {
-        headers: authHeaders(token),
-    });
-}
-
 export async function streamSearchNotes(token, query, options = {}) {
     const params = buildSearchParams(query, { ...options, stream: true });
     const res = await fetch(`/notes/search?${params.toString()}`, {
@@ -592,14 +585,6 @@ export async function generateAutoTags(token, noteId) {
     });
 }
 
-export async function pluginAction(token, noteId, action, params) {
-    return request(`/notes/${noteId}/action`, {
-        method: "POST",
-        headers: authHeaders(token),
-        body: JSON.stringify({ action, params: params || null }),
-    });
-}
-
 export async function pluginActionV2(token, noteId, actionID, params) {
     return request(`/notes/${noteId}/actions/${actionID}`, {
         method: "POST",
@@ -613,26 +598,6 @@ export async function fetchNoteTypes(token) {
 }
 
 // --- File Attachments API ---
-
-export async function uploadAttachment(token, noteId, file) {
-    const formData = new FormData();
-    formData.append("file", file);
-    return request(`/notes/${noteId}/files`, {
-        method: "POST",
-        headers: authOnlyHeaders(token),
-        body: formData,
-    });
-}
-
-export async function uploadInlineFile(token, noteId, file) {
-    const formData = new FormData();
-    formData.append("file", file);
-    return request(`/notes/${noteId}/files/inline`, {
-        method: "POST",
-        headers: authOnlyHeaders(token),
-        body: formData,
-    });
-}
 
 export async function deleteAttachment(token, noteId, fileId) {
     return request(`/notes/${noteId}/files/${fileId}`, {
@@ -664,25 +629,6 @@ export async function uploadChunk(token, noteId, uploadId, chunkIndex, chunkBlob
         method: "POST",
         body: formData,
     });
-}
-
-export async function getChunkedUploadStatus(token, noteId, uploadId) {
-    return request(`/notes/${noteId}/chunked/${uploadId}/status`, {
-        headers: authHeaders(token),
-    });
-}
-
-export async function finishChunkedUpload(token, noteId, uploadId, inline) {
-    const opts = { method: "POST" };
-    if (inline) {
-        opts.headers = authHeaders(token);
-        opts.body = JSON.stringify({ inline: true });
-    }
-    return request(`/notes/${noteId}/chunked/${uploadId}/finish`, opts);
-}
-
-export async function cancelChunkedUpload(token, noteId, uploadId) {
-    return request(`/notes/${noteId}/chunked/${uploadId}/cancel`, { method: "POST" });
 }
 
 // --- STT / Transcription API ---

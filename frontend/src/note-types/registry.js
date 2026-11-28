@@ -639,9 +639,6 @@ export async function fetchAndMergeManifests(token) {
 /**
  * Get the manifest for a given note type id (or null if not available).
  */
-export function getManifest(id) {
-    return manifestCache.get(id) || null;
-}
 
 // ---------------------------------------------------------------------------
 // Public API

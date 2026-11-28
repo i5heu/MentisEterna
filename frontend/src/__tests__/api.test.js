@@ -135,22 +135,6 @@ describe("api", () => {
         });
     });
 
-    test("searchNotes builds deduped, filtered query params", async () => {
-        fetch.mockResolvedValue(okJson([]));
-
-        await api.searchNotes("t", "hello", {
-            types: ["recipe", "recipe", ""],
-            stream: true,
-            tagOnly: true,
-        });
-
-        const url = fetch.mock.calls[0][0];
-        expect(url).toContain("q=hello");
-        expect(url).toContain("types=recipe");
-        expect(url).toContain("stream=1");
-        expect(url).toContain("tag_only=1");
-    });
-
     test("pluginActionV2 POSTs params to the action endpoint", async () => {
         fetch.mockResolvedValue(okJson({}));
 

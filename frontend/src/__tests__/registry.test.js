@@ -4,7 +4,6 @@ import {
     getTypeOptions,
     getDefaultChildType,
     isLazyChildren,
-    getManifest,
     fetchAndMergeManifests,
 } from "../note-types/registry.js";
 import { fetchNoteTypes } from "../api.js";
@@ -59,10 +58,6 @@ describe("note-types registry", () => {
         expect(isLazyChildren("missing")).toBe(false);
     });
 
-    test("getManifest returns null before any manifests are fetched", () => {
-        expect(getManifest("task")).toBeNull();
-    });
-
     test("fetchAndMergeManifests caches manifests and updates labels", async () => {
         fetchNoteTypes.mockResolvedValue([
             { id: "task", label: "Renamed Task" },
@@ -71,7 +66,6 @@ describe("note-types registry", () => {
         await fetchAndMergeManifests("token");
         expect(fetchNoteTypes).toHaveBeenCalledWith("token");
 
-        expect(getManifest("task")).toEqual({ id: "task", label: "Renamed Task" });
         expect(getNoteType("task").label).toBe("Renamed Task");
     });
 

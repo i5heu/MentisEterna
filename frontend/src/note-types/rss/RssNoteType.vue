@@ -611,7 +611,7 @@ weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10</pre>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { fetchNote, fetchNoteTypes } from "../../api.js";
+import { fetchNote } from "../../api.js";
 import RssItemCard from "./RssItemCard.vue";
 
 const props = defineProps({
