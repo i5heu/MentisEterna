@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -164,7 +165,7 @@ func TestThrottledTransportRetriesOnTransportError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	var accepts atomic.Int32
 	go func() {
@@ -233,5 +234,48 @@ func TestThrottledTransportRewindsBodyForRetry(t *testing.T) {
 	}
 	if string(bodies[0]) != payload || string(bodies[1]) != payload {
 		t.Fatalf("body changed across retries: %q vs %q", bodies[0], bodies[1])
+	}
+}
+
+func TestThrottledTransportDoesNotRetryCancelledRequest(t *testing.T) {
+	config.Reset()
+	t.Cleanup(config.Reset)
+	config.Get().LLM.RetryAttempts = 3
+	config.Get().LLM.RetryDelayMS = 60_000 // a retried request would hang for a minute
+
+	// Listener that accepts and immediately closes every connection, so every
+	// RoundTrip fails with a retryable connection error.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	client := newLLMHTTPClient()
+	ctx, cancel := context.WithCancel(context.Background())
+	// Cancel after the first attempt lands: the retry loop must observe the
+	// cancelled context instead of sleeping through retry_delay_ms.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ln.Addr().String(), nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	cancel()
+
+	start := time.Now()
+	_, err = client.Do(req)
+	if err == nil {
+		t.Fatal("expected a transport error")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("cancelled request retried or slept: took %s", elapsed)
 	}
 }

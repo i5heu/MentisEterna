@@ -67,22 +67,44 @@ func (t *throttledTransport) RoundTrip(req *http.Request) (*http.Response, error
 
 	g := gateFor(req.URL.Scheme + "://" + req.URL.Host)
 
-	// Acquire: concurrency slot first, then cooldown wait (reads lastFinish
-	// under the mutex but sleeps without holding it).
+	// Context-aware sleep: a cancelled/shut-down caller must not keep
+	// burning cooldown and retry-delay time (nor hold a concurrency slot).
+	waitCtx := req.Context()
+	sleepOrCancel := func(d time.Duration) error {
+		if d <= 0 {
+			return nil
+		}
+		timer := time.NewTimer(d)
+		defer func() { _ = timer.Stop() }()
+		select {
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		case <-timer.C:
+			return nil
+		}
+	}
+
+	// Cooldown wait BEFORE acquiring a slot: a sleeping request must not
+	// consume one of the backend's concurrency slots.
+	if cfg.RequestCooldownMS > 0 {
+		g.mu.Lock()
+		last := g.lastFinish
+		g.mu.Unlock()
+		if err := sleepOrCancel(time.Until(last.Add(time.Duration(cfg.RequestCooldownMS) * time.Millisecond))); err != nil {
+			return nil, err
+		}
+	}
 	if cfg.MaxConcurrency > 0 {
 		g.mu.Lock()
 		if g.slots == nil {
 			g.slots = make(chan struct{}, cfg.MaxConcurrency)
 		}
 		g.mu.Unlock()
-		g.slots <- struct{}{}
-	}
-	if cfg.RequestCooldownMS > 0 {
-		g.mu.Lock()
-		last := g.lastFinish
-		g.mu.Unlock()
-		if wait := time.Until(last.Add(time.Duration(cfg.RequestCooldownMS) * time.Millisecond)); wait > 0 {
-			time.Sleep(wait)
+		// Respect cancellation while queued for a slot.
+		select {
+		case g.slots <- struct{}{}:
+		case <-waitCtx.Done():
+			return nil, waitCtx.Err()
 		}
 	}
 	defer func() {
@@ -96,14 +118,21 @@ func (t *throttledTransport) RoundTrip(req *http.Request) (*http.Response, error
 
 	// Attempt loop: retry connection errors and HTTP 429/5xx only.
 	// Deterministic 4xx responses are returned as-is so the client turns them
-	// into its usual error; they are never retried.
+	// into its usual error; they are never retried. Cancelled requests are
+	// never retried — the caller is gone (job timeout, cancel, shutdown) and
+	// retrying only delays cancellation.
 	attempts := 0
 	var lastErr error
 	for attempt := 0; attempt <= cfg.RetryAttempts; attempt++ {
+		if err := waitCtx.Err(); err != nil {
+			return nil, err
+		}
 		attempts++
 		if attempt > 0 {
 			if cfg.RetryDelayMS > 0 {
-				time.Sleep(time.Duration(cfg.RetryDelayMS) * time.Millisecond)
+				if err := sleepOrCancel(time.Duration(cfg.RetryDelayMS) * time.Millisecond); err != nil {
+					return nil, err
+				}
 			}
 			if req.GetBody != nil {
 				body, err := req.GetBody()

@@ -20,7 +20,7 @@ func TestChatClientGenerateSubTasks(t *testing.T) {
 		}
 		gotBody = string(b)
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"choices":[{"message":{"content":"{\"subtasks\":[{\"label\":\"Write tests\",\"description\":\"Cover the happy path\"},{\"label\":\"Ship it\"}]}"}}]}`)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"subtasks\":[{\"label\":\"Write tests\",\"description\":\"Cover the happy path\"},{\"label\":\"Ship it\"}]}"}}]}`)
 	}))
 	defer srv.Close()
 
@@ -89,7 +89,7 @@ func TestChatClientGenerateSubTasksRejectsNonJSON(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"choices":[{"message":{"content":"sorry, no json"}}]}`)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"sorry, no json"}}]}`)
 	}))
 	defer srv.Close()
 

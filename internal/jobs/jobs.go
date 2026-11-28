@@ -332,12 +332,12 @@ func (m *Manager) Start() error {
 	for rows.Next() {
 		var sd schedDef
 		if err := rows.Scan(&sd.id, &sd.schedule); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return fmtError("scan job definition", err)
 		}
 		cronDefs = append(cronDefs, sd)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmtError("iterate job definitions", err)
 	}

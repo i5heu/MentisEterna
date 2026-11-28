@@ -158,11 +158,11 @@ func (m *Manager) CancelRun(runID int64) error {
 		StatusCancelled, now, durationMS, runID, status,
 	)
 	if err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		return fmt.Errorf("cancel: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		tx.Rollback()
+		_ = tx.Rollback()
 		return fmt.Errorf("cancel: run %d finished before the cancel took effect", runID)
 	}
 	if err := bumpStatsTx(tx, jobID, StatusCancelled, durationMS, "", "", now); err != nil {
@@ -206,7 +206,7 @@ func (m *Manager) ListRuns(limit int) (*ListResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list job runs: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	runs := make([]Run, 0)
 	for rows.Next() {

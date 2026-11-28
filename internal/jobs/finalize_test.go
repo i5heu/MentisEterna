@@ -135,7 +135,7 @@ func TestBumpStatsLedgerMatchesModel(t *testing.T) {
 		if err != nil {
 			rt.Fatal(err)
 		}
-		defer d.Close()
+		defer func() { _ = d.Close() }()
 		d.SetMaxOpenConns(1)
 		if err := migrateTestDB(d); err != nil {
 			rt.Fatal(err)
@@ -221,7 +221,7 @@ func TestBumpStatsLedgerMatchesModel(t *testing.T) {
 			}
 			if err := bumpStatsTx(tx, defID, f.status, f.duration, f.result, f.errText,
 				dbTimestamp(time.Now())); err != nil {
-				tx.Rollback()
+				_ = tx.Rollback()
 				rt.Fatalf("bump: %v", err)
 			}
 			if err := tx.Commit(); err != nil {

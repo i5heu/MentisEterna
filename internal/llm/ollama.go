@@ -79,12 +79,26 @@ type SubTaskItem struct {
 
 // --- Shared HTTP client & base URL helpers ---
 
+// llmRequestTimeout returns the per-request hard cap for LLM calls. Every
+// embedding/chat/OCR/STT request goes through it, so a wedged backend can
+// never hang a worker goroutine (and the job watchdog) forever. Local
+// inference on slow hardware is slow but finite — the default is generous.
+func llmRequestTimeout() time.Duration {
+	sec := config.Get().LLM.RequestTimeoutSec
+	if sec <= 0 {
+		sec = 600
+	}
+	return time.Duration(sec) * time.Second
+}
+
 // newLLMHTTPClient returns an *http.Client configured for LLM backend requests.
 // When [llm] tls_insecure is true, TLS certificate verification is skipped —
 // useful for self-signed certificates on internal LAN addresses. All requests
 // pass through throttledTransport, which applies the [llm] concurrency cap,
 // cooldown gap, and retry settings; with those knobs at their defaults it is a
-// pass-through.
+// pass-through. The client carries a hard per-request timeout ([llm]
+// request_timeout_sec, default 600s): without it a wedged LocalAI connection
+// blocks the calling worker goroutine forever, defeating the job watchdog.
 func newLLMHTTPClient() *http.Client {
 	base := http.RoundTripper(http.DefaultTransport)
 	if config.Get().LLM.TLSInsecure {
@@ -92,7 +106,10 @@ func newLLMHTTPClient() *http.Client {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 		base = tr
 	}
-	return &http.Client{Transport: &throttledTransport{base: base}}
+	return &http.Client{
+		Transport: &throttledTransport{base: base},
+		Timeout:   llmRequestTimeout(),
+	}
 }
 
 // llmBaseURL returns the LocalAI base URL, configurable via config.toml
@@ -202,7 +219,7 @@ func (c *EmbeddingClient) GenerateEmbedding(text string) ([]float64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("localai request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -300,7 +317,7 @@ func (c *ChatClient) doComplete(messages []chatMessage) (string, *chatUsage, err
 	if err != nil {
 		return "", nil, fmt.Errorf("llm request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -456,7 +473,7 @@ func (c *ChatClient) GenerateSubTasks(input SubTaskGenerationInput) (SubTaskSugg
 	if input.MaxSubtasks <= 0 {
 		input.MaxSubtasks = 10
 	}
-	systemPrompt := fmt.Sprintf(`You are an intuitive human-centric task planner and productivity assistant operating as an automated backend microservice.
+	systemPrompt := `You are an intuitive human-centric task planner and productivity assistant operating as an automated backend microservice.
 
 	### TASK GOAL
 	Deconstruct the provided task (defined by its title, description, and body) into a set of sequence-dependent, ultra-low-friction micro-actions. The goal is to completely bypass task initiation paralysis, externalize working memory, and provide an effortless runway for execution. Ensure zero overlap with any pre-existing subtasks.
@@ -497,7 +514,7 @@ func (c *ChatClient) GenerateSubTasks(input SubTaskGenerationInput) (SubTaskSugg
 	- CRITICAL: Output raw JSON ONLY.
 	- Do NOT wrap the JSON in markdown code blocks (e.g., forbidden: '''json ...''').
 	- Do NOT include any preamble, intro, outro, explanation, or commentary.
-`)
+`
 
 	userPayload := map[string]any{
 		"title":             input.Title,
@@ -595,7 +612,7 @@ type ChatMessage struct {
 func (c *ChatClient) Complete(messages []ChatMessage) (string, error) {
 	internal := make([]chatMessage, len(messages))
 	for i, m := range messages {
-		internal[i] = chatMessage{Role: m.Role, Content: m.Content}
+		internal[i] = chatMessage(m)
 	}
 	return c.complete(internal)
 }

@@ -25,7 +25,7 @@ func openTestDB(t testing.TB) *sql.DB {
 	// In-memory databases are per-connection in SQLite. Pin to 1 connection
 	// so all goroutines share the same in-memory database.
 	d.SetMaxOpenConns(1)
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 	// Run the same schema migration shape as internal/db.
 	if err := migrateTestDB(d); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -147,7 +147,7 @@ func runCountByStatus(t testing.TB, d *sql.DB, jobID int64) map[string]int {
 	if err != nil {
 		t.Fatalf("count runs: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := map[string]int{}
 	for rows.Next() {
 		var s string
@@ -969,7 +969,7 @@ func TestCancelRunningRunCancelsTask(t *testing.T) {
 func TestCancelPlannedRunBeforeStart(t *testing.T) {
 	d := openTestDB(t)
 	m := NewManager(d, 1, 1) // don't start: nothing consumes the queue
-	m.registerBuiltinJobs()
+	_ = m.registerBuiltinJobs()
 
 	if err := m.UpsertDefinitions("test", []CronJob{{
 		Name: "job",
@@ -1216,9 +1216,7 @@ func TestObserverReceivesLifecycleEvents(t *testing.T) {
 	// Identity and duration ride along.
 	mu.Lock()
 	defer mu.Unlock()
-	if seen["running"] > 0 {
-		// pass: shape validated by progress test
-	}
+	_ = seen["running"] // shape validated by the progress test
 }
 
 func contains(s, substr string) bool {

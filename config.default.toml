@@ -65,6 +65,10 @@ request_cooldown_ms = 1000
 # 429/5xx, with retry_delay_ms between attempts. 0 = no retry.
 retry_attempts = 3
 retry_delay_ms = 3000
+# Hard per-request timeout (seconds) for every embedding/chat/OCR/STT call to the
+# backend. Bounds a wedged backend so worker goroutines (and the job watchdog)
+# can always recover. 0 = default (600).
+request_timeout_sec = 600
 # Stop the backend model when idle. stop_delay_ms is the grace window: a new request for the
 # SAME model within it cancels the stop so the model stays loaded. 0 = stop immediately on idle.
 # The STT model follows the same rules, with one guarantee: the model is NEVER stopped between

@@ -24,11 +24,11 @@ func mockOCRServer(t *testing.T, response string, statusCode int) *httptest.Serv
 		}
 		if statusCode != http.StatusOK {
 			w.WriteHeader(statusCode)
-			w.Write([]byte(`{"error":"model not found"}`))
+			_, _ = w.Write([]byte(`{"error":"model not found"}`))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"choices":[{"message":{"content":"` + response + `"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + response + `"}}]}`))
 	}))
 }
 
@@ -73,7 +73,7 @@ func TestOCRClientRunOCRSendsBase64Image(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Parse the request body to capture the base64 image from the vision message
 		var req visionCompletionRequest
-		json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewDecoder(r.Body).Decode(&req)
 		if len(req.Messages) > 0 && len(req.Messages[0].Content) > 0 {
 			for _, part := range req.Messages[0].Content {
 				if part.Type == "image_url" && part.ImageURL != nil {
@@ -86,7 +86,7 @@ func TestOCRClientRunOCRSendsBase64Image(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"choices":[{"message":{"content":"OK"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"OK"}}]}`))
 	}))
 	defer srv.Close()
 

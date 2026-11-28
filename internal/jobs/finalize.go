@@ -23,7 +23,7 @@ func (m *Manager) finishRun(runID, defID int64, meta jobDefMeta, status, result,
 		log.Printf("jobs: finish run=%d begin: %v", runID, err)
 		return false
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.Exec(
 		`UPDATE job_runs
@@ -151,8 +151,12 @@ func (m *Manager) autoRetry(claim dqClaim, meta jobDefMeta, errStr string) {
 
 	// Annotate the errored run so the history explains itself, and
 	// count the auto-retry in the ledger.
-	m.db.Exec(`UPDATE job_runs SET error = COALESCE(error,'') || ' [' || ? || ']' WHERE id = ?`, note, claim.runID)
-	m.db.Exec(`UPDATE job_definition_stats SET auto_retries = COALESCE(auto_retries, 0) + 1 WHERE job_id = ?`, claim.defID)
+	if _, err := m.db.Exec(`UPDATE job_runs SET error = COALESCE(error,'') || ' [' || ? || ']' WHERE id = ?`, note, claim.runID); err != nil {
+		log.Printf("jobs: auto-retry %d annotate error: %v", id, err)
+	}
+	if _, err := m.db.Exec(`UPDATE job_definition_stats SET auto_retries = COALESCE(auto_retries, 0) + 1 WHERE job_id = ?`, claim.defID); err != nil {
+		log.Printf("jobs: auto-retry %d stats bump: %v", id, err)
+	}
 	m.emitEvent(RunEvent{
 		Type:     "retried",
 		RunID:    id,

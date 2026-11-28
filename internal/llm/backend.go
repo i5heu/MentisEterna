@@ -167,14 +167,16 @@ func shutdownBackend(baseURL, model string, httpClient *http.Client) error {
 
 	client := httpClient
 	if client == nil {
-		client = &http.Client{}
+		// Bounded even without an injected client: a wedged backend must
+		// not hang the idle-stop bookkeeping forever.
+		client = &http.Client{Timeout: 10 * time.Second}
 	}
 
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("send shutdown request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// LocalAI returns 404 for an already-unloaded model (e.g. swapped out by a
 	// different-model request); that is not an error.

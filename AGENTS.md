@@ -605,6 +605,7 @@ Key sections (see `config.default.toml` for all fields):
 | `[llm] embedding_model` | `LOCALAI_EMBEDDING_MODEL` | Embedding model |
 | `[llm] embedding_max_chars` | `LOCALAI_EMBEDDING_MAX_CHARS` | Max runes per embedding request |
 | `[llm] tls_insecure` | `LOCALAI_TLS_INSECURE` | Skip TLS verification for the LLM backend |
+| `[llm] request_timeout_sec` | — | Hard per-request cap for every embedding/chat/OCR/STT call (default 600); bounds a wedged backend so workers and the job watchdog always recover |
 | `[llm] ocr_dedicated_model` / `stt_dedicated_model` | `LLM_OCR_MODEL` / `LLM_STT_MODEL` | Dedicated OCR/STT models |
 | `[llm.tiers.<name>] model` / `base_url` | `LLM_TIER_<NAME>_MODEL` / `_BASE_URL` | Per-tier model / base URL |
 | `[llm.features.<name>] tier` | `LLM_FEATURE_<NAME>_TIER` | Feature→tier binding |

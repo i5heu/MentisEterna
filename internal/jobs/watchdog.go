@@ -65,12 +65,18 @@ func (m *Manager) enforceTimeouts() {
 		log.Printf("jobs: watchdog timeout run=%d %s %s", v.runID, formatJobMeta(v.meta), errMsg)
 
 		// Recover the original payload and attempt so the requeue is a
-		// faithful retry of the same work.
+		// faithful retry of the same work. On a scan error the retry
+		// budget is unknown — do NOT auto-retry with a fresh budget
+		// (retryCount 0), or an always-timing-out job whose row is
+		// unreadable could loop forever.
 		var payloadStr *string
 		var retryCount int
-		_ = m.db.QueryRow(
+		if err := m.db.QueryRow(
 			`SELECT payload, retry_count FROM job_runs WHERE id = ?`, v.runID,
-		).Scan(&payloadStr, &retryCount)
+		).Scan(&payloadStr, &retryCount); err != nil {
+			log.Printf("jobs: watchdog cannot requeue timed-out run=%d: read row: %v", v.runID, err)
+			continue
+		}
 		var payload []byte
 		if payloadStr != nil {
 			payload = []byte(*payloadStr)
@@ -92,8 +98,19 @@ func (m *Manager) enforceTimeouts() {
 // clearLostClaims marks running rows that no worker of this manager
 // tracks as errored, so a wedged/inconsistent row can never count
 // against a definition's max_parallel forever.
+//
+// A grace period (2× the watchdog interval) bounds the check: a freshly
+// claimed row whose worker has not yet registered it in m.active must
+// not be mistaken for a lost claim — finalizing it would requeue the
+// run while the original task is still executing, duplicating side
+// effects of non-idempotent jobs.
 func (m *Manager) clearLostClaims() {
-	rows, err := m.db.Query(`SELECT id, job_id FROM job_runs WHERE status = ?`, StatusRunning)
+	graceSeconds := int64((2 * m.watchdogInterval) / time.Second)
+	rows, err := m.db.Query(`
+		SELECT id, job_id FROM job_runs
+		WHERE status = ? AND started_at IS NOT NULL
+		  AND started_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now', '-' || ? || ' seconds')`,
+		StatusRunning, graceSeconds)
 	if err != nil {
 		return
 	}
@@ -109,7 +126,11 @@ func (m *Manager) clearLostClaims() {
 		}
 		candidates = append(candidates, l)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return
+	}
+	_ = rows.Close()
 	if len(candidates) == 0 {
 		return
 	}

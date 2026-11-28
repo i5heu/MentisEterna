@@ -21,7 +21,7 @@ func brokenDB(t *testing.T) *sql.DB {
 		t.Fatalf("open broken db: %v", err)
 	}
 	d.SetMaxOpenConns(1)
-	t.Cleanup(func() { d.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 	return d
 }
 

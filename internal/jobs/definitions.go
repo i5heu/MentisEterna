@@ -232,17 +232,18 @@ func (m *Manager) zombieRecovery() error {
 	for rows.Next() {
 		var o orphanRun
 		if err := rows.Scan(&o.id, &o.jobID, &o.plugin, &o.name); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return fmt.Errorf("zombie recovery: scan planned: %w", err)
 		}
 		if !registered[o.jobID] {
 			orphans = append(orphans, o)
 		}
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return fmt.Errorf("zombie recovery: iterate planned: %w", err)
 	}
+	_ = rows.Close()
 	for _, o := range orphans {
 		meta := jobDefMeta{ID: o.jobID, PluginID: o.plugin, Name: o.name}
 		log.Printf("jobs: zombie recovery marking stale planned run=%d %s as errored: no registered task", o.id, formatJobMeta(meta))

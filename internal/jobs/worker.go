@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -66,12 +67,12 @@ func (m *Manager) dequeue(fast bool, workerID int) (dqClaim, bool) {
 		var payloadStr string
 		if rows.Next() {
 			if err := rows.Scan(&c.runID, &c.defID, &payloadStr, &c.retryCount); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				log.Printf("jobs: dequeue scan: %v", err)
 				return dqClaim{}, false
 			}
 		}
-		rows.Close()
+		_ = rows.Close()
 		if err := rows.Err(); err != nil {
 			log.Printf("jobs: dequeue iterate: %v", err)
 			return dqClaim{}, false
@@ -148,6 +149,32 @@ func (m *Manager) execute(claim dqClaim, fast bool) {
 		return
 	default:
 	}
+
+	// Register in m.active BEFORE anything slow (task lookup, logs,
+	// observer broadcasts): the watchdog's clearLostClaims treats a
+	// running row that is absent from m.active as a lost claim and
+	// would finalize + requeue it while this task is still executing.
+	// The dequeue already committed status='running' to the DB, so this
+	// registration must win the race against the next watchdog tick.
+	ctx, cancel := context.WithCancel(context.Background())
+	ar := &activeRun{
+		runID:    claim.runID,
+		defID:    claim.defID,
+		workerID: claim.workerID,
+		fast:     fast,
+		started:  time.Now(),
+		cancel:   cancel,
+	}
+	m.activeMu.Lock()
+	m.active[claim.runID] = ar
+	m.activeMu.Unlock()
+	defer func() {
+		cancel()
+		m.activeMu.Lock()
+		delete(m.active, claim.runID)
+		m.activeMu.Unlock()
+	}()
+
 	task, meta, hasTask := m.taskAndDefinition(claim.defID)
 	meta = orLookupDefinition(m, meta, claim.defID)
 	log.Printf("jobs: worker=%d claimed run=%d %s attempt=%d payload_bytes=%d payload_preview=%q",
@@ -170,25 +197,6 @@ func (m *Manager) execute(claim dqClaim, fast bool) {
 			JobName: meta.Name, Status: StatusErrored, Error: ptrStr("No task registered for this job definition")})
 		return
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	ar := &activeRun{
-		runID:    claim.runID,
-		defID:    claim.defID,
-		workerID: claim.workerID,
-		fast:     fast,
-		started:  time.Now(),
-		cancel:   cancel,
-	}
-	m.activeMu.Lock()
-	m.active[claim.runID] = ar
-	m.activeMu.Unlock()
-	defer func() {
-		cancel()
-		m.activeMu.Lock()
-		delete(m.active, claim.runID)
-		m.activeMu.Unlock()
-	}()
 
 	rt := &RunContext{
 		DB:       m.db,
@@ -214,7 +222,7 @@ func (m *Manager) execute(claim dqClaim, fast bool) {
 		// here (and writing would race the watchdog's message).
 		log.Printf("jobs: worker=%d timed-out run=%d %s", claim.workerID, claim.runID, formatJobMeta(meta))
 		return
-	case cancelled && taskErr == nil:
+	case cancelled && (taskErr == nil || errors.Is(taskErr, context.Canceled)):
 		// Cancelled (user or shutdown): if CancelRun already flipped
 		// the row its transaction bumped the stats and this finishRun
 		// no-ops; otherwise (shutdown) it wins here. Either way the

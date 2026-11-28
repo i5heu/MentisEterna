@@ -51,7 +51,7 @@ func TestStatsCountsWindowQueueAndLedger(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := bumpStatsTx(tx, defID, status, duration, result, errText, dbTimestamp(time.Now())); err != nil {
-			tx.Rollback()
+			_ = tx.Rollback()
 			t.Fatal(err)
 		}
 		if err := tx.Commit(); err != nil {

@@ -37,7 +37,7 @@ func TestCancelRunLosesRaceWhenRunFinishesFirst(t *testing.T) {
 		t.Fatalf("begin parking tx: %v", err)
 	}
 	if _, err := tx.Exec(`UPDATE job_definitions SET schedule = schedule WHERE id = ?`, defID); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("park write lock: %v", err)
 	}
 
@@ -52,7 +52,7 @@ func TestCancelRunLosesRaceWhenRunFinishesFirst(t *testing.T) {
 		st := d.Stats()
 		return st.OpenConnections >= 2 && st.InUse == 2
 	}) {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatal("cancel never reached its guarded UPDATE")
 	}
 
@@ -60,7 +60,7 @@ func TestCancelRunLosesRaceWhenRunFinishesFirst(t *testing.T) {
 	// cancel is parked.
 	if _, err := tx.Exec(`UPDATE job_runs SET status = 'done',
 		finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), result = 'raced ahead' WHERE id = ?`, runID); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("finish run inside parking tx: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -134,7 +134,7 @@ func TestConcurrentCancelsProduceExactlyOneWinner(t *testing.T) {
 		t.Fatalf("begin parking tx: %v", err)
 	}
 	if _, err := tx.Exec(`UPDATE job_definitions SET schedule = schedule WHERE id = ?`, defID); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("park write lock: %v", err)
 	}
 
@@ -150,7 +150,7 @@ func TestConcurrentCancelsProduceExactlyOneWinner(t *testing.T) {
 	if !waitUntil(2*time.Second, func() bool {
 		return d.Stats().InUse == 3
 	}) {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatalf("both cancels never parked: %+v", d.Stats())
 	}
 

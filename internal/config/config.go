@@ -50,6 +50,7 @@ type LLMConfig struct {
 	RequestCooldownMS   int                      `toml:"request_cooldown_ms"`   // 0 = no gap
 	RetryAttempts       int                      `toml:"retry_attempts"`        // retries AFTER the first attempt; 0 = no retry
 	RetryDelayMS        int                      `toml:"retry_delay_ms"`        // 0 = retry immediately
+	RequestTimeoutSec   int                      `toml:"request_timeout_sec"`   // per-request hard cap; 0 = default (600)
 	StopBackendOnIdle   bool                     `toml:"stop_backend_on_idle"`  // default true
 	BackendStopEndpoint string                   `toml:"backend_stop_endpoint"` // default "/backend/shutdown"
 	StopDelayMS         int                      `toml:"stop_delay_ms"`         // idle-stop grace window; default 5000
@@ -151,6 +152,7 @@ func DefaultConfig() Config {
 			RequestCooldownMS:   1000,
 			RetryAttempts:       3,
 			RetryDelayMS:        3000,
+			RequestTimeoutSec:   600,
 			StopBackendOnIdle:   true,
 			BackendStopEndpoint: "/backend/shutdown",
 			StopDelayMS:         5000,

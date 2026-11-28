@@ -124,7 +124,7 @@ func (m *Manager) Stats() (*StatsResponse, error) {
 		var count int
 		var avg int64
 		if err := rows.Scan(&status, &count, &avg); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, fmt.Errorf("job window stats scan: %w", err)
 		}
 		switch status {
@@ -135,7 +135,7 @@ func (m *Manager) Stats() (*StatsResponse, error) {
 			resp.Last24h.Errored = count
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 
 	// Per-definition ledger + live counters.
 	drows, err := m.db.Query(
@@ -157,7 +157,7 @@ func (m *Manager) Stats() (*StatsResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("job definition stats: %w", err)
 	}
-	defer drows.Close()
+	defer func() { _ = drows.Close() }()
 	for drows.Next() {
 		var ds DefinitionStats
 		var lastFinished, lastStatus, lastResult, lastError *string
