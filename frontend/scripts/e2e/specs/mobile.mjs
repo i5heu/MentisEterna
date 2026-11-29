@@ -70,6 +70,36 @@ export default {
             return a;
         };
 
+        // The sidebar's own overflow: hidden clips silently — the viewport
+        // audit can never see it. Assert every header button sits fully
+        // inside the sidebar box instead.
+        async function assertHeaderButtonsInsideSidebar(p, label) {
+            const fit = await p.evaluate(() => {
+                const sb = document.querySelector(".sidebar");
+                if (!sb) return null;
+                const r = sb.getBoundingClientRect();
+                const out = {};
+                for (const b of sb.querySelectorAll(".sidebar-header button")) {
+                    const br = b.getBoundingClientRect();
+                    out[b.getAttribute("title") || b.textContent.trim()] = {
+                        inside: br.left >= r.left && br.right <= r.right + 0.5 && br.top >= r.top && br.bottom <= r.bottom,
+                        btnRight: Math.round(br.right),
+                        sbRight: Math.round(r.right),
+                    };
+                }
+                return out;
+            });
+            assert(fit, "no sidebar rendered");
+            for (const [name, f] of Object.entries(fit)) {
+                assert(
+                    f.inside,
+                    `${label}: header button "${name}" is clipped by the sidebar ` +
+                        `(right ${f.btnRight} > sidebar ${f.sbRight})`,
+                );
+            }
+            return fit;
+        }
+
         const drawer = {
             async open(page) {
                 await page.evaluate(() => {
@@ -223,6 +253,7 @@ export default {
             );
             assert(listed, "created note not listed in the drawer");
             await assertNoOverflow(page, "drawer");
+            await assertHeaderButtonsInsideSidebar(page, "375px drawer");
             await shot(page, "02-drawer-375");
         });
 
@@ -708,6 +739,19 @@ export default {
                 return sb && getComputedStyle(sb).position !== "fixed";
             });
             assert(sidebarStatic, "sidebar should be a static pane at 768px, not the mobile drawer");
+            await assertHeaderButtonsInsideSidebar(p, "768px tablet");
+            await p.close();
+        });
+
+        await ctx.test("desktop sidebar header never clips its buttons (1024px)", async () => {
+            const p = await ctx.openPage({ width: 1024, height: 768 });
+            await assertHeaderButtonsInsideSidebar(p, "1024px desktop");
+            const titleVisible = await p.evaluate(() => {
+                const t = document.querySelector(".app-title");
+                return t && t.getBoundingClientRect().width > 40;
+            });
+            assert(titleVisible, "app title squeezed to nothing by the header row");
+            await shot(p, "19-desktop-sidebar-1024");
             await p.close();
         });
 

@@ -732,6 +732,19 @@ app's buttons use `.btn-ghost/.btn-amber/.btn-danger/.btn-primary/
 header row overflowed the 320px drawer and pushed ✕/⚙ past the
 viewport edge; (7) OptionsView had no phone control sizing at all —
 its ≤600px block set paddings but no tap-target/input floor.
+**User-reported round** (screenshots): (8) the sidebar header was
+actually broken at EVERY width — the row (logo + 192px title + ws
+badge + ⚡ + ⚙ ≈ 420px) never fit the 18em sidebar, whose
+`overflow: hidden` silently clipped ⚙ out of view on desktop too; the
+title now shrinks with ellipsis at all widths and the "77 ms" latency
+text hides below a 26em sidebar (container query on `.sidebar`; the
+dot + tooltip stay). (9) the JobQueue running-icon spun a TEXT glyph
+(⟳) whose ink sits off-axis in most fonts (some render it like a "Q")
+— a spinning glyph always wobbles; replaced with a border-ring spinner
+(centered by construction, font-independent). The suite's
+`assertHeaderButtonsInsideSidebar` regression case guards (8): the
+viewport-level overflow audit CANNOT see `overflow: hidden` clipping
+inside a narrower container — only a sidebar-scoped rect check can.
 
 ### Component contract
 

@@ -8,12 +8,16 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    /* Header contents adapt to the sidebar's own width, not the window's. */
+    container-type: inline-size;
+    container-name: sidebar;
 }
 
 .sidebar-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 0.5rem;
     padding: 1rem 1rem 0.75rem;
     border-bottom: 1px solid var(--border-color);
 }
@@ -35,6 +39,16 @@
     color: var(--header-title-color);
     letter-spacing: 0.02em;
     cursor: pointer;
+    /* The monospace brand is one unbreakable 12-char word (~192px at 1rem).
+       Without a shrink floor the header row (logo 48 + title + ws badge +
+       ⚡ + ⚙) needs ~420px inside an 18em sidebar — the sidebar's
+       overflow: hidden then clips the trailing buttons out of view at
+       EVERY width. Shrink with ellipsis instead. */
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .app-title:hover {
@@ -70,6 +84,15 @@
 
 .ws-latency {
     font-variant-numeric: tabular-nums;
+}
+
+/* At the 18em sidebar the numeric latency doesn't fit next to the brand:
+   keep the status dot (the tooltip carries the detail) and drop the
+   "77 ms" text. A wider sidebar gets the full readout back. */
+@container sidebar (max-width: 26em) {
+    .ws-latency {
+        display: none;
+    }
 }
 
 .icon-btn {

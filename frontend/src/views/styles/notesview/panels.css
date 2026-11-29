@@ -194,16 +194,8 @@
     .layout.mobile button:not(.btn-sm) {
         min-height: 2.5rem;
     }
-    /* The monospace app title is one unbreakable word: without a shrink
-       floor the header row (logo + title + ⚡ + ⚙ + ✕) overflows the narrow
-       phone drawer and pushes the trailing buttons past the viewport. */
-    .layout.mobile .app-title {
-        flex: 1 1 auto;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
+    /* The app title now shrinks with ellipsis at every width (sidebar.css
+       .app-title) — the mobile-specific duplicate is gone. */
     .layout.mobile .icon-btn {
         min-width: 2.5rem;
     }

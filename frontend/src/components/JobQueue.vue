@@ -518,8 +518,16 @@ onUnmounted(() => {
     color: var(--heading-color);
 }
 
+/* A spinning text glyph (⟳) wobbles: its ink sits off-axis in the em box
+   in most fonts (some render it like a "Q"), so rotating around the
+   element center makes it visibly "eiert". A border ring spinner is
+   perfectly centered by construction and font-independent. */
 .job-running .job-status-icon {
-    animation: spin 1.5s linear infinite;
+    font-size: 0;
+    color: transparent;
+    border: 1.5px solid rgba(96, 165, 250, 0.25);
+    border-top-color: #60a5fa;
+    animation: spin 0.9s linear infinite;
 }
 
 @keyframes spin {
