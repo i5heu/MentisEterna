@@ -50,8 +50,13 @@ func TestRepairSweepTaskReschedulesFailedReplicas(t *testing.T) {
 		t.Fatalf("RepairSweepTask: %v", err)
 	}
 
-	var nextRetry, lastError string
+	var lastError string
 	var retryCount int
+	// next_retry_at is a DATETIME column: the SQLite driver delivers it
+	// as a time.Time. Scanning it into a string round-trips through
+	// RFC3339Nano, which trims trailing-zero milliseconds (".860Z" →
+	// ".86Z") and made a strict layout parse flake on ~1 run in 10.
+	var nextRetry time.Time
 	if err := svc.DB.QueryRow(`
 		SELECT next_retry_at, last_error, retry_count FROM file_s3
 		WHERE file_id = ? AND endpoint_id = 'primary'`, rec.ID,
@@ -64,14 +69,10 @@ func TestRepairSweepTaskReschedulesFailedReplicas(t *testing.T) {
 	if lastError == "" {
 		t.Error("last_error not recorded for failed repair")
 	}
-	next, err := time.Parse("2006-01-02T15:04:05.000Z", nextRetry)
-	if err != nil {
-		t.Fatalf("parse next_retry_at %q: %v", nextRetry, err)
-	}
 	// First failure backs off ~1 minute into the future — the row must
 	// no longer be immediately due (that is the starvation bug).
-	if wait := time.Until(next); wait < 30*time.Second {
-		t.Errorf("next_retry_at %s is only %s away: failed repair was not rescheduled", nextRetry, wait)
+	if wait := time.Until(nextRetry); wait < 30*time.Second {
+		t.Errorf("next_retry_at is only %s away: failed repair was not rescheduled", wait)
 	}
 
 	// The exponential schedule grows with attempts.

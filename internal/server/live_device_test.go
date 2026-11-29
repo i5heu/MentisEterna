@@ -42,15 +42,27 @@ func setupDeviceConns(t *testing.T, s *Server) (connA, connB, connBob *websocket
 	requireLiveMessageType(t, connB, liveTypeReady)
 	requireLiveMessageType(t, connBob, liveTypeReady)
 
+	// Each hello is processed on its own connection goroutine, so without
+	// serialization whichever hello the server happens to run first
+	// changes which connections receive which frames (CI hit this: when
+	// devB's hello ran first, its own presence snapshot was computed
+	// before devA registered, and the reads below timed out waiting for
+	// a frame that never came). Registration and snapshot computation
+	// share one hub critical section, so once a device is visible in the
+	// hub registry its hello has fully completed and every later hello
+	// is guaranteed to see it in its snapshot.
 	if err := connA.WriteJSON(liveMessage{Type: liveTypeDeviceHello, DeviceID: "devA"}); err != nil {
 		t.Fatalf("alice-A send device.hello: %v", err)
 	}
+	waitHubDevice(t, s, "devA")
 	if err := connB.WriteJSON(liveMessage{Type: liveTypeDeviceHello, DeviceID: "devB"}); err != nil {
 		t.Fatalf("alice-B send device.hello: %v", err)
 	}
+	waitHubDevice(t, s, "devB")
 	if err := connBob.WriteJSON(liveMessage{Type: liveTypeDeviceHello, DeviceID: "devBob"}); err != nil {
 		t.Fatalf("bob send device.hello: %v", err)
 	}
+	waitHubDevice(t, s, "devBob")
 
 	// Each same-user peer sees the other's device.online.
 	onlineA := requireLiveMessageType(t, connA, liveTypeDeviceOnline)
@@ -71,6 +83,27 @@ func setupDeviceConns(t *testing.T, s *Server) (connA, connB, connBob *websocket
 	assertNoLiveMessage(t, connA, "alice-A must not get a presence snapshot for its own hello")
 	assertNoLiveMessage(t, connBob, "bob must not see alice device.online")
 	return connA, connB, connBob, url
+}
+
+// waitHubDevice blocks until the hub's in-memory registry contains the
+// device — i.e. its device.hello has fully completed (registration,
+// snapshot computation, and the device.online broadcast all happen
+// before the next hello can observe the device).
+func waitHubDevice(t *testing.T, s *Server, deviceID string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		s.liveHub.mu.RLock()
+		_, ok := s.liveHub.devices[deviceID]
+		s.liveHub.mu.RUnlock()
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("device %s never registered in the hub", deviceID)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func TestWebSocketDeviceRouting(t *testing.T) {

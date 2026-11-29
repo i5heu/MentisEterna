@@ -1012,6 +1012,8 @@ INSERT INTO vss_notes(rowid, body_embedding) VALUES (?, ?);
 
 **WebAuthn**: RPID is derived from `[server] public_base_url`, with origins locked to the public origin (plus any `[auth] webauthn_rp_origins`). By default this is `localhost` on `http://localhost:8080` and `https://localhost:8080`. Changing the host/port is done via `config.toml`.
 
+**DATETIME columns arrive as `time.Time`**: the SQLite driver (mattn) converts columns declared `DATETIME`/`TIMESTAMP` to `time.Time` on scan. Scan them into `*time.Time`, never into a string — a string scan round-trips through `RFC3339Nano`, which trims trailing-zero milliseconds (`".860Z"` → `".86Z"`), so strict-layout parses or string equality flake on ~1 run in 10. The stored text is always the writer's exact fixed `.000Z` format; SQL-side comparisons (`next_retry_at <= ?`) are unaffected.
+
 **Embedding dimension**: 2560. The mock embedder in tests uses 2560 — keep them in sync with whichever embedding model you use.
 
 **Auth**: Password-based (SHA-512, stored in `auth` table) + WebAuthn passkeys. Sessions last 24 hours. `initAdminPassword()` runs at server startup.
