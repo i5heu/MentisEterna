@@ -314,11 +314,21 @@
                         class="scan-canvas"
                         style="display: none"
                     ></canvas>
+                    <!-- Camera preview: MUST be visible while scanning — a
+                         display:none video shows the user nothing (and on
+                         iOS Safari it does not even play). muted + playsinline
+                         are required for camera streams to start on mobile. -->
                     <video
+                        v-show="scanning"
                         ref="scanVideo"
                         class="scan-video"
-                        style="display: none"
+                        muted
+                        playsinline
+                        autoplay
                     ></video>
+                    <p v-if="scanning" class="msg-info scan-hint">
+                        Point the camera at the other device's pairing QR code…
+                    </p>
                     <p v-if="pairingState?.state === 'pending'" class="msg-info">
                         Waiting for {{ pairingState.targetName }} to confirm the
                         connection…
@@ -1842,6 +1852,25 @@ onUnmounted(() => {
     align-items: center;
     gap: 0.5rem;
     flex-wrap: wrap;
+}
+
+/* QR scanner camera preview (Devices & Teleport): visible only while a
+   scan is running; frames come from getUserMedia. Sized so the layout
+   does not jump when the stream attaches. */
+.scan-video {
+    display: block;
+    width: 100%;
+    max-width: 360px;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    background: var(--raised-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    margin-top: 0.6rem;
+}
+
+.scan-hint {
+    margin-top: 0.4rem;
 }
 
 .msg-error {

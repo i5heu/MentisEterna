@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,15 @@ func TestSecurityHeadersMiddlewareSetsAppHeaders(t *testing.T) {
 	}
 	if got := w.Header().Get("Permissions-Policy"); got == "" {
 		t.Fatal("expected permissions policy to be set")
+	}
+	// Regression: the pairing QR scanner captures the camera in the SPA's
+	// top-level document — camera=() broke getUserMedia with a
+	// permissions-policy violation before the browser even prompted.
+	if got := w.Header().Get("Permissions-Policy"); !strings.Contains(got, "camera=(self)") {
+		t.Fatalf("app pages must allow camera=(self) for the QR scanner, got %q", got)
+	}
+	if got := w.Header().Get("Permissions-Policy"); strings.Contains(got, "microphone=(self)") {
+		t.Fatalf("app pages must NOT allow microphone (only /recordaudio/ does), got %q", got)
 	}
 	if got := w.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("expected no-store cache control, got %q", got)

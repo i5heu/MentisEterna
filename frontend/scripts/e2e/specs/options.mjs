@@ -397,5 +397,66 @@ export default {
             });
             assert(settled, "Register Passkey stuck busy");
         });
+
+        // The QR scanner's <video> used to be hard-coded display:none — the
+        // camera stream played into a hidden element, so the user scanned
+        // blind for up to 30 s with no preview (regression case). Chromium
+        // is launched with fake-media flags (browser.mjs), so getUserMedia
+        // auto-grants and produces synthetic frames.
+        await ctx.test("Scan QR shows a live camera preview while scanning", async () => {
+            const clicked = await page.evaluate(() => {
+                const b = [...document.querySelectorAll(".options-wrap button")].find((x) =>
+                    x.textContent.includes("Scan QR"),
+                );
+                if (!b || b.disabled) return false;
+                b.click();
+                return true;
+            });
+            assert(clicked, "Scan QR button not found/disabled");
+            await page.waitForSelector(".scan-video", { timeout: 10000 });
+            await assertEventually(
+                () =>
+                    page.evaluate(() => {
+                        const v = document.querySelector(".scan-video");
+                        return (
+                            v &&
+                            v.offsetParent !== null &&
+                            v.readyState >= 2 &&
+                            v.videoWidth > 0
+                        );
+                    }),
+                {
+                    msg: "camera preview never became visible with live frames",
+                    timeout: 15000,
+                },
+            );
+            const hint = await page.evaluate(() => {
+                const el = document.querySelector(".scan-hint");
+                return el && el.offsetParent !== null;
+            });
+            assert(hint, "scan hint is not visible while scanning");
+            // End the scan deterministically: stopping the stream's tracks
+            // makes the video end, the scanner returns null, and the UI
+            // surfaces "No QR code found." without waiting out the 30 s.
+            await page.evaluate(() => {
+                const v = document.querySelector(".scan-video");
+                v?.srcObject?.getTracks().forEach((t) => t.stop());
+            });
+            await assertEventually(
+                () =>
+                    page.evaluate(() => {
+                        const el = [...document.querySelectorAll(".options-wrap p")].find((x) =>
+                            x.textContent.includes("No QR code found"),
+                        );
+                        return el && el.offsetParent !== null;
+                    }),
+                { msg: "scan did not settle after the stream ended", timeout: 10000 },
+            );
+            const previewHidden = await page.evaluate(() => {
+                const v = document.querySelector(".scan-video");
+                return !v || v.offsetParent === null;
+            });
+            assert(previewHidden, "camera preview must hide again after the scan");
+        });
     },
 };

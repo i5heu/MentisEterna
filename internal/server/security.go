@@ -32,12 +32,18 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 			h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		}
 		if h.Get("Permissions-Policy") == "" {
-			pp := "accelerometer=(), autoplay=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+			// camera=(self): the device-pairing QR scanner (OptionsView)
+			// captures camera frames in the SPA's top-level document —
+			// camera=() would make getUserMedia fail with a permissions-
+			// policy violation before the browser even shows its prompt.
+			// Everything else stays denied; microphone stays locked to the
+			// /recordaudio/ page below.
+			pp := "accelerometer=(), autoplay=(), camera=(self), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
 			if strings.HasPrefix(cleanedPath, "/recordaudio/") {
 				// The in-app recorder page captures microphone audio, so the
 				// top-level document must be allowed to use it. Everything
 				// else (cross-origin iframes, other pages) stays blocked.
-				pp = "accelerometer=(), autoplay=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(self), payment=(), usb=()"
+				pp = "accelerometer=(), autoplay=(), camera=(self), geolocation=(), gyroscope=(), magnetometer=(), microphone=(self), payment=(), usb=()"
 			}
 			h.Set("Permissions-Policy", pp)
 		}

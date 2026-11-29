@@ -52,6 +52,13 @@ export async function scanQRFromCamera(canvas, video) {
             if (video.ended || Date.now() > deadline) {
                 return null;
             }
+            // The camera can die mid-scan — device unplugged, permission
+            // revoked, tracks stopped. Chromium does not flip video.ended
+            // for a stopped MediaStream, so watch the tracks too and end
+            // promptly instead of spinning to the deadline on a frozen frame.
+            if (!tracks.some((t) => t.readyState === "live")) {
+                return null;
+            }
             if (video.readyState >= 2 && video.videoWidth > 0) {
                 canvas.width = video.videoWidth;
                 canvas.height = video.videoHeight;

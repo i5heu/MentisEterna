@@ -680,6 +680,21 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
   while the receiving modal is closed are dropped by design; the offline
   queue test therefore asserts the server-side queue draining
   (`GET /devices` queued counts), not an inbox item after a cold boot.
+- **Chromium does not flip `video.ended` when a MediaStream's tracks
+  stop** — a scan/capture loop must also watch
+  `tracks.some((t) => t.readyState === "live")` or it spins to its
+  deadline on a frozen frame (see `pairing.js scanQRFromCamera`). The
+  QR-preview E2E case relies on this: it stops the tracks to end the
+  scan deterministically.
+- **Camera/mic ARE E2E-testable**: `browser.mjs` launches Chromium with
+  `--use-fake-ui-for-media-stream --use-fake-device-for-media-stream`
+  (auto-granted, synthetic frames — no real device needed). This only
+  works because the server's `Permissions-Policy` allows
+  `camera=(self)` for app pages (the QR scanner captures in the SPA's
+  top-level document; `camera=()` made getUserMedia fail with a
+  permissions-policy violation — the guard test in
+  `security_test.go` pins this). Microphone stays locked to
+  `/recordaudio/`.
 - Snap-confined headless Chromium's `clipboard.writeText` can hang
   without resolving: don't assert the "Copy code" outcome; the pairing
   code is reconstructed from `localStorage` exactly like

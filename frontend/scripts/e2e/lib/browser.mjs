@@ -32,7 +32,17 @@ export async function launchBrowser({ profileDir } = {}) {
         headless: true,
         userDataDir:
             profileDir || path.join(os.homedir(), "mentis-e2e-chromium"),
-        args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--window-size=1440,900"],
+        args: [
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--window-size=1440,900",
+            // Fake camera/mic: auto-grant getUserMedia and back it with a
+            // synthetic device, so the QR-scanner preview case can run
+            // headless/CI. No effect unless a test calls getUserMedia.
+            "--use-fake-ui-for-media-stream",
+            "--use-fake-device-for-media-stream",
+        ],
     });
 }
 
