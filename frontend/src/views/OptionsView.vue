@@ -40,10 +40,10 @@
                 </p>
                 <button
                     class="btn-ghost"
-                    :disabled="fetchingStats"
+                    :disabled="serverStatsAction.busy"
                     @click="fetchStats"
                 >
-                    {{ fetchingStats ? "Loading…" : "Refresh Stats" }}
+                    {{ serverStatsAction.busy ? "Loading…" : "Refresh Stats" }}
                 </button>
                 <div v-if="serverStats" class="status-block">
                     <div class="status-row">
@@ -127,8 +127,8 @@
                         }}</span>
                     </div>
                 </div>
-                <p v-if="serverStatsErr" class="msg-error">
-                    {{ serverStatsErr }}
+                <p v-if="serverStatsAction.err" class="msg-error">
+                    {{ serverStatsAction.err }}
                 </p>
             </section>
 
@@ -356,10 +356,10 @@
                 <button
                     class="btn-ghost shortcut-anchor"
                     :title="getShortcutLabel('check-printer')"
-                    :disabled="checkingPrinter"
+                    :disabled="printerAction.busy"
                     @click="checkPrinter"
                 >
-                    {{ checkingPrinter ? "Checking…" : "Check Connection" }}
+                    {{ printerAction.busy ? "Checking…" : "Check Connection" }}
                     <ShortcutHint
                         v-if="
                             shortcutHintsVisible &&
@@ -413,7 +413,7 @@
                         }}</span>
                     </div>
                 </div>
-                <p v-if="printerErr" class="msg-error">{{ printerErr }}</p>
+                <p v-if="printerAction.err" class="msg-error">{{ printerAction.err }}</p>
             </section>
 
             <!-- Section: AI API Connection -->
@@ -427,10 +427,10 @@
                 <button
                     class="btn-ghost shortcut-anchor"
                     :title="getShortcutLabel('check-ai')"
-                    :disabled="checkingAI"
+                    :disabled="aiAction.busy"
                     @click="checkAI"
                 >
-                    {{ checkingAI ? "Testing…" : "Test Connection" }}
+                    {{ aiAction.busy ? "Testing…" : "Test Connection" }}
                     <ShortcutHint
                         v-if="
                             shortcutHintsVisible &&
@@ -639,7 +639,7 @@
                         </div>
                     </template>
                 </div>
-                <p v-if="aiErr" class="msg-error">{{ aiErr }}</p>
+                <p v-if="aiAction.err" class="msg-error">{{ aiAction.err }}</p>
             </section>
 
             <!-- Section: Backup -->
@@ -652,10 +652,10 @@
                 <button
                     class="btn-amber shortcut-anchor"
                     :title="getShortcutLabel('trigger-backup')"
-                    :disabled="backingUp"
+                    :disabled="backupAction.busy"
                     @click="triggerBackup"
                 >
-                    {{ backingUp ? "Enqueuing…" : "Create Backup Now" }}
+                    {{ backupAction.busy ? "Enqueuing…" : "Create Backup Now" }}
                     <ShortcutHint
                         v-if="
                             shortcutHintsVisible &&
@@ -664,8 +664,8 @@
                         :label="getHintLabel('trigger-backup')"
                     />
                 </button>
-                <p v-if="backupErr" class="msg-error">{{ backupErr }}</p>
-                <p v-if="backupOk" class="msg-ok">{{ backupOk }}</p>
+                <p v-if="backupAction.err" class="msg-error">{{ backupAction.err }}</p>
+                <p v-if="backupAction.ok" class="msg-ok">{{ backupAction.ok }}</p>
             </section>
 
             <!-- Section: Authentication -->
@@ -678,12 +678,12 @@
                 <button
                     class="btn-ghost shortcut-anchor"
                     :title="getShortcutLabel('register-passkey')"
-                    :disabled="registeringPasskey"
+                    :disabled="passkeyAction.busy"
                     @click="registerPasskey"
                 >
                     &#128273;
                     {{
-                        registeringPasskey ? "Registering…" : "Register Passkey"
+                        passkeyAction.busy ? "Registering…" : "Register Passkey"
                     }}
                     <ShortcutHint
                         v-if="
@@ -693,8 +693,8 @@
                         :label="getHintLabel('register-passkey')"
                     />
                 </button>
-                <p v-if="regPasskeyErr" class="msg-error">
-                    {{ regPasskeyErr }}
+                <p v-if="passkeyAction.err" class="msg-error">
+                    {{ passkeyAction.err }}
                 </p>
                 <p v-if="regPasskeyOk" class="msg-ok">Passkey registered.</p>
             </section>
@@ -725,11 +725,11 @@
                             <button
                                 class="btn-amber btn-sm shortcut-anchor"
                                 :title="getShortcutLabel('reindex-notes')"
-                                :disabled="reindexingNotes"
+                                :disabled="reindexNotesAction.busy"
                                 @click="reindexNotes"
                             >
                                 {{
-                                    reindexingNotes
+                                    reindexNotesAction.busy
                                         ? "Enqueuing…"
                                         : "Re-Index All Notes"
                                 }}
@@ -743,14 +743,14 @@
                             </button>
                         </div>
                         <div
-                            v-if="reindexNotesErr || reindexNotesOk"
+                            v-if="reindexNotesAction.err || reindexNotesAction.ok"
                             class="reindex-card-status"
                         >
-                            <p v-if="reindexNotesErr" class="msg-error">
-                                {{ reindexNotesErr }}
+                            <p v-if="reindexNotesAction.err" class="msg-error">
+                                {{ reindexNotesAction.err }}
                             </p>
-                            <p v-if="reindexNotesOk" class="msg-ok">
-                                {{ reindexNotesOk }}
+                            <p v-if="reindexNotesAction.ok" class="msg-ok">
+                                {{ reindexNotesAction.ok }}
                             </p>
                         </div>
                     </div>
@@ -772,11 +772,11 @@
                                 <button
                                     class="btn-amber btn-sm shortcut-anchor"
                                     :title="getShortcutLabel('reindex-ocr')"
-                                    :disabled="reindexingOCR || reindexingAllOCR"
+                                    :disabled="reindexOCRAction.busy || reindexAllOCRAction.busy"
                                     @click="reindexOCR"
                                 >
                                     {{
-                                        reindexingOCR
+                                        reindexOCRAction.busy
                                             ? "Enqueuing…"
                                             : "Re-Index Missing"
                                     }}
@@ -790,11 +790,11 @@
                                 </button>
                                 <button
                                     class="btn-danger btn-sm"
-                                    :disabled="reindexingOCR || reindexingAllOCR"
+                                    :disabled="reindexOCRAction.busy || reindexAllOCRAction.busy"
                                     @click="reindexAllOCR"
                                 >
                                     {{
-                                        reindexingAllOCR
+                                        reindexAllOCRAction.busy
                                             ? "Enqueuing…"
                                             : "Re-Index All"
                                     }}
@@ -802,25 +802,25 @@
                             </div>
                         </div>
                         <div
-                            v-if="reindexOCRErr || reindexOCROk"
+                            v-if="reindexOCRAction.err || reindexOCRAction.ok"
                             class="reindex-card-status"
                         >
-                            <p v-if="reindexOCRErr" class="msg-error">
-                                {{ reindexOCRErr }}
+                            <p v-if="reindexOCRAction.err" class="msg-error">
+                                {{ reindexOCRAction.err }}
                             </p>
-                            <p v-if="reindexOCROk" class="msg-ok">
-                                {{ reindexOCROk }}
+                            <p v-if="reindexOCRAction.ok" class="msg-ok">
+                                {{ reindexOCRAction.ok }}
                             </p>
                         </div>
                         <div
-                            v-if="reindexAllOCRErr || reindexAllOCROk"
+                            v-if="reindexAllOCRAction.err || reindexAllOCRAction.ok"
                             class="reindex-card-status"
                         >
-                            <p v-if="reindexAllOCRErr" class="msg-error">
-                                {{ reindexAllOCRErr }}
+                            <p v-if="reindexAllOCRAction.err" class="msg-error">
+                                {{ reindexAllOCRAction.err }}
                             </p>
-                            <p v-if="reindexAllOCROk" class="msg-ok">
-                                {{ reindexAllOCROk }}
+                            <p v-if="reindexAllOCRAction.ok" class="msg-ok">
+                                {{ reindexAllOCRAction.ok }}
                             </p>
                         </div>
                     </div>
@@ -842,11 +842,11 @@
                                 <button
                                     class="btn-amber btn-sm shortcut-anchor"
                                     :title="getShortcutLabel('reindex-stt')"
-                                    :disabled="reindexingSTT || reindexingAllSTT"
+                                    :disabled="reindexSTTAction.busy || reindexAllSTTAction.busy"
                                     @click="reindexSTT"
                                 >
                                     {{
-                                        reindexingSTT
+                                        reindexSTTAction.busy
                                             ? "Enqueuing…"
                                             : "Re-Index Missing"
                                     }}
@@ -860,11 +860,11 @@
                                 </button>
                                 <button
                                     class="btn-danger btn-sm"
-                                    :disabled="reindexingSTT || reindexingAllSTT"
+                                    :disabled="reindexSTTAction.busy || reindexAllSTTAction.busy"
                                     @click="reindexAllSTT"
                                 >
                                     {{
-                                        reindexingAllSTT
+                                        reindexAllSTTAction.busy
                                             ? "Enqueuing…"
                                             : "Re-Index All"
                                     }}
@@ -872,25 +872,25 @@
                             </div>
                         </div>
                         <div
-                            v-if="reindexSTTErr || reindexSTTOk"
+                            v-if="reindexSTTAction.err || reindexSTTAction.ok"
                             class="reindex-card-status"
                         >
-                            <p v-if="reindexSTTErr" class="msg-error">
-                                {{ reindexSTTErr }}
+                            <p v-if="reindexSTTAction.err" class="msg-error">
+                                {{ reindexSTTAction.err }}
                             </p>
-                            <p v-if="reindexSTTOk" class="msg-ok">
-                                {{ reindexSTTOk }}
+                            <p v-if="reindexSTTAction.ok" class="msg-ok">
+                                {{ reindexSTTAction.ok }}
                             </p>
                         </div>
                         <div
-                            v-if="reindexAllSTTErr || reindexAllSTTOk"
+                            v-if="reindexAllSTTAction.err || reindexAllSTTAction.ok"
                             class="reindex-card-status"
                         >
-                            <p v-if="reindexAllSTTErr" class="msg-error">
-                                {{ reindexAllSTTErr }}
+                            <p v-if="reindexAllSTTAction.err" class="msg-error">
+                                {{ reindexAllSTTAction.err }}
                             </p>
-                            <p v-if="reindexAllSTTOk" class="msg-ok">
-                                {{ reindexAllSTTOk }}
+                            <p v-if="reindexAllSTTAction.ok" class="msg-ok">
+                                {{ reindexAllSTTAction.ok }}
                             </p>
                         </div>
                     </div>
@@ -912,11 +912,11 @@
                             <button
                                 class="btn-amber btn-sm shortcut-anchor"
                                 :title="getShortcutLabel('refresh-auto-tags')"
-                                :disabled="refreshingAllAutoTags"
+                                :disabled="autoTagsAction.busy"
                                 @click="refreshAllAutoTags"
                             >
                                 {{
-                                    refreshingAllAutoTags
+                                    autoTagsAction.busy
                                         ? "Enqueuing…"
                                         : "Refresh All Auto Tags"
                                 }}
@@ -931,16 +931,16 @@
                         </div>
                         <div
                             v-if="
-                                refreshAllAutoTagsErr ||
-                                refreshAllAutoTagsOk
+                                autoTagsAction.err ||
+                                autoTagsAction.ok
                             "
                             class="reindex-card-status"
                         >
-                            <p v-if="refreshAllAutoTagsErr" class="msg-error">
-                                {{ refreshAllAutoTagsErr }}
+                            <p v-if="autoTagsAction.err" class="msg-error">
+                                {{ autoTagsAction.err }}
                             </p>
-                            <p v-if="refreshAllAutoTagsOk" class="msg-ok">
-                                {{ refreshAllAutoTagsOk }}
+                            <p v-if="autoTagsAction.ok" class="msg-ok">
+                                {{ autoTagsAction.ok }}
                             </p>
                         </div>
                     </div>
@@ -966,11 +966,11 @@
                                         'recalculate-recipe-categories',
                                     )
                                 "
-                                :disabled="recalculatingRecipeCategories"
+                                :disabled="recipeCategoriesAction.busy"
                                 @click="recalculateRecipeCategories"
                             >
                                 {{
-                                    recalculatingRecipeCategories
+                                    recipeCategoriesAction.busy
                                         ? "Enqueuing…"
                                         : "Recalculate All Ingredient Categories"
                                 }}
@@ -991,22 +991,22 @@
                         </div>
                         <div
                             v-if="
-                                recalculateRecipeCategoriesErr ||
-                                recalculateRecipeCategoriesOk
+                                recipeCategoriesAction.err ||
+                                recipeCategoriesAction.ok
                             "
                             class="reindex-card-status"
                         >
                             <p
-                                v-if="recalculateRecipeCategoriesErr"
+                                v-if="recipeCategoriesAction.err"
                                 class="msg-error"
                             >
-                                {{ recalculateRecipeCategoriesErr }}
+                                {{ recipeCategoriesAction.err }}
                             </p>
                             <p
-                                v-if="recalculateRecipeCategoriesOk"
+                                v-if="recipeCategoriesAction.ok"
                                 class="msg-ok"
                             >
-                                {{ recalculateRecipeCategoriesOk }}
+                                {{ recipeCategoriesAction.ok }}
                             </p>
                         </div>
                     </div>
@@ -1032,11 +1032,11 @@
                                         'delete-search-leftovers',
                                     )
                                 "
-                                :disabled="deletingSearchLeftovers"
+                                :disabled="searchLeftoversAction.busy"
                                 @click="deleteSearchLeftovers"
                             >
                                 {{
-                                    deletingSearchLeftovers
+                                    searchLeftoversAction.busy
                                         ? "Cleaning…"
                                         : "Delete Search Leftovers"
                                 }}
@@ -1057,22 +1057,22 @@
                         </div>
                         <div
                             v-if="
-                                deleteSearchLeftoversErr ||
-                                deleteSearchLeftoversOk
+                                searchLeftoversAction.err ||
+                                searchLeftoversAction.ok
                             "
                             class="reindex-card-status"
                         >
                             <p
-                                v-if="deleteSearchLeftoversErr"
+                                v-if="searchLeftoversAction.err"
                                 class="msg-error"
                             >
-                                {{ deleteSearchLeftoversErr }}
+                                {{ searchLeftoversAction.err }}
                             </p>
                             <p
-                                v-if="deleteSearchLeftoversOk"
+                                v-if="searchLeftoversAction.ok"
                                 class="msg-ok"
                             >
-                                {{ deleteSearchLeftoversOk }}
+                                {{ searchLeftoversAction.ok }}
                             </p>
                         </div>
                     </div>
@@ -1090,11 +1090,11 @@
                 <button
                     class="btn-danger btn-sm shortcut-anchor"
                     :title="getShortcutLabel('delete-unknown-s3')"
-                    :disabled="deletingUnknownS3"
+                    :disabled="unknownS3Action.busy"
                     @click="deleteUnknownS3"
                 >
                     {{
-                        deletingUnknownS3
+                        unknownS3Action.busy
                             ? "Scanning…"
                             : "Delete Unknown S3 Files"
                     }}
@@ -1149,8 +1149,8 @@
                         </ul>
                     </div>
                 </div>
-                <p v-if="deleteUnknownS3Err" class="msg-error">
-                    {{ deleteUnknownS3Err }}
+                <p v-if="unknownS3Action.err" class="msg-error">
+                    {{ unknownS3Action.err }}
                 </p>
             </section>
 
@@ -1218,6 +1218,7 @@ import {
     sendPairRequest,
 } from "../device/teleport.js";
 import { useKeyboardShortcuts } from "../composables/useKeyboardShortcuts.js";
+import { useAdminAction } from "../composables/useAdminAction.js";
 
 const props = defineProps({
     token: String,
@@ -1237,69 +1238,38 @@ const wsIndicatorTitle = computed(() => {
 });
 const emit = defineEmits(["logout", "back"]);
 
-// Printer
-const checkingPrinter = ref(false);
+// Printer / AI status: busy/err via useAdminAction, payload kept locally.
+const printerAction = useAdminAction({ fallbackError: "Failed to check printer status" });
 const printerStatus = ref(null);
-const printerErr = ref("");
-
-// AI
-const checkingAI = ref(false);
+const aiAction = useAdminAction({ fallbackError: "Failed to check AI status" });
 const aiStatus = ref(null);
-const aiErr = ref("");
 
 // Passkey
-const registeringPasskey = ref(false);
-const regPasskeyErr = ref("");
+const passkeyAction = useAdminAction({ fallbackError: "Registration failed" });
 const regPasskeyOk = ref(false);
 
 // Backup
-const backingUp = ref(false);
-const backupErr = ref("");
-const backupOk = ref("");
+const backupAction = useAdminAction({ fallbackError: "Backup failed" });
 
 // Reindex
-const reindexingNotes = ref(false);
-const reindexNotesErr = ref("");
-const reindexNotesOk = ref("");
-
-const reindexingOCR = ref(false);
-const reindexOCRErr = ref("");
-const reindexOCROk = ref("");
-
-const reindexingAllOCR = ref(false);
-const reindexAllOCRErr = ref("");
-const reindexAllOCROk = ref("");
-
-const reindexingSTT = ref(false);
-const reindexSTTErr = ref("");
-const reindexSTTOk = ref("");
-
-const reindexingAllSTT = ref(false);
-const reindexAllSTTErr = ref("");
-const reindexAllSTTOk = ref("");
-
-const refreshingAllAutoTags = ref(false);
-const refreshAllAutoTagsErr = ref("");
-const refreshAllAutoTagsOk = ref("");
-
-const recalculatingRecipeCategories = ref(false);
-const recalculateRecipeCategoriesErr = ref("");
-const recalculateRecipeCategoriesOk = ref("");
+const reindexNotesAction = useAdminAction({ fallbackError: "Re-index failed" });
+const reindexOCRAction = useAdminAction({ fallbackError: "Re-index OCR failed" });
+const reindexAllOCRAction = useAdminAction({ fallbackError: "Re-index all OCR failed" });
+const reindexSTTAction = useAdminAction({ fallbackError: "Re-index STT failed" });
+const reindexAllSTTAction = useAdminAction({ fallbackError: "Re-index all STT failed" });
+const autoTagsAction = useAdminAction({ fallbackError: "Auto-tag refresh failed" });
+const recipeCategoriesAction = useAdminAction({ fallbackError: "Ingredient category recalculation failed" });
 
 // Delete search leftovers
-const deletingSearchLeftovers = ref(false);
-const deleteSearchLeftoversErr = ref("");
-const deleteSearchLeftoversOk = ref("");
+const searchLeftoversAction = useAdminAction({ fallbackError: "Search leftover cleanup failed" });
 
-	// Delete unknown S3 files
-	const deletingUnknownS3 = ref(false);
-	const deleteUnknownS3Err = ref("");
-	const deleteUnknownS3Result = ref(null);
+// Delete unknown S3 files
+const unknownS3Action = useAdminAction({ fallbackError: "S3 cleanup failed" });
+const deleteUnknownS3Result = ref(null);
 
-	// Server stats
-	const fetchingStats = ref(false);
-	const serverStats = ref(null);
-	const serverStatsErr = ref("");
+// Server stats
+const serverStatsAction = useAdminAction({ fallbackError: "Failed to load server stats" });
+const serverStats = ref(null);
 
 	// Devices & Teleport
 	const myDeviceId = ref("");
@@ -1433,7 +1403,7 @@ const shortcutDefinitions = computed(() => [
         description: "Check printer connection",
         hintKey: "P",
         allowInInput: true,
-        enabled: () => !checkingPrinter.value,
+        enabled: () => !printerAction.busy.value,
         handler: () => checkPrinter(),
     },
     {
@@ -1441,7 +1411,7 @@ const shortcutDefinitions = computed(() => [
         description: "Test AI connection",
         hintKey: "A",
         allowInInput: true,
-        enabled: () => !checkingAI.value,
+        enabled: () => !aiAction.busy.value,
         handler: () => checkAI(),
     },
     {
@@ -1449,7 +1419,7 @@ const shortcutDefinitions = computed(() => [
         description: "Create a backup now",
         hintKey: "B",
         allowInInput: true,
-        enabled: () => !backingUp.value,
+        enabled: () => !backupAction.busy.value,
         handler: () => triggerBackup(),
     },
     {
@@ -1457,7 +1427,7 @@ const shortcutDefinitions = computed(() => [
         description: "Register a passkey",
         hintKey: "R",
         allowInInput: true,
-        enabled: () => !registeringPasskey.value,
+        enabled: () => !passkeyAction.busy.value,
         handler: () => registerPasskey(),
     },
     {
@@ -1465,7 +1435,7 @@ const shortcutDefinitions = computed(() => [
         description: "Re-index all notes",
         hintKey: "N",
         allowInInput: true,
-        enabled: () => !reindexingNotes.value,
+        enabled: () => !reindexNotesAction.busy.value,
         handler: () => reindexNotes(),
     },
     {
@@ -1473,7 +1443,7 @@ const shortcutDefinitions = computed(() => [
         description: "Re-index OCR files",
         hintKey: "O",
         allowInInput: true,
-        enabled: () => !reindexingOCR.value,
+        enabled: () => !reindexOCRAction.busy.value,
         handler: () => reindexOCR(),
     },
     {
@@ -1481,7 +1451,7 @@ const shortcutDefinitions = computed(() => [
         description: "Re-index STT files",
         hintKey: "T",
         allowInInput: true,
-        enabled: () => !reindexingSTT.value,
+        enabled: () => !reindexSTTAction.busy.value,
         handler: () => reindexSTT(),
     },
     {
@@ -1489,7 +1459,7 @@ const shortcutDefinitions = computed(() => [
         description: "Refresh all auto tags",
         hintKey: "U",
         allowInInput: true,
-        enabled: () => !refreshingAllAutoTags.value,
+        enabled: () => !autoTagsAction.busy.value,
         handler: () => refreshAllAutoTags(),
     },
     {
@@ -1497,7 +1467,7 @@ const shortcutDefinitions = computed(() => [
         description: "Recalculate all recipe ingredient categories",
         hintKey: "G",
         allowInInput: true,
-        enabled: () => !recalculatingRecipeCategories.value,
+        enabled: () => !recipeCategoriesAction.busy.value,
         handler: () => recalculateRecipeCategories(),
     },
     {
@@ -1505,7 +1475,7 @@ const shortcutDefinitions = computed(() => [
         description: "Delete unknown S3 files",
         hintKey: "D",
         allowInInput: true,
-        enabled: () => !deletingUnknownS3.value,
+        enabled: () => !unknownS3Action.busy.value,
         handler: () => deleteUnknownS3(),
     },
     {
@@ -1513,7 +1483,7 @@ const shortcutDefinitions = computed(() => [
         description: "Delete orphaned search embeddings and chunks",
         hintKey: "X",
         allowInInput: true,
-        enabled: () => !deletingSearchLeftovers.value,
+        enabled: () => !searchLeftoversAction.busy.value,
         handler: () => deleteSearchLeftovers(),
     },
     {
@@ -1535,228 +1505,113 @@ const {
 } = useKeyboardShortcuts(shortcutDefinitions);
 
 async function registerPasskey() {
-    regPasskeyErr.value = "";
     regPasskeyOk.value = false;
-    registeringPasskey.value = true;
-    try {
-        await beginPasskeyRegistration(props.token);
-        regPasskeyOk.value = true;
-    } catch (e) {
-        if (e.name === "NotAllowedError" || e.message?.includes("NotAllowed")) {
-            regPasskeyErr.value = "Cancelled.";
-        } else {
-            regPasskeyErr.value = e.message || "Registration failed";
-        }
-    } finally {
-        registeringPasskey.value = false;
-    }
+    const done = await passkeyAction.run(
+        () => beginPasskeyRegistration(props.token).then(() => true),
+        {
+            mapError: (e) =>
+                e.name === "NotAllowedError" || e.message?.includes("NotAllowed")
+                    ? "Cancelled."
+                    : e.message || "Registration failed",
+        },
+    );
+    regPasskeyOk.value = done === true;
 }
 
 async function checkPrinter() {
-    printerErr.value = "";
-    printerStatus.value = null;
-    checkingPrinter.value = true;
-    try {
-        printerStatus.value = await fetchPrinterStatus(props.token);
-    } catch (e) {
-        printerErr.value = e.message || "Failed to check printer status";
-    } finally {
-        checkingPrinter.value = false;
-    }
+    printerStatus.value = await printerAction.run(() => fetchPrinterStatus(props.token));
 }
 
 async function checkAI() {
-    aiErr.value = "";
-    aiStatus.value = null;
-    checkingAI.value = true;
-    try {
-        aiStatus.value = await fetchAIStatus(props.token);
-    } catch (e) {
-        aiErr.value = e.message || "Failed to check AI status";
-    } finally {
-        checkingAI.value = false;
-    }
+    aiStatus.value = await aiAction.run(() => fetchAIStatus(props.token));
 }
 
 async function triggerBackup() {
-    backupErr.value = "";
-    backupOk.value = "";
-    backingUp.value = true;
-    try {
-        const res = await apiTriggerBackup(props.token);
-        backupOk.value = `Backup queued (run #${res.run_id}). Check the job queue for progress.`;
-        setTimeout(() => {
-            backupOk.value = "";
-        }, 10000);
-    } catch (e) {
-        backupErr.value = e.message || "Backup failed";
-    } finally {
-        backingUp.value = false;
-    }
+    await backupAction.run(
+        async () => {
+            const res = await apiTriggerBackup(props.token);
+            return `Backup queued (run #${res.run_id}). Check the job queue for progress.`;
+        },
+        { okTtlMs: 10000 },
+    );
 }
 
 async function reindexNotes() {
-    reindexNotesErr.value = "";
-    reindexNotesOk.value = "";
-    reindexingNotes.value = true;
-    try {
-        const res = await apiReindexNotes(props.token);
-        reindexNotesOk.value = res.message;
-        setTimeout(() => {
-            reindexNotesOk.value = "";
-        }, 10000);
-    } catch (e) {
-        reindexNotesErr.value = e.message || "Re-index failed";
-    } finally {
-        reindexingNotes.value = false;
-    }
+    await reindexNotesAction.run(
+        async () => (await apiReindexNotes(props.token)).message,
+        { okTtlMs: 10000 },
+    );
 }
 
 async function reindexOCR() {
-    reindexOCRErr.value = "";
-    reindexOCROk.value = "";
-    reindexingOCR.value = true;
-    try {
-        const res = await apiReindexOCR(props.token);
-        reindexOCROk.value = res.message;
-        setTimeout(() => {
-            reindexOCROk.value = "";
-        }, 10000);
-    } catch (e) {
-        reindexOCRErr.value = e.message || "Re-index OCR failed";
-    } finally {
-        reindexingOCR.value = false;
-    }
+    await reindexOCRAction.run(
+        async () => (await apiReindexOCR(props.token)).message,
+        { okTtlMs: 10000 },
+    );
 }
 
 async function reindexSTT() {
-    reindexSTTErr.value = "";
-    reindexSTTOk.value = "";
-    reindexingSTT.value = true;
-    try {
-        const res = await apiReindexSTT(props.token);
-        reindexSTTOk.value = res.message;
-        setTimeout(() => {
-            reindexSTTOk.value = "";
-        }, 10000);
-    } catch (e) {
-        reindexSTTErr.value = e.message || "Re-index STT failed";
-    } finally {
-        reindexingSTT.value = false;
-    }
+    await reindexSTTAction.run(
+        async () => (await apiReindexSTT(props.token)).message,
+        { okTtlMs: 10000 },
+    );
 }
 
 async function reindexAllOCR() {
-    reindexAllOCRErr.value = "";
-    reindexAllOCROk.value = "";
     if (!confirm("⚠️ This will re-index ALL OCR files, even those already indexed. This may take a long time and consume API resources. Continue?")) {
         return;
     }
-    reindexingAllOCR.value = true;
-    try {
-        const res = await apiReindexAllOCR(props.token);
-        reindexAllOCROk.value = res.message;
-        setTimeout(() => {
-            reindexAllOCROk.value = "";
-        }, 10000);
-    } catch (e) {
-        reindexAllOCRErr.value = e.message || "Re-index all OCR failed";
-    } finally {
-        reindexingAllOCR.value = false;
-    }
+    await reindexAllOCRAction.run(
+        async () => (await apiReindexAllOCR(props.token)).message,
+        { okTtlMs: 10000 },
+    );
 }
 
 async function reindexAllSTT() {
-    reindexAllSTTErr.value = "";
-    reindexAllSTTOk.value = "";
     if (!confirm("⚠️ This will re-index ALL STT files, even those already indexed. This may take a long time and consume API resources. Continue?")) {
         return;
     }
-    reindexingAllSTT.value = true;
-    try {
-        const res = await apiReindexAllSTT(props.token);
-        reindexAllSTTOk.value = res.message;
-        setTimeout(() => {
-            reindexAllSTTOk.value = "";
-        }, 10000);
-    } catch (e) {
-        reindexAllSTTErr.value = e.message || "Re-index all STT failed";
-    } finally {
-        reindexingAllSTT.value = false;
-    }
+    await reindexAllSTTAction.run(
+        async () => (await apiReindexAllSTT(props.token)).message,
+        { okTtlMs: 10000 },
+    );
 }
 
 async function refreshAllAutoTags() {
-    refreshAllAutoTagsErr.value = "";
-    refreshAllAutoTagsOk.value = "";
-    refreshingAllAutoTags.value = true;
-    try {
-        const res = await apiRefreshAllAutoTags(props.token);
-        refreshAllAutoTagsOk.value =
-            res.message ||
-            `Auto-tag refresh queued (run #${res.run_id}). Check the job queue for progress.`;
-        setTimeout(() => {
-            refreshAllAutoTagsOk.value = "";
-        }, 10000);
-    } catch (e) {
-        refreshAllAutoTagsErr.value = e.message || "Auto-tag refresh failed";
-    } finally {
-        refreshingAllAutoTags.value = false;
-    }
+    await autoTagsAction.run(
+        async () => {
+            const res = await apiRefreshAllAutoTags(props.token);
+            return (
+                res.message ||
+                `Auto-tag refresh queued (run #${res.run_id}). Check the job queue for progress.`
+            );
+        },
+        { okTtlMs: 10000 },
+    );
 }
 
 async function recalculateRecipeCategories() {
-    recalculateRecipeCategoriesErr.value = "";
-    recalculateRecipeCategoriesOk.value = "";
-    recalculatingRecipeCategories.value = true;
-    try {
-        const res = await apiRecalculateRecipeCategories(props.token);
-        recalculateRecipeCategoriesOk.value = res.message;
-        setTimeout(() => {
-            recalculateRecipeCategoriesOk.value = "";
-        }, 10000);
-    } catch (e) {
-        recalculateRecipeCategoriesErr.value =
-            e.message || "Ingredient category recalculation failed";
-    } finally {
-        recalculatingRecipeCategories.value = false;
-    }
+    await recipeCategoriesAction.run(
+        async () => (await apiRecalculateRecipeCategories(props.token)).message,
+        { okTtlMs: 10000 },
+    );
 }
 
 async function deleteUnknownS3() {
-    deleteUnknownS3Err.value = "";
-    deleteUnknownS3Result.value = null;
-    deletingUnknownS3.value = true;
-    try {
-        const res = await apiDeleteUnknownS3(props.token);
-        deleteUnknownS3Result.value = res;
-    } catch (e) {
-        deleteUnknownS3Err.value = e.message || "S3 cleanup failed";
-    } finally {
-        deletingUnknownS3.value = false;
-    }
+    deleteUnknownS3Result.value = await unknownS3Action.run(() => apiDeleteUnknownS3(props.token));
 }
 
 async function deleteSearchLeftovers() {
-    deleteSearchLeftoversErr.value = "";
-    deleteSearchLeftoversOk.value = "";
-    deletingSearchLeftovers.value = true;
-    try {
+    await searchLeftoversAction.run(async () => {
         const res = await apiDeleteSearchLeftovers(props.token);
         const parts = [];
         for (const [key, count] of Object.entries(res)) {
             if (count > 0) parts.push(`${key}: ${count}`);
         }
-        deleteSearchLeftoversOk.value =
-            parts.length > 0
-                ? "Removed: " + parts.join(", ")
-                : "No orphans found — everything is clean.";
-    } catch (e) {
-        deleteSearchLeftoversErr.value =
-            e.message || "Search leftover cleanup failed";
-    } finally {
-        deletingSearchLeftovers.value = false;
-    }
+        return parts.length > 0
+            ? "Removed: " + parts.join(", ")
+            : "No orphans found — everything is clean.";
+    });
 }
 
 async function doLogout() {
@@ -1777,16 +1632,7 @@ function formatBytes(bytes) {
 }
 
 async function fetchStats() {
-    serverStatsErr.value = "";
-    serverStats.value = null;
-    fetchingStats.value = true;
-    try {
-        serverStats.value = await fetchServerStats(props.token);
-    } catch (e) {
-        serverStatsErr.value = e.message || "Failed to load server stats";
-    } finally {
-        fetchingStats.value = false;
-    }
+    serverStats.value = await serverStatsAction.run(() => fetchServerStats(props.token));
 }
 
 // --- Job system stats ---
