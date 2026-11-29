@@ -1,0 +1,556 @@
+package server
+
+// The job-system task bridge: task functions executed by the jobs manager
+// (VSS indexing, title generation, backups, OCR/STT, auto tags) plus the
+// enqueue helpers the HTTP handlers call to schedule them.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+
+	"github.com/i5heu/MentisEterna/internal/jobs"
+	"github.com/i5heu/MentisEterna/internal/llm"
+	"github.com/i5heu/MentisEterna/internal/searchindex"
+	internaltags "github.com/i5heu/MentisEterna/internal/tags"
+)
+
+// syncEmbeddingTask is the job task handler for vector embedding generation.
+// It re-reads the current note state so title/path/tag changes are indexed too.
+func (s *Server) syncEmbeddingTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+	db, payload := rt.DB, rt.Payload
+	if s.llm == nil {
+		return "", fmt.Errorf("vss_index: no embedding client configured")
+	}
+	var p struct {
+		NoteID int64 `json:"note_id"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return "", fmt.Errorf("vss_index: invalid payload: %w", err)
+	}
+	if p.NoteID <= 0 {
+		return "", fmt.Errorf("vss_index: invalid note_id")
+	}
+
+	doc, err := searchindex.LoadDocument(db, p.NoteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Sprintf("Skipped note %d: deleted before indexing", p.NoteID), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load note document: %w", err)
+	}
+	chunkCount, err := searchindex.ReplaceNoteIndex(db, s.llm, doc)
+	if err != nil {
+		return "", fmt.Errorf("replace note search index: %w", err)
+	}
+	// Clean up any legacy whole-note vector row.
+	_, _ = db.Exec(`DELETE FROM vss_notes WHERE rowid = ?`, p.NoteID)
+	return fmt.Sprintf("Indexed note %d (%d search chunks)", p.NoteID, chunkCount), nil
+}
+
+// enqueueVSSIndex enqueues a vss_index job for the given note.
+func (s *Server) enqueueVSSIndex(noteID int64) {
+	if s.jobManager == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]interface{}{
+		"note_id": noteID,
+	})
+	if _, err := s.jobManager.Enqueue("_system", "vss_index", payload); err != nil {
+		log.Printf("vss: enqueue index for note %d: %v", noteID, err)
+	}
+}
+
+// generateTitleForNote generates a title from the given body via the title
+// model, updates the note, and refreshes its search index. It returns the
+// generated title ("" when the model produced nothing usable).
+func (s *Server) generateTitleForNote(db *sql.DB, noteID int64, body string) (string, error) {
+	if s.titleClient == nil {
+		return "", fmt.Errorf("generate_title: no chat client configured")
+	}
+	release := llm.BeginBackendUse(s.titleClient)
+	defer release()
+	title, err := s.titleClient.GenerateTitle(body)
+	if err != nil {
+		return "", fmt.Errorf("generate title: %w", err)
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "", nil
+	}
+	if len(title) > 60 {
+		title = title[:60]
+	}
+	if _, err := db.Exec(`UPDATE notes SET title = ? WHERE id = ?`, title, noteID); err != nil {
+		return "", fmt.Errorf("update title: %w", err)
+	}
+	s.enqueueVSSIndex(noteID)
+	s.notifyNotesChanged("title_generated", noteID)
+	return title, nil
+}
+
+// generateTitleTask is the job task handler for auto-generating a note title.
+// It accepts a JSON payload with "note_id" and "body" fields.
+func (s *Server) generateTitleTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+	db, payload := rt.DB, rt.Payload
+	if s.titleClient == nil {
+		return "", fmt.Errorf("generate_title: no chat client configured")
+	}
+	var p struct {
+		NoteID int64  `json:"note_id"`
+		Body   string `json:"body"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return "", fmt.Errorf("generate_title: invalid payload: %w", err)
+	}
+	title, err := s.generateTitleForNote(db, p.NoteID, p.Body)
+	if err != nil {
+		return "", err
+	}
+	if title == "" {
+		return "Empty title generated, keeping Untitled", nil
+	}
+	return fmt.Sprintf("Generated title for note %d: %q", p.NoteID, title), nil
+}
+
+// backupTask is the job task handler for encrypted database backups.
+// It performs a safe SQLite snapshot, encrypts it with AES-256-GCM, and
+// uploads to all configured S3 endpoints. The job payload is unused — the
+// task always performs a full backup.
+func (s *Server) backupTask(_ context.Context, _ *jobs.RunContext) (string, error) {
+	if s.backupService == nil {
+		return "", fmt.Errorf("backup: service not configured")
+	}
+	ctx := context.Background()
+	remoteKey, err := s.backupService.Run(ctx)
+	if err != nil {
+		return "", fmt.Errorf("backup: %w", err)
+	}
+	return fmt.Sprintf("Backup uploaded to %s", remoteKey), nil
+}
+
+// purgeTask is the job task handler for backup retention cleanup.
+// It lists all backups across all configured S3 endpoints, applies the
+// default retention policy, and deletes expired backups.
+func (s *Server) purgeTask(_ context.Context, _ *jobs.RunContext) (string, error) {
+	if s.backupService == nil {
+		return "", fmt.Errorf("backup/purge: service not configured")
+	}
+	ctx := context.Background()
+	summary, err := s.backupService.Purge(ctx)
+	if err != nil {
+		return "", fmt.Errorf("backup/purge: %w", err)
+	}
+	return summary, nil
+}
+
+// ocrFileTask is the job task handler for OCR on uploaded files.
+// It accepts a JSON payload with "file_id" field.
+func (s *Server) ocrFileTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+	payload := rt.Payload
+	if s.ocrClient == nil || s.mediaService == nil {
+		return "", fmt.Errorf("ocr_file: OCR client or media service not configured")
+	}
+	var p struct {
+		FileID int64 `json:"file_id"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return "", fmt.Errorf("ocr_file: invalid payload: %w", err)
+	}
+
+	ctx := context.Background()
+	result, err := s.mediaService.RunOCRForFile(ctx, p.FileID, s.ocrClient)
+	if err != nil {
+		return "", err
+	}
+	if result.Error != "" {
+		return fmt.Sprintf("OCR for file %d completed with error: %s", p.FileID, result.Error), nil
+	}
+
+	// OCR succeeded: generate and store the embedding for this OCR text.
+	s.enqueueOCREmbedding(p.FileID, result.OCRText)
+
+	return fmt.Sprintf("OCR for file %d completed: %d chars", p.FileID, len(result.OCRText)), nil
+}
+
+// enqueueOCR enqueues an OCR job for the given file ID, if it's an image type.
+func (s *Server) enqueueOCR(fileID int64) {
+	if s.jobManager == nil || s.mediaService == nil || s.ocrClient == nil {
+		return
+	}
+	s.mediaService.EnqueueOCR(fileID)
+}
+
+// syncOCREmbeddingTask generates a vector embedding for OCR text and stores it
+// in vss_files_ocr (rowid = file_id). The payload is {"file_id": N, "ocr_text": "..."}.
+func (s *Server) syncOCREmbeddingTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+	db, payload := rt.DB, rt.Payload
+	if s.llm == nil {
+		return "", fmt.Errorf("ocr_embedding: no embedding client configured")
+	}
+	var p struct {
+		FileID  int64  `json:"file_id"`
+		OCRText string `json:"ocr_text"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return "", fmt.Errorf("ocr_embedding: invalid payload: %w", err)
+	}
+	if p.OCRText == "" {
+		return fmt.Sprintf("Skipped embedding for file %d: empty OCR text", p.FileID), nil
+	}
+
+	release := llm.BeginBackendUse(s.llm)
+	defer release()
+
+	text := llm.TruncateForEmbedding(p.OCRText)
+	vec, err := s.llm.GenerateEmbedding(text)
+	if err != nil {
+		return "", fmt.Errorf("generate OCR embedding: %w", err)
+	}
+	vecJSON := llm.EmbeddingToJSON(vec)
+	if _, err := db.Exec(`DELETE FROM vss_files_ocr WHERE rowid = ?`, p.FileID); err != nil {
+		return "", fmt.Errorf("delete old OCR embedding: %w", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO vss_files_ocr(rowid, ocr_embedding) VALUES (?, ?)`,
+		p.FileID, vecJSON,
+	); err != nil {
+		return "", fmt.Errorf("insert OCR embedding: %w", err)
+	}
+	return fmt.Sprintf("Indexed OCR for file %d (%d chars)", p.FileID, len(p.OCRText)), nil
+}
+
+// enqueueOCREmbedding enqueues a sync_ocr_embedding job for the given file.
+func (s *Server) enqueueOCREmbedding(fileID int64, ocrText string) {
+	if s.jobManager == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]interface{}{
+		"file_id":  fileID,
+		"ocr_text": ocrText,
+	})
+	if _, err := s.jobManager.Enqueue("_system", "sync_ocr_embedding", payload); err != nil {
+		log.Printf("ocr: enqueue embedding for file %d: %v", fileID, err)
+	}
+}
+
+// sttFileTask is the job task handler for STT on uploaded audio files.
+// It accepts a JSON payload with "file_id" field.
+func (s *Server) sttFileTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+	payload := rt.Payload
+	if s.sttClient == nil || s.mediaService == nil {
+		return "", fmt.Errorf("stt_file: STT client or media service not configured")
+	}
+	var p struct {
+		FileID int64 `json:"file_id"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return "", fmt.Errorf("stt_file: invalid payload: %w", err)
+	}
+
+	ctx := context.Background()
+	result, err := s.mediaService.RunSTTForFile(ctx, p.FileID, s.sttClient)
+	if err != nil {
+		return "", err
+	}
+	if result.Error != "" {
+		return fmt.Sprintf("STT for file %d completed with error: %s", p.FileID, result.Error), nil
+	}
+
+	// STT succeeded: generate and store the embedding for this STT text.
+	s.enqueueSTTEmbedding(p.FileID, result.STTText)
+
+	return fmt.Sprintf("STT for file %d completed: %d chars", p.FileID, len(result.STTText)), nil
+}
+
+// enqueueSTT enqueues an STT job for the given file ID, if it's an audio type.
+func (s *Server) enqueueSTT(fileID int64) {
+	if s.jobManager == nil || s.mediaService == nil || s.sttClient == nil {
+		return
+	}
+	s.mediaService.EnqueueSTT(fileID)
+}
+
+// syncSTTEmbeddingTask generates a vector embedding for STT text and stores it
+// in vss_files_stt (rowid = file_id). The payload is {"file_id": N, "stt_text": "..."}.
+func (s *Server) syncSTTEmbeddingTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+	db, payload := rt.DB, rt.Payload
+	if s.llm == nil {
+		return "", fmt.Errorf("stt_embedding: no embedding client configured")
+	}
+	var p struct {
+		FileID  int64  `json:"file_id"`
+		STTText string `json:"stt_text"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return "", fmt.Errorf("stt_embedding: invalid payload: %w", err)
+	}
+	if p.STTText == "" {
+		return fmt.Sprintf("Skipped embedding for file %d: empty STT text", p.FileID), nil
+	}
+
+	release := llm.BeginBackendUse(s.llm)
+	defer release()
+
+	text := llm.TruncateForEmbedding(p.STTText)
+	vec, err := s.llm.GenerateEmbedding(text)
+	if err != nil {
+		return "", fmt.Errorf("generate STT embedding: %w", err)
+	}
+	vecJSON := llm.EmbeddingToJSON(vec)
+	if _, err := db.Exec(`DELETE FROM vss_files_stt WHERE rowid = ?`, p.FileID); err != nil {
+		return "", fmt.Errorf("delete old STT embedding: %w", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO vss_files_stt(rowid, stt_embedding) VALUES (?, ?)`,
+		p.FileID, vecJSON,
+	); err != nil {
+		return "", fmt.Errorf("insert STT embedding: %w", err)
+	}
+	return fmt.Sprintf("Indexed STT for file %d (%d chars)", p.FileID, len(p.STTText)), nil
+}
+
+// enqueueSTTEmbedding enqueues a sync_stt_embedding job for the given file.
+func (s *Server) enqueueSTTEmbedding(fileID int64, sttText string) {
+	if s.jobManager == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]interface{}{
+		"file_id":  fileID,
+		"stt_text": sttText,
+	})
+	if _, err := s.jobManager.Enqueue("_system", "sync_stt_embedding", payload); err != nil {
+		log.Printf("stt: enqueue embedding for file %d: %v", fileID, err)
+	}
+}
+
+// enqueueTitleGeneration enqueues a generate_title job for the given note.
+func (s *Server) enqueueTitleGeneration(noteID int64, body string) {
+	if s.jobManager == nil || s.titleClient == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]interface{}{
+		"note_id": noteID,
+		"body":    body,
+	})
+	if _, err := s.jobManager.Enqueue("_system", "generate_title", payload); err != nil {
+		log.Printf("title: enqueue generation for note %d: %v", noteID, err)
+	}
+}
+
+func (s *Server) enqueueAutoTagGeneration(noteID int64) {
+	if s.jobManager == nil || s.autoTagger == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]interface{}{
+		"note_id": noteID,
+	})
+	if _, err := s.jobManager.Enqueue("_system", "generate_auto_tags", payload); err != nil {
+		log.Printf("auto tags: enqueue generation for note %d: %v", noteID, err)
+	}
+}
+
+func (s *Server) generateAndPersistAutoTags(ctx context.Context, db *sql.DB, noteID int64) ([]string, error) {
+	if s.autoTagger == nil {
+		return nil, fmt.Errorf("auto tags: no chat client configured")
+	}
+	release := llm.BeginBackendUse(s.autoTagger)
+	defer release()
+	return s.generateAndPersistAutoTagsWithActiveLease(ctx, db, noteID)
+}
+
+func (s *Server) generateAndPersistAutoTagsWithActiveLease(ctx context.Context, db *sql.DB, noteID int64) ([]string, error) {
+	if s.autoTagger == nil {
+		return nil, fmt.Errorf("auto tags: no chat client configured")
+	}
+
+	var title, body string
+	err := db.QueryRow(`
+		SELECT n.title, COALESCE(u.body, '') AS body
+		FROM notes n
+		LEFT JOIN updates u ON u.id = (
+			SELECT id FROM updates WHERE note_id = n.id ORDER BY id DESC LIMIT 1
+		)
+		WHERE n.id = ?
+	`, noteID).Scan(&title, &body)
+	if err != nil {
+		return nil, err
+	}
+
+	manualTags, err := loadTags(db, noteID)
+	if err != nil {
+		return nil, fmt.Errorf("auto tags: load manual tags: %w", err)
+	}
+	if manualTags == nil {
+		manualTags = []string{}
+	}
+	knownTags, err := loadAllKnownTags(db)
+	if err != nil {
+		return nil, fmt.Errorf("auto tags: load known tags: %w", err)
+	}
+	if knownTags == nil {
+		knownTags = []string{}
+	}
+	if len(knownTags) > 200 {
+		knownTags = knownTags[:200]
+	}
+
+	suggestion, err := s.autoTagger.SuggestTags(llm.AutoTagSuggestionInput{
+		Title:        title,
+		Body:         body,
+		ExistingTags: knownTags,
+		CurrentTags:  manualTags,
+		MaxExisting:  8,
+		MaxNew:       4,
+		MaxTotal:     10,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("auto tags: suggest: %w", err)
+	}
+
+	manualSet := make(map[string]bool, len(manualTags))
+	for _, tag := range internaltags.NormalizeNames(manualTags) {
+		manualSet[tag] = true
+	}
+
+	combined := append(append([]string{}, suggestion.ExistingTags...), suggestion.NewTags...)
+	normalized := internaltags.NormalizeNames(combined)
+	filtered := make([]string, 0, len(normalized))
+	for _, tag := range normalized {
+		if manualSet[tag] {
+			continue
+		}
+		filtered = append(filtered, tag)
+	}
+	if len(filtered) > 10 {
+		filtered = filtered[:10]
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := saveAutoTags(tx, noteID, filtered); err != nil {
+		return nil, fmt.Errorf("auto tags: save: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	autoTags, err := loadAutoTags(db, noteID)
+	if err != nil {
+		return nil, err
+	}
+	if autoTags == nil {
+		autoTags = []string{}
+	}
+	return autoTags, nil
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) generateAutoTagsTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+	db, payload := rt.DB, rt.Payload
+	if s.autoTagger == nil {
+		return "", fmt.Errorf("generate_auto_tags: no auto tagger configured")
+	}
+	var p struct {
+		NoteID int64 `json:"note_id"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return "", fmt.Errorf("generate_auto_tags: invalid payload: %w", err)
+	}
+	if p.NoteID <= 0 {
+		return "", fmt.Errorf("generate_auto_tags: missing note_id")
+	}
+
+	autoTags, err := s.generateAndPersistAutoTags(context.Background(), db, p.NoteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Sprintf("Skipped auto tags for missing note %d", p.NoteID), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if s.llm != nil {
+		s.enqueueVSSIndex(p.NoteID)
+	}
+	s.notifyNotesChanged("auto_tags_generated", p.NoteID)
+	return fmt.Sprintf("Generated %d auto tags for note %d", len(autoTags), p.NoteID), nil
+}
+
+func (s *Server) refreshAllAutoTagsTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+	db := rt.DB
+	if s.autoTagger == nil {
+		return "", fmt.Errorf("refresh_all_auto_tags: no auto tagger configured")
+	}
+
+	rows, err := db.Query(`SELECT id FROM notes ORDER BY id ASC`)
+	if err != nil {
+		return "", fmt.Errorf("refresh_all_auto_tags: list notes: %w", err)
+	}
+	var noteIDs []int64
+	for rows.Next() {
+		var noteID int64
+		if err := rows.Scan(&noteID); err != nil {
+			_ = rows.Close()
+			return "", fmt.Errorf("refresh_all_auto_tags: scan note id: %w", err)
+		}
+		noteIDs = append(noteIDs, noteID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return "", fmt.Errorf("refresh_all_auto_tags: iterate notes: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return "", fmt.Errorf("refresh_all_auto_tags: close note list: %w", err)
+	}
+
+	release := llm.BeginBackendUse(s.autoTagger)
+	defer release()
+
+	var total int
+	var changed int
+	for _, noteID := range noteIDs {
+		total++
+
+		before, err := loadAutoTags(db, noteID)
+		if err != nil {
+			return "", fmt.Errorf("refresh_all_auto_tags: load existing auto tags for note %d: %w", noteID, err)
+		}
+		if before == nil {
+			before = []string{}
+		}
+
+		after, err := s.generateAndPersistAutoTagsWithActiveLease(context.Background(), db, noteID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("refresh_all_auto_tags: note %d: %w", noteID, err)
+		}
+		if stringSlicesEqual(before, after) {
+			continue
+		}
+		changed++
+		if s.llm != nil {
+			s.enqueueVSSIndex(noteID)
+		}
+		s.notifyNotesChanged("auto_tags_generated", noteID)
+	}
+
+	return fmt.Sprintf("Refreshed auto tags for %d notes (%d changed)", total, changed), nil
+}
