@@ -108,6 +108,13 @@ describe("teleport queue send/ack semantics", () => {
         setIncomingHandler(null);
         setProgressHandler(null);
     });
+    // afterEach stops the 15 s sweep interval that setIncomingHandler(fn)
+    // starts — without it the last test leaks the timer and the jest worker
+    // cannot exit gracefully ("force exited" warning).
+    afterEach(() => {
+        setIncomingHandler(null);
+        setProgressHandler(null);
+    });
 
     test("chunks carry a client_msg_id and resolve on their delivered status", async () => {
         const { peer } = await pairedRemote();
