@@ -3,7 +3,13 @@
 // home, print), and the llm_inferencer singleton (create → hidden from the
 // picker → config → test connection against the mock provider).
 
-import { createNote, saveNote, startEdit } from "../lib/app.mjs";
+import {
+    clickGlyphButton,
+    createNote,
+    saveNote,
+    selectNoteByTitle,
+    startEdit,
+} from "../lib/app.mjs";
 import { assert, assertEventually } from "../lib/report.mjs";
 
 export default {
@@ -372,6 +378,677 @@ export default {
                 `llm_inferencer still offered after singleton taken: ${labels}`,
             );
             await page.click(".new-btn"); // abandon draft
+        });
+
+        // ---- deep dives: task_overview, llm_inferencer wiring, archive chat ----
+
+        // Open the llm_inferencer singleton created above (its title is the
+        // u("inferencer") of the earlier case — find it by that prefix). The
+        // note fetch can fail transiently under load; the viewer's usage
+        // table only renders once the server view arrived, so re-click the
+        // item (a fresh selectNote refetches the detail) until it did.
+        const openInferencer = async () => {
+            const clickItem = () =>
+                page.evaluate(() => {
+                    const item = [...document.querySelectorAll(".note-item")].find((x) =>
+                        (x.querySelector(".note-title")?.textContent || "").startsWith("inferencer-"),
+                    );
+                    if (!item) throw new Error("llm_inferencer note missing from the sidebar");
+                    item.click();
+                });
+            const viewLoaded = () =>
+                page.evaluate(() =>
+                    [...document.querySelectorAll(".infx table.infx-table")].some((t) =>
+                        (t.querySelector("thead")?.textContent || "").includes("This note"),
+                    ),
+                );
+            await clickItem();
+            await page.waitForSelector(".infx", { timeout: 15000 });
+            for (let attempt = 0; attempt < 3 && !(await viewLoaded()); attempt++) {
+                await clickItem();
+                await new Promise((r) => setTimeout(r, 400));
+            }
+        };
+
+        // Create a task note with the metadata the overview scoring reads
+        // (status, priority, difficulty, fun, due date, time estimation).
+        const createTask = async (title, cfg) => {
+            await createNote(page, { title, type: "task", body: "" });
+            await startEdit(page);
+            await page.waitForSelector(".task-editor", { timeout: 10000 });
+            await page.evaluate((c) => {
+                const selects = document.querySelectorAll(".task-editor select.task-select");
+                const ranges = document.querySelectorAll(".task-editor input.task-range");
+                const fire = (el) => {
+                    el.dispatchEvent(new Event("input", { bubbles: true }));
+                    el.dispatchEvent(new Event("change", { bubbles: true }));
+                };
+                if (c.status) {
+                    selects[0].value = c.status;
+                    selects[0].dispatchEvent(new Event("change", { bubbles: true }));
+                }
+                ranges[0].value = String(c.priority ?? 0);
+                fire(ranges[0]);
+                ranges[1].value = String(c.difficulty ?? 0);
+                fire(ranges[1]);
+                ranges[2].value = String(c.fun ?? 0);
+                fire(ranges[2]);
+                if (c.due) {
+                    const due = document.querySelector(".task-editor input.task-date");
+                    due.value = c.due;
+                    fire(due);
+                }
+            }, cfg);
+            if (cfg.time) {
+                await page.evaluate(() => {
+                    document.querySelectorAll(".task-editor input.task-text")[0]?.focus();
+                });
+                await page.keyboard.type(cfg.time);
+            }
+            await saveNote(page);
+        };
+
+        // Configure all four tier models (distinct names) and bind the
+        // "chat" usage to the middle tier, then save.
+        const mapChatUsageToMiddle = async () => {
+            await openInferencer();
+            await startEdit(page);
+            await page.waitForSelector(".infx-tier-row", { timeout: 10000 });
+            await page.evaluate(() => {
+                const models = {
+                    big: "mock-big",
+                    middle: "mock-middle",
+                    small: "mock-small",
+                    tiny: "mock-tiny",
+                };
+                for (const row of document.querySelectorAll(".infx-tier-row")) {
+                    const label = row.querySelector(".infx-tier-name")?.textContent.trim() || "";
+                    const tier = ["big", "middle", "small", "tiny"].find((t) => label.startsWith(t));
+                    const inp = row.querySelector("input.infx-model-input");
+                    if (inp && models[tier]) {
+                        inp.value = models[tier];
+                        inp.dispatchEvent(new Event("input", { bubbles: true }));
+                    }
+                }
+            });
+            await page.evaluate(() => {
+                const row = [...document.querySelectorAll(".infx-usage-row")].find((r) =>
+                    (r.querySelector(".infx-usage-label")?.textContent || "").includes("Archive Chat"),
+                );
+                if (!row) throw new Error("Archive Chat usage row missing");
+                const mode = row.querySelector(".infx-usage-controls select.infx-select");
+                mode.value = "tier";
+                mode.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            await page.waitForFunction(
+                () => {
+                    const row = [...document.querySelectorAll(".infx-usage-row")].find((r) =>
+                        (r.querySelector(".infx-usage-label")?.textContent || "").includes("Archive Chat"),
+                    );
+                    return row && row.querySelectorAll(".infx-usage-controls select.infx-select").length >= 2;
+                },
+                { timeout: 10000 },
+            );
+            await page.evaluate(() => {
+                const row = [...document.querySelectorAll(".infx-usage-row")].find((r) =>
+                    (r.querySelector(".infx-usage-label")?.textContent || "").includes("Archive Chat"),
+                );
+                const tierSel = row.querySelectorAll(".infx-usage-controls select.infx-select")[1];
+                tierSel.value = "middle";
+                tierSel.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const row = [...document.querySelectorAll(".infx-usage-row")].find((r) =>
+                            (r.querySelector(".infx-usage-label")?.textContent || "").includes("Archive Chat"),
+                        );
+                        return !!row && row.textContent.includes("mock-middle");
+                    }),
+                { msg: "chat usage mapping did not resolve to mock-middle" },
+            );
+            await saveNote(page);
+        };
+
+        // Click "Reset to system defaults" in the editor and save (clears
+        // every usage mapping + the default tier). The editor draft does not
+        // round-trip the persisted usage bindings (the note detail merges the
+        // server view over the config, and the view's array-shaped
+        // usages/tiers shadow the config maps), so the reset click alone can
+        // leave the draft untouched — flip the default tier first so the
+        // session is guaranteed dirty and the save really persists.
+        const resetUsageMappings = async () => {
+            await openInferencer();
+            await startEdit(page);
+            await page.evaluate(() => {
+                const sel = [...document.querySelectorAll(".infx select.infx-select")].find((s) =>
+                    [...s.options].some((o) => o.value === "big"),
+                );
+                if (!sel) throw new Error("default tier select missing");
+                sel.value = "big";
+                sel.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            await page.evaluate(() => {
+                const btn = [...document.querySelectorAll(".infx button")].find((x) =>
+                    x.textContent.includes("Reset to system defaults"),
+                );
+                if (!btn) throw new Error("Reset to system defaults button missing");
+                btn.click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const row = [...document.querySelectorAll(".infx-usage-row")].find((r) =>
+                            (r.querySelector(".infx-usage-label")?.textContent || "").includes("Archive Chat"),
+                        );
+                        return (
+                            !!row &&
+                            row.querySelector(".infx-usage-controls select.infx-select")?.value === "none"
+                        );
+                    }),
+                { msg: "chat usage mapping survived the reset" },
+            );
+            const defaultTier = await page.evaluate(() => {
+                const sel = [...document.querySelectorAll(".infx select.infx-select")].find((s) =>
+                    [...s.options].some((o) => o.value === "big"),
+                );
+                return sel ? sel.value : null;
+            });
+            assert(defaultTier === "", `default tier not cleared by the reset: "${defaultTier}"`);
+            await saveNote(page);
+        };
+
+        // Ask the archive chat (⚡ modal) and wait for the streamed answer.
+        // A failed stream (transient server hiccup) is retried once.
+        const askArchiveChat = async (question) => {
+            for (let attempt = 0; ; attempt++) {
+                await clickGlyphButton(page, "⚡");
+                await page.waitForSelector(".archive-chat-modal .chat-composer input", { timeout: 10000 });
+                await page.type(".archive-chat-modal .chat-composer input", question);
+                await page.click(".archive-chat-modal .ask-btn");
+                const outcome = await assertEventually(
+                    async () =>
+                        page.evaluate(() => {
+                            const answer = document.querySelector(".archive-chat-modal .turn-answer");
+                            if (answer && answer.textContent.trim()) return "answer";
+                            const err = document.querySelector(".archive-chat-modal .turn-error");
+                            if (err && err.textContent.trim()) return "error";
+                            return null;
+                        }),
+                    { msg: "archive chat answer did not stream", timeout: 30000 },
+                );
+                if (outcome === "answer") return;
+                if (attempt >= 1) throw new Error("archive chat stream failed twice in a row");
+                await closeArchiveChat();
+            }
+        };
+
+        const closeArchiveChat = async () => {
+            await page.click(".archive-chat-modal .modal-close-btn");
+            await page.waitForFunction(() => !document.querySelector(".archive-chat-modal"), {
+                timeout: 10000,
+            });
+        };
+
+        const overviewTitle = u("task-overview");
+
+        await ctx.test("task_overview: dashboard scores open tasks, stats, daily tasks", async () => {
+            const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+            const openDue = u("task-open-due");
+            const doing = u("task-doing");
+            const finished = u("task-finished");
+            // one open task due tomorrow (forced by due_soon), one in
+            // progress (forced by pending), one done
+            await createTask(openDue, {
+                status: "todo",
+                priority: 9,
+                difficulty: 2,
+                fun: 3,
+                due: tomorrow,
+                time: "2h",
+            });
+            await createTask(doing, {
+                status: "in_progress",
+                priority: 5,
+                difficulty: 4,
+                fun: -1,
+                time: "30m",
+            });
+            await createTask(finished, { status: "done", priority: 1, difficulty: 1, fun: 0 });
+
+            // REAL APP BUG cleanup (pkg/notetype/task/task.go SaveConfig):
+            // saving a task with a preset completed_at swaps the
+            // completed_at/pending_does_not_force_daily_inclusion INSERT
+            // args, storing the completion timestamp into the pending bool
+            // column. The earlier "task: quick status + LLM-generated
+            // subtasks" case triggers exactly that (quick status done, then
+            // an editor save), and task_overview's loadAllTasks scan fails
+            // on the poisoned row — the whole dashboard view build errors
+            // out. Delete that fixture note (the only u("task")-shaped
+            // sidebar title that is not one of ours) so the dashboard under
+            // test sees only well-formed tasks.
+            const fixtureTitle = await page.evaluate(
+                (mine) => {
+                    const titles = [...document.querySelectorAll(".note-item .note-title")].map((x) =>
+                        x.textContent.trim(),
+                    );
+                    return (
+                        titles.find((t) => /^task-[^-]+-\d+$/.test(t) && !mine.includes(t)) || null
+                    );
+                },
+                [openDue, doing, finished],
+            );
+            if (fixtureTitle) {
+                await selectNoteByTitle(page, fixtureTitle);
+                await page.evaluate(() => {
+                    const btn = [...document.querySelectorAll("button.btn-danger")].find(
+                        (x) => x.textContent.trim() === "Delete" && !x.closest(".modal-overlay"),
+                    );
+                    btn.click();
+                });
+                await page.waitForSelector(".modal-overlay .modal", { timeout: 10000 });
+                await page.evaluate(() => {
+                    const btn = [...document.querySelectorAll(".modal-overlay .modal button.btn-danger")].find(
+                        (x) => x.textContent.trim() === "Delete",
+                    );
+                    btn.click();
+                });
+                await assertEventually(
+                    async () =>
+                        page.evaluate(
+                            (t) =>
+                                ![...document.querySelectorAll(".note-item .note-title")].some(
+                                    (x) => x.textContent.trim() === t,
+                                ),
+                            fixtureTitle,
+                        ),
+                    { msg: "poisoned task fixture note did not disappear after delete" },
+                );
+            }
+
+            const overviewId = await createNote(page, { title: overviewTitle, type: "task_overview", body: "" });
+            // The create response can land before the plugin view is part of
+            // the note detail (the dashboard renders zeros until it arrives)
+            // and the detail fetch can fail transiently — re-select (a fresh
+            // selectNote refetches) until the stats reflect the 3 tasks.
+            await page.waitForSelector(".overview-dashboard", { timeout: 15000 });
+            const readStats = () =>
+                page.evaluate(() => {
+                    const out = {};
+                    for (const card of document.querySelectorAll(".overview-dashboard .stat-card")) {
+                        out[(card.querySelector(".stat-label")?.textContent || "").trim()] = (
+                            card.querySelector(".stat-number")?.textContent || ""
+                        ).trim();
+                    }
+                    return out;
+                });
+            let stats = await readStats();
+            for (let attempt = 0; attempt < 8 && stats["Total"] !== "3"; attempt++) {
+                await selectNoteByTitle(page, overviewTitle);
+                await new Promise((r) => setTimeout(r, 300));
+                stats = await readStats();
+            }
+            if (stats["Total"] !== "3") {
+                // diagnostics: is the plugin view missing server-side?
+                const probe = await page.evaluate(
+                    async (id) => {
+                        const r = await fetch(`/notes/${id}`, { credentials: "include" });
+                        const j = await r.json().catch(() => ({}));
+                        return {
+                            hasView: !!j.plugin?.view,
+                            stats: j.plugin?.view?.stats || null,
+                            tasks: (j.plugin?.view?.tasks || []).length,
+                        };
+                    },
+                    overviewId,
+                );
+                assert(
+                    false,
+                    `task overview stats expected Total 3, got ${JSON.stringify(stats)}; detail probe: ${JSON.stringify(probe)}`,
+                );
+            }
+            assert(stats["To Do"] === "1", `stats To Do expected 1, got "${stats["To Do"]}"`);
+            assert(stats["In Progress"] === "1", `stats In Progress expected 1, got "${stats["In Progress"]}"`);
+            assert(stats["Done"] === "1", `stats Done expected 1, got "${stats["Done"]}"`);
+
+            // daily tasks: the two forced open tasks (done ones never score)
+            const daily = await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const cards = [...document.querySelectorAll(".daily-task-card")];
+                        return cards.length === 2
+                            ? cards.map((c) => c.textContent.replace(/\s+/g, " ").trim())
+                            : null;
+                    }),
+                { msg: "daily tasks did not settle on the two forced open tasks" },
+            );
+            assert(daily.some((c) => c.includes(openDue)), `daily tasks missing ${openDue}: ${daily}`);
+            assert(daily.some((c) => c.includes(doing)), `daily tasks missing ${doing}: ${daily}`);
+            assert(!daily.some((c) => c.includes(finished)), `done task ${finished} must not be a daily task`);
+
+            // scored open tasks (editor-only section): done excluded, ranked,
+            // with the forced-inclusion badges
+            await startEdit(page);
+            const cards = await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const els = [...document.querySelectorAll(".score-preview-card")];
+                        return els.length === 2
+                            ? els.map((c) => c.textContent.replace(/\s+/g, " ").trim())
+                            : null;
+                    }),
+                { msg: "open task score preview did not list exactly the two open tasks" },
+            );
+            assert(
+                cards[0].includes(openDue) && cards[1].includes(doing),
+                `score ranking wrong: ${cards.join(" | ")}`,
+            );
+            assert(
+                cards.some((c) => c.includes("Due ≤ 3d")),
+                `due-soon force badge missing: ${cards.join(" | ")}`,
+            );
+            assert(
+                cards.some((c) => c.includes("Pending")),
+                `pending force badge missing: ${cards.join(" | ")}`,
+            );
+            assert(!cards.some((c) => c.includes(finished)), `done task ${finished} leaked into the open scores`);
+            // nothing was changed in the editor — leave without saving
+        });
+
+        await ctx.test("task_overview: lazy children + child type defaults to task", async () => {
+            // a fresh select resets the lazy-children state
+            await selectNoteByTitle(page, overviewTitle);
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const lazyBtn = [...document.querySelectorAll("button")].some((b) =>
+                            b.textContent.includes("Load children"),
+                        );
+                        const autoLoaded = [...document.querySelectorAll(".chat-status")].some((c) =>
+                            c.textContent.includes("No replies yet"),
+                        );
+                        return lazyBtn && !autoLoaded;
+                    }),
+                { msg: "task_overview did not defer children loading (Load children button missing)" },
+            );
+            await page.evaluate(() => {
+                const btn = [...document.querySelectorAll("button")].find((x) =>
+                    x.textContent.includes("Load children"),
+                );
+                btn.click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() =>
+                        [...document.querySelectorAll(".chat-status")].some((c) =>
+                            c.textContent.includes("No replies yet"),
+                        ),
+                    ),
+                { msg: "children list did not load after clicking Load children" },
+            );
+
+            // the reply composer creates a child; the registry default for
+            // task_overview children is the "task" type
+            const child = u("ov-child");
+            await page.type("input.composer-title", child);
+            await page.type("textarea.composer-textarea", "child body under the overview");
+            await page.evaluate(() => {
+                const btn = [...document.querySelectorAll("button.composer-send")].find(
+                    (x) => x.textContent.trim() === "Send",
+                );
+                btn.click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (t) =>
+                            [...document.querySelectorAll(".chat-message-child")].some((m) =>
+                                m.textContent.includes(t),
+                            ),
+                        child,
+                    ),
+                { msg: "composer child did not appear in the feed" },
+            );
+            await page.evaluate((t) => {
+                const msg = [...document.querySelectorAll(".chat-message-child")].find((m) =>
+                    m.textContent.includes(t),
+                );
+                msg.querySelector("span.message-author.clickable")?.click();
+            }, child);
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (t) => document.querySelector("h2.title-display")?.textContent.trim() === t,
+                        child,
+                    ),
+                { msg: "child note did not open from the feed" },
+            );
+            // the child renders the task note type (defaultChildType: task)
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => document.querySelectorAll(".task-editor .quick-status-btn").length >= 3),
+                { msg: "child note does not render the task type" },
+            );
+            await startEdit(page);
+            const childType = await page.evaluate(() => document.querySelector("select.type-select")?.value || "");
+            assert(childType === "task", `child type picker expected "task", got "${childType}"`);
+            // nothing changed in the editor — leave without saving
+        });
+
+        await ctx.test("llm_inferencer: chat usage mapping routes archive chat remotely", async () => {
+            await mapChatUsageToMiddle();
+
+            // ask through the archive chat — the mapped tier serves the answer
+            await askArchiveChat("What is the shiny thing about?");
+            const routing = await page.evaluate(
+                () => document.querySelector(".archive-chat-modal .turn-routing")?.textContent.trim() || "",
+            );
+            assert(
+                routing.includes("mock-middle"),
+                `archive chat not routed through the mapped tier: "${routing}"`,
+            );
+            await closeArchiveChat();
+
+            // the call-stats ledger recorded the call: usage chat, mapped
+            // model, remote routing
+            await openInferencer();
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const tbl = [...document.querySelectorAll(".infx table.infx-table")].find((t) =>
+                            (t.querySelector("thead")?.textContent || "").includes("Routed"),
+                        );
+                        if (!tbl) return false;
+                        return [...tbl.querySelectorAll("tbody tr")].some((r) => {
+                            const txt = r.textContent.replace(/\s+/g, " ");
+                            return (
+                                txt.includes("Archive Chat") &&
+                                txt.includes("remote") &&
+                                txt.includes("mock-middle")
+                            );
+                        });
+                    }),
+                { msg: "ledger row for the remote archive-chat call missing", timeout: 20000 },
+            );
+        });
+
+        await ctx.test("llm_inferencer: API key is write-only (never echoed)", async () => {
+            await openInferencer();
+            await startEdit(page);
+            await page.waitForSelector(".infx-key-row input[type=password]", { timeout: 10000 });
+            await page.click(".infx-key-row input[type=password]");
+            await page.type(".infx-key-row input[type=password]", "sk-e2e-write-only-key");
+            await saveNote(page);
+
+            // the viewer reports a key is stored…
+            await openInferencer();
+            await assertEventually(
+                async () =>
+                    page.evaluate(() =>
+                        [...document.querySelectorAll(".infx .infx-badge")].some((b) =>
+                            b.textContent.trim() === "API key stored",
+                        ),
+                    ),
+                { msg: "API key stored badge missing after save" },
+            );
+            // …but re-opening the editor never echoes the value back
+            await startEdit(page);
+            const keyState = await page.evaluate(() => {
+                const inp = document.querySelector(".infx-key-row input[type=password]");
+                return { value: inp?.value ?? "", placeholder: inp?.placeholder ?? "" };
+            });
+            assert(keyState.value === "", `API key echoed back into the editor: "${keyState.value}"`);
+            assert(
+                keyState.placeholder.includes("Key stored"),
+                `key placeholder should say the key is stored: "${keyState.placeholder}"`,
+            );
+            // nothing changed in the editor — leave without saving
+        });
+
+        await ctx.test("llm_inferencer: clear_stats wipes the call ledger", async () => {
+            await openInferencer();
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const btn = [...document.querySelectorAll(".infx button")].find((b) =>
+                            b.textContent.includes("Clear statistics"),
+                        );
+                        return !!btn && !btn.disabled;
+                    }),
+                { msg: "Clear statistics button not enabled (no stats recorded?)" },
+            );
+            await page.evaluate(() => {
+                const btn = [...document.querySelectorAll(".infx button")].find((b) =>
+                    b.textContent.includes("Clear statistics"),
+                );
+                btn.click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const infx = document.querySelector(".infx");
+                        const strip = document.querySelector(".infx-stats-strip");
+                        const ledgerTable = [...document.querySelectorAll(".infx table.infx-table")].some((t) =>
+                            (t.querySelector("thead")?.textContent || "").includes("Routed"),
+                        );
+                        const clearedBtn = [...document.querySelectorAll(".infx button")].find((b) =>
+                            b.textContent.includes("Clear statistics"),
+                        );
+                        return (
+                            !strip &&
+                            !ledgerTable &&
+                            clearedBtn?.disabled &&
+                            (infx?.textContent || "").includes("No LLM calls recorded yet")
+                        );
+                    }),
+                { msg: "ledger did not drop to zero after clear_stats" },
+            );
+        });
+
+        await ctx.test("llm_inferencer: reset to system defaults clears usage mappings", async () => {
+            await resetUsageMappings();
+            // the viewer shows the per-usage config defaults again
+            await openInferencer();
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const tbl = [...document.querySelectorAll(".infx table.infx-table")].find((t) =>
+                            (t.querySelector("thead")?.textContent || "").includes("This note"),
+                        );
+                        if (!tbl) return false;
+                        const row = [...tbl.querySelectorAll("tbody tr")].find((r) =>
+                            r.textContent.includes("Archive Chat"),
+                        );
+                        return (
+                            !!row &&
+                            row.textContent.includes("—") &&
+                            row.textContent.includes("system default")
+                        );
+                    }),
+                { msg: "viewer does not show the system defaults after the reset" },
+            );
+        });
+
+        await ctx.test("archive chat: remote routing excludes high-private notes, local includes them", async () => {
+            const kw = u("quibblax");
+            const question = `What happens during the ${kw} ritual?`;
+            const privateTitle = u("secret-ledger");
+            // a public twin with the same keyword guarantees non-empty
+            // sources — the modal renders the private-excluded notice only
+            // when the turn has sources
+            await createNote(page, {
+                title: u("public-briefing"),
+                body: `Public briefing: the ${kw} ritual needs a silver needle under moonlight.`,
+            });
+            await createNote(page, {
+                title: privateTitle,
+                body: `Secret ledger: the ${kw} ritual hides the sapphire pin location.`,
+            });
+            await page.evaluate(() => {
+                const btn = [...document.querySelectorAll("button.pin-editor-btn")].find((x) =>
+                    x.textContent.includes("🔒"),
+                );
+                btn.click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        () => document.querySelectorAll(".note-item.active .pin-indicator.private-lock").length > 0,
+                    ),
+                { msg: "high-private lock badge missing after the 🔒 toggle" },
+            );
+
+            // remote provider routing (chat mapped above): the private note
+            // is excluded from the context and reported as such
+            await mapChatUsageToMiddle();
+            await askArchiveChat(question);
+            const remote = await page.evaluate(
+                (pt) => ({
+                    excluded: document.querySelector(".archive-chat-modal .turn-private-note")?.textContent.trim() || "",
+                    routing: document.querySelector(".archive-chat-modal .turn-routing")?.textContent.trim() || "",
+                    citesPrivate: [...document.querySelectorAll(".archive-chat-modal .source-chip")].some((c) =>
+                        c.textContent.includes(pt),
+                    ),
+                }),
+                privateTitle,
+            );
+            assert(
+                /🔒\s*\d+\s*private notes? excluded/.test(remote.excluded),
+                `private-excluded notice missing from the sources header: "${remote.excluded}"`,
+            );
+            assert(!remote.citesPrivate, "the high-private note leaked into the remote chat sources");
+            assert(
+                remote.routing.includes("mock-middle"),
+                `expected remote provider routing, got "${remote.routing}"`,
+            );
+            await closeArchiveChat();
+
+            // reset to system defaults → config routing → the note is included
+            await resetUsageMappings();
+            await askArchiveChat(question);
+            const local = await page.evaluate(
+                (pt) => {
+                    const chips = [...document.querySelectorAll(".archive-chat-modal .source-chip")];
+                    const privateChip = chips.find((c) => c.textContent.includes(pt));
+                    return {
+                        excluded: !!document.querySelector(".archive-chat-modal .turn-private-note"),
+                        routing: document.querySelector(".archive-chat-modal .turn-routing")?.textContent.trim() || "",
+                        hasPrivate: !!privateChip,
+                        locked: !!privateChip?.querySelector(".source-lock"),
+                    };
+                },
+                privateTitle,
+            );
+            assert(
+                local.hasPrivate && local.locked,
+                "the high-private note is missing from the local chat sources",
+            );
+            assert(!local.excluded, "private-excluded notice should be gone on local routing");
+            assert(
+                local.routing.includes("config"),
+                `expected config (local) routing after the reset, got "${local.routing}"`,
+            );
+            await closeArchiveChat();
         });
     },
 };

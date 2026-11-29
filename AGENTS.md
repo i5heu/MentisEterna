@@ -545,7 +545,7 @@ manually after template-heavy surgery.
 
 `node scripts/e2e-run.mjs` (or `make e2e`, `npm run test:e2e`) runs the
 full feature suite: 19 spec modules in `frontend/scripts/e2e/specs/`,
-**98 cases**, ~100 s, against the real server + real UI. Fresh throwaway
+**120 cases**, ~140 s, against the real server + real UI. Fresh throwaway
 SQLite DB, built FrontEndDist, headless Chromium; exit 0 only if every
 case passes. `--filter SUBSTR` runs one spec, `--report-dir` receives
 `report.json` + failure screenshots.
@@ -617,6 +617,25 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
 - **Live sync needs two browser CONTEXTS** (`ctx.openDevice()`): pages
   in the same context share one ECDH device id, and the frame handlers
   ignore frames tagged with their own device id.
+- **Job-completion events race action responses**: a fast job (the
+  generate_subtasks run finishes in ~1 ms) broadcasts its `jobs.changed`
+  ws event BEFORE the action POST's response reaches the page — a
+  frontend that only arms its listener after the POST resolves will miss
+  the event and spin forever. The task component therefore also polls
+  `GET /jobs` as a fallback; note the two shapes: ws `RunEvent.run_id`
+  vs the `/jobs` list's `Run.id`.
+- **WebAuthn is untestable from an IP origin**: Chromium rejects
+  `credentials.create/get` when the RP ID is an IP literal (the harness
+  serves 127.0.0.1, and the server derives its RP ID from
+  public_base_url) — the passkey case asserts the inline rejection
+  instead; if the harness ever gets a hostname, replace it with real
+  register+login cases via a CDP virtual authenticator (params must be
+  NESTED: `WebAuthn.addVirtualAuthenticator`, `{options: {...}}`).
+- **Type-label chips have two legitimate labels**: the static registry
+  label vs the server manifest's (fetchAndMergeManifests overwrites
+  registry labels from GET /note-types at startup) — which one a surface
+  shows depends on when its getTypeOptions() snapshot ran. Assert either
+  (see the hierarchy regression case).
 - **The teleport modal must be open to receive**: chunks completing
   while the receiving modal is closed are dropped by design; the offline
   queue test therefore asserts the server-side queue draining

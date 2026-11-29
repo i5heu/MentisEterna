@@ -16,6 +16,7 @@
 //
 // Usage:
 //   node scripts/e2e-run.mjs [--server-dir DIR] [--report-dir DIR] [--label NAME] [--filter SUBSTR]
+//                     [--profile-suffix NAME]
 //
 // Requires: `npm run build` output (FrontEndDist), Go toolchain, Chromium
 // (CHROME_PATH or /usr/bin/chromium-browser). Writes report.json +
@@ -45,6 +46,13 @@ const serverDir = path.resolve(arg("--server-dir", repoRoot));
 const reportDir = path.resolve(arg("--report-dir", path.join(frontendDir, ".e2e-features-report")));
 const label = arg("--label", "features");
 const filter = arg("--filter", "");
+// Parallel invocations must not share a Chromium profile: pass distinct
+// suffixes and each run gets (and cleans) its own profile dir.
+const profileSuffix = arg("--profile-suffix", "");
+const profileDir = path.join(
+    os.homedir(),
+    `mentis-e2e-chromium-features${profileSuffix ? `-${profileSuffix}` : ""}`,
+);
 
 // Spec order matters: note-types creates the llm_inferencer singleton (later
 // specs must not expect it in the type picker), specs share the DB, and
@@ -111,9 +119,7 @@ stop_backend_on_idle = false
     // ---- browser ----
     // Profile dir must be NON-hidden under $HOME: snap Chromium's home
     // interface denies writes to top-level dot-dirs (apparmor).
-    const browser = await launchBrowser({
-        profileDir: path.join(os.homedir(), "mentis-e2e-chromium-features"),
-    });
+    const browser = await launchBrowser({ profileDir });
     const sink = [];
     const loggedInRef = { value: false };
 
@@ -251,10 +257,7 @@ stop_backend_on_idle = false
     mockLLM.stop();
     mockFeed.stop();
     // Chromium profiles grow with every run; this machine's disk is tight.
-    fs.rmSync(path.join(os.homedir(), "mentis-e2e-chromium-features"), {
-        recursive: true,
-        force: true,
-    });
+    fs.rmSync(profileDir, { recursive: true, force: true });
     process.exit(report.ok ? 0 : 1);
 }
 

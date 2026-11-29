@@ -41,7 +41,7 @@ build-fe: ## Build the frontend into ../FrontEndDist (served by the Go server)
 ## Browser E2E ------------------------------------------------------------------
 
 .PHONY: e2e
-e2e: ## Headless-Chromium E2E feature suite (98 cases; needs a Chromium binary + fresh FrontEndDist)
+e2e: ## Headless-Chromium E2E feature suite (120 cases; needs a Chromium binary + fresh FrontEndDist)
 	cd $(FRONTEND) && $(NPM) run test:e2e
 
 ## Combined --------------------------------------------------------------------
