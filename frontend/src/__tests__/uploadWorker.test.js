@@ -75,10 +75,29 @@ describe("uploadWorker", () => {
         slice: (s, e) => new Uint8Array(new ArrayBuffer(e - s)),
     };
 
-    // Drive a message through the captured handler and flush worker microtasks.
-    function dispatchUpload(msg) {
+    // Drive a message through the captured handler, then wait for that
+    // upload's TERMINAL message (complete | error). A fixed sleep races the
+    // worker's async chain (SHA-256 hashing, fetch microtasks, a 300 ms
+    // status-poll timer, retry backoffs) and loses on slow/loaded runners —
+    // exactly how CI once saw zero chunk calls here and the previous test's
+    // late error message land in the NEXT test's assertions. Waiting for
+    // the terminal message is deterministic and fast when the machine is.
+    async function dispatchUpload(msg, { timeoutMs = 3000 } = {}) {
         messageHandlers.message({ data: msg });
-        return new Promise((r) => setTimeout(r, 20));
+        const t0 = Date.now();
+        for (;;) {
+            const terminal = postedMessages().find(
+                (m) => (m.type === "complete" || m.type === "error") && m.uploadId === msg.uploadId,
+            );
+            if (terminal) return terminal;
+            if (Date.now() - t0 > timeoutMs) {
+                throw new Error(
+                    `upload ${msg.uploadId} posted no terminal message within ${timeoutMs}ms; ` +
+                        `messages so far: ${JSON.stringify(postedMessages())}`,
+                );
+            }
+            await new Promise((r) => setTimeout(r, 10));
+        }
     }
 
     // Route-based fetch mock keyed on `${METHOD} ${url}`.
@@ -115,7 +134,7 @@ describe("uploadWorker", () => {
             }),
         });
 
-        await dispatchUpload({
+        const terminal = await dispatchUpload({
             type: "upload",
             file,
             noteId: 1,
@@ -139,8 +158,7 @@ describe("uploadWorker", () => {
         expect(chunkCalls).toHaveLength(2);
         expect(finishCalls).toHaveLength(1);
 
-        const complete = postedMessages().find((m) => m.type === "complete");
-        expect(complete).toEqual({
+        expect(terminal).toEqual({
             type: "complete",
             uploadId: "up1",
             filename: "a.bin",
@@ -165,7 +183,7 @@ describe("uploadWorker", () => {
             },
         });
 
-        await dispatchUpload({
+        const error = await dispatchUpload({
             type: "upload",
             file,
             noteId: 1,
@@ -175,7 +193,6 @@ describe("uploadWorker", () => {
             uploadId: "up2",
         });
 
-        const error = postedMessages().find((m) => m.type === "error");
         expect(error).toMatchObject({
             type: "error",
             uploadId: "up2",
@@ -199,7 +216,7 @@ describe("uploadWorker", () => {
             }),
         });
 
-        await dispatchUpload({
+        const error = await dispatchUpload({
             type: "upload",
             file,
             noteId: 1,
@@ -209,7 +226,6 @@ describe("uploadWorker", () => {
             uploadId: "up3",
         });
 
-        const error = postedMessages().find((m) => m.type === "error");
         expect(error).toMatchObject({
             type: "error",
             uploadId: "up3",
@@ -244,7 +260,7 @@ describe("uploadWorker", () => {
             token: "tok",
             placeholderToken: "pt",
         };
-        await dispatchUpload({
+        const complete = await dispatchUpload({
             type: "resume",
             fileHash: "abc",
             entry,
@@ -259,7 +275,6 @@ describe("uploadWorker", () => {
         );
         expect(pendingCalls.length).toBeGreaterThan(0);
 
-        const complete = postedMessages().find((m) => m.type === "complete");
         expect(complete).toEqual({
             type: "complete",
             uploadId: "r1",
