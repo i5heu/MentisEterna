@@ -14,6 +14,10 @@ internal/llm/    — LocalAI embedding client (interface: Embedder)
 internal/mcp/    — MCP JSON-RPC protocol core (transport-agnostic)
 internal/mcptunnel/ — outbound MCP proxy tunnel client (see docs/MCPProxy.md)
 internal/server/ — HTTP handlers, WebAuthn, SPA static serving
+                 (file map: notes.go = note HTTP handlers · tasks.go = job-task
+                 bridge (VSS/title/backup/OCR/STT/auto-tag tasks + enqueue helpers) ·
+                 admin.go = backup/reindex/printer/AI-status/system-stats endpoints ·
+                 jobs_api.go = /jobs API · respond.go = writeJSON/writeErr/requireMethod)
 pkg/notetype/    — Note type plugin interface, registry, test harness, and built-in plugins
 frontend/        — Vue 3 + Vite app (dev proxy → :8080)
 frontend/src/note-types/ — Vue components per note type + shared registry
@@ -423,6 +427,12 @@ frontend/src/note-types/
 │   ├── dashboard.js                     # Pure filter/sort/format logic (unit-tested)
 │   ├── normalize.js                     # Server-payload normalization
 │   └── index.js
+├── rss/
+│   ├── RssNoteType.vue                  # Reader UI (progress, filters, article modal)
+│   ├── timeline.js                      # Pure filter/sort/format logic (unit-tested) —
+│   │                                    #   same pattern as gridfinity/dashboard.js
+│   ├── RssItemCard.vue                  # one timeline card
+│   └── index.js
 ├── index/
 │   ├── IndexNoteType.vue                # Tag index viewer
 │   └── index.js
@@ -441,6 +451,16 @@ testability) and two components (template + scoped CSS):
 frontend/src/
 ├── views/NotesView.vue                  # shell: notes list, selectNote/newNote/save wiring,
 │                                        #   shortcut definitions, live-sync wiring, layout
+│                                        #   (styles live in views/styles/notesview/*.css)
+├── views/styles/notesview/              # NotesView's scoped styles, split by UI region:
+│   ├── layout.css                       #   .layout shell + anchors
+│   ├── sidebar.css                      #   notes list, search, type picker
+│   ├── editor.css                       #   privacy toggle, related panel, editor, title,
+│   │                                    #   parent selector
+│   ├── note-body.css                    #   monaco surface, markdown view
+│   ├── panels.css                       #   children panel, modal, history
+│   ├── chat-composer.css                #   quick reply bar
+│   └── theme-overrides.css              #   terminal aesthetic overrides
 ├── views/notesViewSearch.js             # pure search helpers + streamed search runner
 ├── views/noteMarkdown.js                # shared markdown renderer + media-tag post-processing
 ├── format.js                            # fmtDate / fmtDateFull
@@ -462,6 +482,8 @@ frontend/src/
     ├── useAttachmentUploads.js         # attach modal, drag-drop/paste inline uploads
     ├── useNoteUrlSync.js                # /note/<id:slug>[/thread/<id:slug>] routing
     ├── useMobileLayout.js               # 767px breakpoint + sidebar drawer
+    ├── useAdminAction.js                # busy/err/ok triplet for OptionsView admin actions
+    │                                    #   (run(fn) never rejects; string result = ok message)
     └── (pre-existing: useNoteLinkSearch, useKeyboardShortcuts, useNotesLiveSync,
         useUploadQueue, useLiveStatus)
 ```
@@ -474,6 +496,18 @@ constrained by cycles. New composables get Jest tests in
 `src/__tests__` (node env, no DOM). `scripts/audit-vue-bindings.mjs` checks
 that every template identifier resolves against script setup — run it after
 template surgery: `node scripts/audit-vue-bindings.mjs src/views/*.vue`.
+
+### Frontend lint bar
+
+ESLint (flat config, `frontend/eslint.config.js`) runs `npm run lint` —
+**zero findings** is the bar, in CI too. Config philosophy: bug-catching
+rules only (js recommended + vue `flat/essential` + hand-picked robustness
+rules); the vue recommended tier's template-layout rules are deliberately
+off because they fight the repo's 4-space template style. Conventions the
+config encodes: underscore prefix (`_foo`) marks intentionally-unused
+params/catch bindings; `v-html` on sanitized app-generated markdown is
+allowed; props without defaults stay allowed (adding defaults would change
+Vue 3 behavior).
 
 ### Component contract
 
@@ -592,6 +626,15 @@ cd frontend
 npm install
 npm run dev      # dev server with proxy to :8080
 npm run build    # outputs to ../FrontEndDist (what the Go server serves)
+npm test         # jest suites
+npm run lint     # eslint — zero findings is the bar (config: eslint.config.js)
+```
+
+### Everything (mirrors CI)
+```bash
+make check       # go build + vet + golangci-lint + go test + jest + eslint + frontend build
+make test        # go + frontend tests
+make build       # go binary + frontend production build
 ```
 
 ## Job System
