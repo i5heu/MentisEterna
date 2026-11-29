@@ -23,7 +23,8 @@ frontend/        — Vue 3 + Vite app (dev proxy → :8080)
 frontend/src/note-types/ — Vue components per note type + shared registry
 frontend/src/device/ — E2E device channel: crypto, identity store, pairing, teleport
 FrontEndDist/    — Vite build output (served by Go server at runtime)
-lib/             — Pre-built SQLite extension: vec0.so (do NOT regenerate)
+lib/             — Pre-built SQLite extension: vec0.so, committed to the repo
+                 (sqlite-vec, MIT OR Apache-2.0; see lib/vec0.LICENSE; do NOT regenerate)
 ```
 
 Notes store content history in `updates` table (body was migrated out of `notes`). Vector table `vss_notes` holds 2560-dim embeddings indexed by `rowid = notes.id`.
@@ -987,9 +988,12 @@ S3 endpoint definitions moved to `[media] endpoints` (keys stay env).
 extension (`vec0`) when available and gracefully falls back to standard
 SQLite otherwise. Tests that require vector search auto-skip with
 `t.Skip(...)` when the extension is unavailable — this is intentional,
-not a bug. `lib/vec0.so` is gitignored, so **CI runners never have the
-extension** and exercise the degraded path of every feature: handlers
-and tests must stay environment-independent. Rules of the road:
+not a bug. `lib/vec0.so` is **committed to the repo** (sqlite-vec,
+MIT OR Apache-2.0, attribution in `lib/vec0.LICENSE`), so fresh clones
+and **CI runners have the extension** and exercise the VSS path of every
+feature (the vector tests do not skip there). Handlers and tests must
+still stay environment-independent for extension-less environments:
+Rules of the road:
 - anything touching a `vss_*` virtual table must first check
   `s.db.VSSAvailable()`: maintenance endpoints that are *only* about
   embeddings return 503 (`handleReindexNotes`,

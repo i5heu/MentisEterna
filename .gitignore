@@ -6,7 +6,9 @@ data/
 *.db-*
 frontend/node_modules/
 FrontEndDist/
-/lib/
+/lib/*
+!/lib/vec0.so
+!/lib/vec0.LICENSE
 start.sh
 /tmp/*
 /server
