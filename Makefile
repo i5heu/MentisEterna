@@ -11,7 +11,7 @@ FRONTEND = frontend
 .PHONY: help check build test test-go test-fe lint vet build-go build-fe
 
 help: ## Show available targets
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
 
 ## Go --------------------------------------------------------------------------
 
@@ -37,6 +37,12 @@ lint-fe: ## Lint frontend sources (ESLint)
 
 build-fe: ## Build the frontend into ../FrontEndDist (served by the Go server)
 	cd $(FRONTEND) && $(NPM) run build
+
+## Browser E2E ------------------------------------------------------------------
+
+.PHONY: e2e
+e2e: ## Headless-Chromium E2E feature suite (98 cases; needs a Chromium binary + fresh FrontEndDist)
+	cd $(FRONTEND) && $(NPM) run test:e2e
 
 ## Combined --------------------------------------------------------------------
 

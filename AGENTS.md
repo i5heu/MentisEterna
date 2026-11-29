@@ -533,10 +533,110 @@ every OptionsView admin button permanently disabled.
 Gotchas encoded in the harness: new notes are drafts (type into Monaco +
 Save before anything lands in the DB); navigating away from a dirty note
 pops a native `confirm()` (auto-accepted, logged); the pre-login
-`GET /session` 401 is filtered as expected noise.
+`GET /session` 401 is filtered as expected noise; the snap home interface
+DENIES writes to top-level HIDDEN dirs in `$HOME` (apparmor
+`owner @{HOME}/[^s.]**`), so browser profile dirs must NOT start with a
+dot — use plain `~/mentis-e2e-*` names.
 
 The lint bar does not run it in CI (needs a Chromium binary); run it
 manually after template-heavy surgery.
+
+### Browser E2E feature suite (headless Chromium, all features)
+
+`node scripts/e2e-run.mjs` (or `make e2e`, `npm run test:e2e`) runs the
+full feature suite: 19 spec modules in `frontend/scripts/e2e/specs/`,
+**98 cases**, ~100 s, against the real server + real UI. Fresh throwaway
+SQLite DB, built FrontEndDist, headless Chromium; exit 0 only if every
+case passes. `--filter SUBSTR` runs one spec, `--report-dir` receives
+`report.json` + failure screenshots.
+
+```
+frontend/scripts/e2e-run.mjs          # runner: boots everything, runs specs
+frontend/scripts/e2e/specs/*.mjs      # one module per feature area
+frontend/scripts/e2e/lib/
+├── server.mjs    # boot the Go server (throwaway DB, configExtra)
+├── browser.mjs   # chromium launch + instrumented pages (NON-hidden profile!)
+├── app.mjs       # login/createNote/startEdit/saveNote/typeBody/selectNote…
+├── mockllm.mjs   # OpenAI-compatible mock: /v1/embeddings (deterministic
+│                 #   2560-dim word-hash vectors), /v1/chat/completions
+│                 #   (per-usage canned answers), /v1/models
+├── mockfeed.mjs  # local RSS feed + article pages
+└── report.mjs   # test runner, watchdogs, assert/assertEventually, JSON report
+```
+
+The mock LLM is what makes the LLM- and embedding-backed features fully
+testable end-to-end: search (semantic section), related notes, archive
+chat (RAG with cited sources), auto tags, note titles (never asserted —
+explicit titles are always set), task `generate_subtasks`, RSS
+classify + summarize (exact camelCase JSON / F/O/Q shapes from
+`internal/llm` + `pkg/notetype/rss` parsers), and the llm_inferencer
+note's connection test. Deterministic embeddings hash words into the
+2560-dim space, so notes sharing rare words land as semantic neighbors.
+The app server is pointed at the mock via `[llm] base_url` with
+cooldowns/retries zeroed and idle-stop disabled.
+
+Coverage: auth (bad/good password, passkey skip, session persistence),
+note CRUD (draft→save, body edit, rename, pin, privacy, delete modal),
+markdown rendering, hierarchy (composer child, breadcrumbs, parent picker
+search + clear, + Child), `[[` note links (popup → insert → navigate),
+search (streamed title/semantic sections, keyboard nav, `.i`/`.t` modes),
+tags (manual chips) + inline history (restore) + auto tags, attachments
+(modal + graceful media-not-configured error), thread sidebar (open,
+reply, Ctrl-double-tap, Escape), related notes + archive chat, URL
+routing (deep links, `/note/new`, popstate), keyboard shortcuts,
+RSS (add feed → refresh → items → classification points → summary digest
+→ article modal → read toggle), note types (checklist, task + subtasks,
+want, index, gridfinity, recipe, recipe_overview grocery list, home mind
+dump, print, llm_inferencer singleton + test connection + hidden-from-
+picker), OptionsView (all sections, AI status vs mock, backup outcome,
+leftovers), cross-device live sync (ws indicator, remote-save refresh,
+edit-presence banner, live typing — two browser CONTEXTS, see below),
+device teleport (pairing handshake through the real relay with a
+PairRequestModal accept, online delivery to the inbox, offline queue +
+drain on reconnect), mobile layout (drawer, hamburger), logout.
+
+Suite conventions and hard-won gotchas (all encoded in the harness):
+
+- **Watchdogs everywhere**: every test is bounded (240 s) and every spec
+  (600 s) — a hung await becomes a failure with a screenshot, never a
+  stuck run.
+- **Monaco typing** (`lib/app.mjs typeBody`): wait for
+  `.body-monaco .monaco-editor`, click, settle 400 ms (Monaco focuses its
+  edit context asynchronously; early keystrokes land in the previously
+  focused element), type with `delay: 20` (faster key events get dropped
+  by the snap-Chromium input pipeline), press Enter BETWEEN lines
+  (puppeteer's `type()` does not map `\n`), then poll `.view-lines` for
+  the first line — normalized: Monaco renders spaces as U+00A0 and
+  `.view-lines` concatenates line divs WITHOUT separators.
+- **Children never appear in the sidebar** (`rootNotes` filter):
+  composer-created children are opened via their feed author click
+  (`.message-author.clickable`) or the parent picker — never
+  `selectNoteByTitle`.
+- **The sidebar list lags behind composer-created notes**: don't wait
+  for the child in the root list.
+- **Live sync needs two browser CONTEXTS** (`ctx.openDevice()`): pages
+  in the same context share one ECDH device id, and the frame handlers
+  ignore frames tagged with their own device id.
+- **The teleport modal must be open to receive**: chunks completing
+  while the receiving modal is closed are dropped by design; the offline
+  queue test therefore asserts the server-side queue draining
+  (`GET /devices` queued counts), not an inbox item after a cold boot.
+- Snap-confined headless Chromium's `clipboard.writeText` can hang
+  without resolving: don't assert the "Copy code" outcome; the pairing
+  code is reconstructed from `localStorage` exactly like
+  `device/pairing.js sharePayloadText()`.
+- Notes saved through the UI always get explicit titles: blank titles
+  would be auto-generated by the (mock) LLM and break list lookups.
+
+**This suite earns its keep**: its first full runs found three real,
+shipped bugs — (1) the Monaco migration never passed its created model to
+`monaco.editor.create`, so every typed note body silently saved as empty;
+(2) the global shortcut handlers ate Enter and Ctrl+A inside the editor
+because Monaco's EditContext keeps focus on a plain DIV that
+`isEditableElement` did not recognize — users could not type newlines;
+(3) `GET /jobs/stats` 500'd on any server that had completed a job in
+the last 24h (SQLite AVG returns float64; the scan wanted int64) — the
+OptionsView Job Queue silently rendered nothing.
 
 ### Component contract
 

@@ -26,13 +26,13 @@
 // Snap Chromium note: the harness keeps browser profile dirs under $HOME,
 // because snap-confined Chromium cannot read/write /tmp.
 
-import { execFileSync } from "node:child_process";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import puppeteer from "puppeteer-core";
+import { bootServer } from "./e2e/lib/server.mjs";
+import { launchBrowser, instrumentPage } from "./e2e/lib/browser.mjs";
+import { login } from "./e2e/lib/app.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.join(scriptDir, "..");
@@ -47,114 +47,37 @@ const serverDir = path.resolve(arg("--server-dir", repoRoot));
 const reportDir = path.resolve(arg("--report-dir", path.join(frontendDir, ".e2e-report")));
 const label = arg("--label", "current");
 
-// --- Chromium discovery -------------------------------------------------------
-const chromePath =
-    process.env.CHROME_PATH ||
-    ["/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => fs.existsSync(p));
-if (!chromePath) {
-    console.error("No Chromium binary found (set CHROME_PATH).");
-    process.exit(2);
-}
-
-// --- Build the server binary --------------------------------------------------
-const buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "mentis-e2e-"));
-const binPath = path.join(buildDir, "mentis-server");
-console.log("[e2e] building server binary...");
-execFileSync("go", ["build", "-o", binPath, "./cmd/server"], { cwd: serverDir, stdio: "inherit" });
-
-// --- Throwaway config + DB ----------------------------------------------------
-const port = 18000 + Math.floor(Math.random() * 2000);
-const dbPath = path.join(buildDir, "e2e.db");
-const configPath = path.join(buildDir, "config.toml");
-fs.writeFileSync(configPath, `[database]\npath = "${dbPath}"\n\n[server]\naddr = "127.0.0.1:${port}"\n`);
-
-console.log(`[e2e] starting server on 127.0.0.1:${port} (dist from ${serverDir}/FrontEndDist)`);
-const server = spawn(binPath, ["-config", configPath, "-create-db"], {
-    cwd: serverDir,
-    env: process.env,
-});
-let adminPassword = null;
-let serverLog = "";
-server.stdout.on("data", (d) => {
-    const s = d.toString();
-    serverLog += s;
-    const m = s.match(/Admin password \(shown only once\): (\S+)/);
-    if (m) adminPassword = m[1];
-});
-server.stderr.on("data", (d) => {
-    serverLog += d.toString();
-});
-
-async function waitHealthy() {
-    for (let i = 0; i < 100; i++) {
-        if (adminPassword) {
-            try {
-                const r = await fetch(`http://127.0.0.1:${port}/health`);
-                if (r.ok) return;
-            } catch {
-                /* not up yet */
-            }
-        }
-        await new Promise((r) => setTimeout(r, 150));
-    }
-    throw new Error("server did not become healthy\n" + serverLog.slice(-2000));
-}
-await waitHealthy();
-console.log("[e2e] server healthy; logged-in password captured");
-
-// --- Browser ------------------------------------------------------------------
-fs.mkdirSync(reportDir, { recursive: true });
-
-const browser = await puppeteer.launch({
-    executablePath: chromePath,
-    headless: true,
-    userDataDir: path.join(os.homedir(), ".mentis-e2e-chromium-profile"),
-    args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--window-size=1440,900"],
-});
-const page = await browser.newPage();
-await page.setViewport({ width: 1440, height: 900 });
-const baseUrl = `http://127.0.0.1:${port}`;
-const report = { label, baseUrl, probes: {}, interactions: {}, screenshots: {} };
+const report = { label, probes: {}, interactions: {}, screenshots: {} };
 const notes = [];
 let loggedIn = false;
-page.on("console", (m) => {
-    if (m.type() === "error" && (loggedIn || !m.text().includes("401"))) {
-        notes.push(`console.error: ${m.text()}`);
-    }
-});
-// Leaving an unsaved note pops a native confirm(); auto-accept and log it.
-page.on("dialog", (d) => {
-    notes.push(`dialog[${d.type()}]: ${d.message().slice(0, 80)}`);
-    d.accept().catch(() => {});
-});
-page.on("pageerror", (e) => notes.push(`pageerror: ${e.message}`));
-
 function probeError(msg) {
     notes.push(msg);
 }
 
+let server;
+const browser = await (async () => {
+    server = await bootServer({ serverDir });
+    report.baseUrl = server.baseUrl;
+    fs.mkdirSync(reportDir, { recursive: true });
+    return launchBrowser();
+})();
+
+const page = await browser.newPage();
+await page.setViewport({ width: 1440, height: 900 });
+instrumentPage(page, notes, {
+    loggedInRef: {
+        get value() {
+            return loggedIn;
+        },
+        set value(v) {
+            loggedIn = v;
+        },
+    },
+});
+
 try {
     // ---- login through the real UI ----
-    await page.goto(baseUrl, { waitUntil: "networkidle2" });
-    await page.waitForSelector("form input", { timeout: 15000 });
-    // The password form is inside a collapsed <details> (passkey-first UI).
-    await page.click("summary.password-toggle");
-    await page.waitForFunction(
-        () => {
-            const inp = document.querySelector("form input");
-            return inp && inp.offsetParent !== null;
-        },
-        { timeout: 5000 },
-    );
-    const inputs = await page.$$("form input");
-    if (inputs.length < 2) throw new Error("login form did not render two inputs");
-    await inputs[0].type("admin");
-    await inputs[1].type(adminPassword);
-    await page.click("form button[type=submit]");
-    // Password login lands on the "register a passkey" prompt; skip it.
-    await page.waitForSelector(".skip-btn", { timeout: 15000 });
-    await page.click(".skip-btn");
-    await page.waitForSelector(".layout", { timeout: 15000 });
+    await login(page, { baseUrl: server.baseUrl, password: server.adminPassword });
     report.interactions.login = true;
     loggedIn = true;
 
@@ -283,9 +206,12 @@ try {
 } finally {
     fs.writeFileSync(path.join(reportDir, "report.json"), JSON.stringify(report, null, 2));
     await browser.close();
-    server.kill("SIGTERM");
-    await new Promise((r) => setTimeout(r, 300));
-    fs.rmSync(buildDir, { recursive: true, force: true });
+    await server.stop();
+    // Chromium profiles grow with every run; this machine's disk is tight.
+    fs.rmSync(path.join(os.homedir(), "mentis-e2e-chromium"), {
+        recursive: true,
+        force: true,
+    });
 }
 
 console.log(`[e2e] label=${label} ok=${report.ok}`);
