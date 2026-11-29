@@ -1403,7 +1403,7 @@ const shortcutDefinitions = computed(() => [
         description: "Check printer connection",
         hintKey: "P",
         allowInInput: true,
-        enabled: () => !printerAction.busy.value,
+        enabled: () => !printerAction.busy,
         handler: () => checkPrinter(),
     },
     {
@@ -1411,7 +1411,7 @@ const shortcutDefinitions = computed(() => [
         description: "Test AI connection",
         hintKey: "A",
         allowInInput: true,
-        enabled: () => !aiAction.busy.value,
+        enabled: () => !aiAction.busy,
         handler: () => checkAI(),
     },
     {
@@ -1419,7 +1419,7 @@ const shortcutDefinitions = computed(() => [
         description: "Create a backup now",
         hintKey: "B",
         allowInInput: true,
-        enabled: () => !backupAction.busy.value,
+        enabled: () => !backupAction.busy,
         handler: () => triggerBackup(),
     },
     {
@@ -1427,7 +1427,7 @@ const shortcutDefinitions = computed(() => [
         description: "Register a passkey",
         hintKey: "R",
         allowInInput: true,
-        enabled: () => !passkeyAction.busy.value,
+        enabled: () => !passkeyAction.busy,
         handler: () => registerPasskey(),
     },
     {
@@ -1435,7 +1435,7 @@ const shortcutDefinitions = computed(() => [
         description: "Re-index all notes",
         hintKey: "N",
         allowInInput: true,
-        enabled: () => !reindexNotesAction.busy.value,
+        enabled: () => !reindexNotesAction.busy,
         handler: () => reindexNotes(),
     },
     {
@@ -1443,7 +1443,7 @@ const shortcutDefinitions = computed(() => [
         description: "Re-index OCR files",
         hintKey: "O",
         allowInInput: true,
-        enabled: () => !reindexOCRAction.busy.value,
+        enabled: () => !reindexOCRAction.busy,
         handler: () => reindexOCR(),
     },
     {
@@ -1451,7 +1451,7 @@ const shortcutDefinitions = computed(() => [
         description: "Re-index STT files",
         hintKey: "T",
         allowInInput: true,
-        enabled: () => !reindexSTTAction.busy.value,
+        enabled: () => !reindexSTTAction.busy,
         handler: () => reindexSTT(),
     },
     {
@@ -1459,7 +1459,7 @@ const shortcutDefinitions = computed(() => [
         description: "Refresh all auto tags",
         hintKey: "U",
         allowInInput: true,
-        enabled: () => !autoTagsAction.busy.value,
+        enabled: () => !autoTagsAction.busy,
         handler: () => refreshAllAutoTags(),
     },
     {
@@ -1467,7 +1467,7 @@ const shortcutDefinitions = computed(() => [
         description: "Recalculate all recipe ingredient categories",
         hintKey: "G",
         allowInInput: true,
-        enabled: () => !recipeCategoriesAction.busy.value,
+        enabled: () => !recipeCategoriesAction.busy,
         handler: () => recalculateRecipeCategories(),
     },
     {
@@ -1475,7 +1475,7 @@ const shortcutDefinitions = computed(() => [
         description: "Delete unknown S3 files",
         hintKey: "D",
         allowInInput: true,
-        enabled: () => !unknownS3Action.busy.value,
+        enabled: () => !unknownS3Action.busy,
         handler: () => deleteUnknownS3(),
     },
     {
@@ -1483,7 +1483,7 @@ const shortcutDefinitions = computed(() => [
         description: "Delete orphaned search embeddings and chunks",
         hintKey: "X",
         allowInInput: true,
-        enabled: () => !searchLeftoversAction.busy.value,
+        enabled: () => !searchLeftoversAction.busy,
         handler: () => deleteSearchLeftovers(),
     },
     {

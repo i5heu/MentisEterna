@@ -1,4 +1,4 @@
-import { ref } from "vue";
+import { reactive, ref } from "vue";
 
 // One busy/err/ok triplet for an admin/maintenance action (OptionsView).
 //
@@ -54,5 +54,10 @@ export function useAdminAction({ fallbackError = "Request failed" } = {}) {
         }
     }
 
-    return { busy, err, ok, run, reset };
+    // reactive() so consumers read `action.busy` / `action.err` / `action.ok`
+    // WITHOUT .value — in templates AND in script. A plain object would keep
+    // the refs nested and Vue never auto-unwraps those, so template bindings
+    // like `:disabled="action.busy"` would be permanently truthy (this exact
+    // bug shipped once and was caught by the headless-Chrome E2E harness).
+    return reactive({ busy, err, ok, run, reset });
 }

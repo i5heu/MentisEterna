@@ -3,24 +3,24 @@ import { useAdminAction } from "../composables/useAdminAction.js";
 describe("useAdminAction", () => {
     test("run resolves: returns the value, busy flips and restores", async () => {
         const action = useAdminAction();
-        expect(action.busy.value).toBe(false);
+        expect(action.busy).toBe(false);
 
         const promise = action.run(async () => {
-            expect(action.busy.value).toBe(true);
+            expect(action.busy).toBe(true);
             return "queued";
         });
         const result = await promise;
         expect(result).toBe("queued");
-        expect(action.busy.value).toBe(false);
-        expect(action.err.value).toBe("");
-        expect(action.ok.value).toBe("queued");
+        expect(action.busy).toBe(false);
+        expect(action.err).toBe("");
+        expect(action.ok).toBe("queued");
     });
 
     test("a resolved string becomes the ok message", async () => {
         const action = useAdminAction();
         await action.run(async () => "Backup queued");
-        expect(action.ok.value).toBe("Backup queued");
-        expect(action.err.value).toBe("");
+        expect(action.ok).toBe("Backup queued");
+        expect(action.err).toBe("");
     });
 
     test("non-string results leave ok empty and are returned", async () => {
@@ -28,7 +28,7 @@ describe("useAdminAction", () => {
         const payload = { connected: true };
         const result = await action.run(async () => payload);
         expect(result).toBe(payload);
-        expect(action.ok.value).toBe("");
+        expect(action.ok).toBe("");
     });
 
     test("rejection lands in err, never rejects, returns undefined", async () => {
@@ -37,8 +37,8 @@ describe("useAdminAction", () => {
             throw new Error("boom");
         });
         expect(result).toBeUndefined();
-        expect(action.err.value).toBe("boom");
-        expect(action.busy.value).toBe(false);
+        expect(action.err).toBe("boom");
+        expect(action.busy).toBe(false);
     });
 
     test("rejection without message uses the fallback error", async () => {
@@ -46,7 +46,7 @@ describe("useAdminAction", () => {
         await action.run(async () => {
             throw new Error("");
         });
-        expect(action.err.value).toBe("Backup failed");
+        expect(action.err).toBe("Backup failed");
     });
 
     test("mapError customizes the error message", async () => {
@@ -59,7 +59,7 @@ describe("useAdminAction", () => {
             },
             { mapError: (e) => (e.name === "NotAllowedError" ? "Cancelled." : e.message) },
         );
-        expect(action.err.value).toBe("Cancelled.");
+        expect(action.err).toBe("Cancelled.");
     });
 
     test("okTtlMs re-clears the ok message", async () => {
@@ -67,9 +67,9 @@ describe("useAdminAction", () => {
         const action = useAdminAction();
         const p = action.run(async () => "queued", { okTtlMs: 1000 });
         await p;
-        expect(action.ok.value).toBe("queued");
+        expect(action.ok).toBe("queued");
         jest.advanceTimersByTime(1000);
-        expect(action.ok.value).toBe("");
+        expect(action.ok).toBe("");
         jest.useRealTimers();
     });
 
@@ -90,14 +90,14 @@ describe("useAdminAction", () => {
     test("run resets err/ok from the previous round", async () => {
         const action = useAdminAction();
         await action.run(async () => "done");
-        expect(action.ok.value).toBe("done");
+        expect(action.ok).toBe("done");
         await action.run(async () => {
             throw new Error("nope");
         });
-        expect(action.ok.value).toBe("");
-        expect(action.err.value).toBe("nope");
+        expect(action.ok).toBe("");
+        expect(action.err).toBe("nope");
         await action.run(async () => "again");
-        expect(action.err.value).toBe("");
+        expect(action.err).toBe("");
     });
 
     test("reset clears err/ok and cancels a pending ok timer", async () => {
@@ -105,9 +105,9 @@ describe("useAdminAction", () => {
         const action = useAdminAction();
         await action.run(async () => "queued", { okTtlMs: 1000 });
         action.reset();
-        expect(action.ok.value).toBe("");
+        expect(action.ok).toBe("");
         jest.advanceTimersByTime(5000);
-        expect(action.ok.value).toBe("");
+        expect(action.ok).toBe("");
         jest.useRealTimers();
     });
 });
