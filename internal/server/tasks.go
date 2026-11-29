@@ -57,6 +57,14 @@ func (s *Server) enqueueVSSIndex(noteID int64) {
 	if s.jobManager == nil {
 		return
 	}
+	// The _system embedding jobs (vss_index, sync_*_embedding) are only
+	// registered when the embedding client AND the vec0 extension are
+	// available (see registerJobs). On a VSS-less server the enqueue
+	// would fail with "definition not found" for every single note/file —
+	// skip silently instead of spamming the log.
+	if s.llm == nil || !s.db.VSSAvailable() {
+		return
+	}
 	payload, _ := json.Marshal(map[string]interface{}{
 		"note_id": noteID,
 	})
@@ -229,6 +237,14 @@ func (s *Server) enqueueOCREmbedding(fileID int64, ocrText string) {
 	if s.jobManager == nil {
 		return
 	}
+	// The _system embedding jobs (vss_index, sync_*_embedding) are only
+	// registered when the embedding client AND the vec0 extension are
+	// available (see registerJobs). On a VSS-less server the enqueue
+	// would fail with "definition not found" for every single note/file —
+	// skip silently instead of spamming the log.
+	if s.llm == nil || !s.db.VSSAvailable() {
+		return
+	}
 	payload, _ := json.Marshal(map[string]interface{}{
 		"file_id":  fileID,
 		"ocr_text": ocrText,
@@ -317,6 +333,14 @@ func (s *Server) syncSTTEmbeddingTask(_ context.Context, rt *jobs.RunContext) (s
 // enqueueSTTEmbedding enqueues a sync_stt_embedding job for the given file.
 func (s *Server) enqueueSTTEmbedding(fileID int64, sttText string) {
 	if s.jobManager == nil {
+		return
+	}
+	// The _system embedding jobs (vss_index, sync_*_embedding) are only
+	// registered when the embedding client AND the vec0 extension are
+	// available (see registerJobs). On a VSS-less server the enqueue
+	// would fail with "definition not found" for every single note/file —
+	// skip silently instead of spamming the log.
+	if s.llm == nil || !s.db.VSSAvailable() {
 		return
 	}
 	payload, _ := json.Marshal(map[string]interface{}{

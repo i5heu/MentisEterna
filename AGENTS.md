@@ -943,7 +943,26 @@ S3 endpoint definitions moved to `[media] endpoints` (keys stay env).
 
 ## Key Quirks
 
-**Vector extension loading**: `db.Open()` loads the `sqlite-vec` loadable extension (`vec0`) when available and gracefully falls back to standard SQLite otherwise. Tests that require vector search auto-skip with `t.Skip(...)` when the extension is unavailable — this is intentional, not a bug.
+**Vector extension loading**: `db.Open()` loads the `sqlite-vec` loadable
+extension (`vec0`) when available and gracefully falls back to standard
+SQLite otherwise. Tests that require vector search auto-skip with
+`t.Skip(...)` when the extension is unavailable — this is intentional,
+not a bug. `lib/vec0.so` is gitignored, so **CI runners never have the
+extension** and exercise the degraded path of every feature: handlers
+and tests must stay environment-independent. Rules of the road:
+- anything touching a `vss_*` virtual table must first check
+  `s.db.VSSAvailable()`: maintenance endpoints that are *only* about
+  embeddings return 503 (`handleReindexNotes`,
+  `handleDeleteSearchLeftovers`); endpoints with a VSS-independent core
+  (reindex STT/OCR: re-queue missing/errored transcriptions) drop the
+  vss join and the embedding arm of their query instead of 500ing with
+  "no such table" (see `handleReindexSTT`).
+- the `_system` embedding jobs (`vss_index`, `sync_ocr_embedding`,
+  `sync_stt_embedding`) are ONLY registered when the embedding client
+  AND VSS are available (`registerJobs` in server.go) — their enqueue
+  helpers (`tasks.go`) must skip silently under the same conditions or
+  every note save logs a "definition not found" error on VSS-less
+  servers.
 
 **sqlite-vec embedding refreshes**: in this app, vector rows are refreshed conservatively with `DELETE` then `INSERT`:
 ```sql

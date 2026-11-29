@@ -203,20 +203,28 @@ func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := s.db.Query(`
+	// Same VSS degradation as handleReindexSTT: without the vec0 extension
+	// there is no vss_files_ocr table and no embeddings to sync — the
+	// handler still re-queues missing or errored OCR runs.
+	vssJoin := ""
+	vssBranch := ""
+	if s.db.VSSAvailable() {
+		vssJoin = "LEFT JOIN vss_files_ocr v ON v.rowid = f.id"
+		vssBranch = " OR (focr.ocr_text != '' AND v.rowid IS NULL)"
+	}
+	rows, err := s.db.Query(fmt.Sprintf(`
 		SELECT f.id, COALESCE(focr.ocr_text, '')
 		FROM files f
 		LEFT JOIN files_ocr focr ON focr.file_id = f.id
-		LEFT JOIN vss_files_ocr v ON v.rowid = f.id
+		%s
 		WHERE f.deleted_at IS NULL
 		  AND f.mime_type IN ('image/jpeg','image/png','image/gif','image/webp','image/bmp','image/tiff','image/svg+xml')
 		  AND (
 		    focr.file_id IS NULL
-		    OR focr.error IS NOT NULL
-		    OR (focr.ocr_text != '' AND v.rowid IS NULL)
+		    OR focr.error IS NOT NULL%s
 		  )
 		ORDER BY f.id ASC
-	`)
+	`, vssJoin, vssBranch))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
 		return
@@ -233,7 +241,7 @@ func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 		}
 		// If we already have OCR text but no embedding, just enqueue the embedding.
 		// Otherwise, enqueue a full ocr_file job (which chains embedding on success).
-		if ocrText != "" {
+		if ocrText != "" && s.db.VSSAvailable() {
 			payload, _ := json.Marshal(map[string]interface{}{
 				"file_id":  fileID,
 				"ocr_text": ocrText,
@@ -266,20 +274,30 @@ func (s *Server) handleReindexSTT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The embedding-sync arm only exists with the vec0 extension: without
+	// it the vss_files_stt table doesn't exist and there are no embeddings
+	// to be missing. The handler still does its primary job (re-queueing
+	// missing or errored transcriptions) on VSS-less servers instead of
+	// 500ing with "no such table".
+	vssJoin := ""
+	vssBranch := ""
+	if s.db.VSSAvailable() {
+		vssJoin = "LEFT JOIN vss_files_stt v ON v.rowid = f.id"
+		vssBranch = " OR (fstt.stt_text != '' AND v.rowid IS NULL)"
+	}
 	rows, err := s.db.Query(fmt.Sprintf(`
 		SELECT f.id, COALESCE(fstt.stt_text, '')
 		FROM files f
 		LEFT JOIN files_stt fstt ON fstt.file_id = f.id
-		LEFT JOIN vss_files_stt v ON v.rowid = f.id
+		%s
 		WHERE f.deleted_at IS NULL
 		  AND f.mime_type IN (%s)
 		  AND (
 		    fstt.file_id IS NULL
-		    OR fstt.error IS NOT NULL
-		    OR (fstt.stt_text != '' AND v.rowid IS NULL)
+		    OR fstt.error IS NOT NULL%s
 		  )
 		ORDER BY f.id ASC
-	`, media.STTMIMETypeList()))
+	`, vssJoin, media.STTMIMETypeList(), vssBranch))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
 		return
@@ -296,7 +314,7 @@ func (s *Server) handleReindexSTT(w http.ResponseWriter, r *http.Request) {
 		}
 		// If we already have STT text but no embedding, just enqueue the embedding.
 		// Otherwise, enqueue a full stt_file job (which chains embedding on success).
-		if sttText != "" {
+		if sttText != "" && s.db.VSSAvailable() {
 			payload, _ := json.Marshal(map[string]interface{}{
 				"file_id":  fileID,
 				"stt_text": sttText,
