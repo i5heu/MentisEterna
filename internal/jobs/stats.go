@@ -108,9 +108,13 @@ func (m *Manager) Stats() (*StatsResponse, error) {
 		return nil, fmt.Errorf("job queue stats: %w", err)
 	}
 
-	// 24h window.
+	// 24h window. CAST the AVG: SQLite returns it as float64, and
+	// database/sql refuses to scan float64 into int64 — without the cast
+	// the whole /jobs/stats endpoint 500s on any server that has
+	// completed a job in the last 24h (caught by the browser E2E suite;
+	// see pkg/notetype/llminferencer/stats.go for the same cast).
 	rows, err := m.db.Query(
-		`SELECT status, COUNT(*), COALESCE(AVG(duration_ms), 0)
+		`SELECT status, COUNT(*), COALESCE(CAST(AVG(duration_ms) AS INTEGER), 0)
 		 FROM job_runs
 		 WHERE created_at >= datetime('now', '-1 day') AND status IN (?, ?)
 		 GROUP BY status`,

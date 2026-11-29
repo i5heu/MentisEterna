@@ -222,7 +222,13 @@ onMounted(() => {
     ensureTheme();
 
     model = monaco.editor.createModel(props.modelValue ?? "", props.language);
-    editor = monaco.editor.create(containerEl.value, buildOptions());
+    // The created model MUST be passed to the editor: without it Monaco
+    // creates its own internal model, every keystroke lands there, and the
+    // onDidChangeModelContent handler below emits model.getValue() from the
+    // ORPHANED model (always "") — the parent sees no change, notes never
+    // dirty, and typed bodies silently save as empty. Caught by the browser
+    // E2E suite (scripts/e2e-run.mjs).
+    editor = monaco.editor.create(containerEl.value, { ...buildOptions(), model });
 
     editor.onDidChangeModelContent(() => {
         if (applyingExternalValue) return;

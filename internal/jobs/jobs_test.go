@@ -1222,3 +1222,49 @@ func TestObserverReceivesLifecycleEvents(t *testing.T) {
 func contains(s, substr string) bool {
 	return strings.Contains(s, substr)
 }
+
+// TestStatsAvgDurationFractional guards the CAST(AVG(...) AS INTEGER) in
+// Stats(): SQLite returns AVG as float64 and database/sql refuses to scan
+// float64 into int64 — before the cast, GET /jobs/stats 500'd on any server
+// with completed runs in the last 24h (found by the browser E2E suite).
+func TestStatsAvgDurationFractional(t *testing.T) {
+	d := openTestDB(t)
+	m := newTestManager(t, d)
+
+	if err := m.UpsertDefinitions("test", []CronJob{{
+		Name: "job",
+		Task: func(context.Context, *RunContext) (string, error) { return "ok", nil },
+	}}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	var defID int64
+	if err := d.QueryRow(
+		`SELECT id FROM job_definitions WHERE plugin_id = 'test' AND name = 'job'`,
+	).Scan(&defID); err != nil {
+		t.Fatalf("def id: %v", err)
+	}
+
+	// Two done runs whose average is fractional (1.5): without the SQL
+	// cast the AVG column scans as float64 and the row scan errors.
+	for _, dur := range []int64{1, 2} {
+		if _, err := d.Exec(
+			`INSERT INTO job_runs (job_id, status, duration_ms) VALUES (?, ?, ?)`,
+			defID, StatusDone, dur,
+		); err != nil {
+			t.Fatalf("insert run: %v", err)
+		}
+	}
+
+	resp, err := m.Stats()
+	if err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	if resp.Last24h.Done != 2 {
+		t.Fatalf("24h done = %d, want 2", resp.Last24h.Done)
+	}
+	// CAST truncates: AVG(1, 2) = 1.5 → 1.
+	if resp.Last24h.DoneAvgMS != 1 {
+		t.Fatalf("24h avg = %d, want 1", resp.Last24h.DoneAvgMS)
+	}
+}

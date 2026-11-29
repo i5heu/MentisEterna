@@ -14,7 +14,18 @@ export function isEditableElement(el) {
     if (!el) return false;
     if (el.isContentEditable) return true;
     const tag = el.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    // Monaco's EditContext input mode (default-on in Chromium ≥121) keeps
+    // focus on a plain DIV (class "native-edit-context") instead of its
+    // textarea. Without this check the global shortcut handlers treat the
+    // editor as "not an input": Enter gets preventDefault'ed as the
+    // sidebar-open shortcut and Ctrl+A arms the attach-file hint chord —
+    // users could not type newlines or select-all in the note body editor
+    // (found by the browser E2E suite, scripts/e2e-run.mjs).
+    if (el.classList && el.classList.contains("native-edit-context")) return true;
+    // Older Monaco / fallback input path keeps focus on the hidden textarea.
+    if (el.classList && el.classList.contains("inputarea")) return true;
+    return false;
 }
 
 function normalizeKeyName(key) {
