@@ -71,6 +71,16 @@ export default [
         },
     },
     {
+        // The E2E harness runs in Node but its page.evaluate() callbacks
+        // execute in the browser — it needs both global sets.
+        files: ["scripts/e2e-verify.mjs"],
+        languageOptions: {
+            ecmaVersion: 2022,
+            sourceType: "module",
+            globals: { ...globals.node, ...globals.browser },
+        },
+    },
+    {
         // The service worker runs in a ServiceWorkerGlobalScope.
         files: ["public/sw.js"],
         languageOptions: {
