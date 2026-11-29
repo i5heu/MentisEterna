@@ -62,7 +62,22 @@
                         </div>
                     </template>
                     <div
-                        v-if="turn.answer"
+                        v-if="turn.thinking"
+                        class="turn-thinking"
+                    >
+                        <details :open="!turn.answer && turn.pending">
+                            <summary>◈ thinking</summary>
+                            <div class="thinking-text">{{ turn.thinking }}</div>
+                        </details>
+                    </div>
+                    <div
+                        v-if="turn.answer && turn.streaming"
+                        class="turn-answer streaming"
+                    >
+                        {{ turn.answer }}<span class="stream-cursor"></span>
+                    </div>
+                    <div
+                        v-else-if="turn.answer"
                         class="turn-answer"
                         v-html="renderAnswer(turn.answer)"
                     ></div>
@@ -135,6 +150,8 @@ async function ask() {
         routingLabel: "",
         privateExcluded: 0,
         answer: "",
+        thinking: "",
+        streaming: false,
         error: "",
     };
     turns.value.push(turn);
@@ -159,9 +176,27 @@ async function ask() {
                 turn.privateExcluded = ev.private_excluded || 0;
                 scrollFeed();
             },
+            onThinkingDelta: (ev) => {
+                // Reasoning deltas stream before/alongside the answer: show
+                // the model "thinking" live instead of a dead status line.
+                turn.pending = false;
+                turn.streaming = true;
+                turn.thinking += ev.delta || "";
+                scrollFeed();
+            },
+            onAnswerDelta: (ev) => {
+                turn.pending = false;
+                turn.streaming = true;
+                turn.answer += ev.delta || "";
+                scrollFeed();
+            },
             onAnswer: (ev) => {
                 turn.pending = false;
-                turn.answer = ev.answer || "";
+                turn.streaming = false;
+                turn.answer = ev.answer || turn.answer;
+                if (ev.thinking) {
+                    turn.thinking = ev.thinking;
+                }
                 scrollFeed();
             },
             onError: (ev) => {
@@ -401,6 +436,58 @@ defineExpose({ focus: () => inputEl.value?.focus() });
     padding-left: 12px;
     white-space: normal;
     word-break: break-word;
+}
+
+/* While tokens stream in, the answer renders as plain pre-wrapped text
+   (markdown is applied once the full answer is in — mid-stream rendering
+   would choke on unclosed fences/emphasis). */
+.turn-answer.streaming {
+    white-space: pre-wrap;
+}
+
+.stream-cursor {
+    display: inline-block;
+    width: 0.55em;
+    height: 1em;
+    margin-left: 2px;
+    vertical-align: text-bottom;
+    background: var(--accent-teal, #3fe0cf);
+    animation: stream-blink 1s steps(2, start) infinite;
+}
+
+@keyframes stream-blink {
+    to {
+        visibility: hidden;
+    }
+}
+
+/* The model's reasoning ("thinking"): streamed before/alongside the
+   answer; auto-open while it streams, auto-collapsed once the answer
+   arrives (the user can still toggle it). */
+.turn-thinking {
+    border-left: 2px solid var(--border-color, #143c46);
+    padding-left: 12px;
+    margin-bottom: 0.35rem;
+}
+
+.turn-thinking summary {
+    cursor: pointer;
+    color: var(--font-color-secondary, #7aa695);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    user-select: none;
+}
+
+.thinking-text {
+    color: var(--font-color-secondary, #7aa695);
+    font-size: 0.8rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 0.25rem 0 0.35rem;
+    border-top: 1px solid transparent;
 }
 
 .ans-cite {

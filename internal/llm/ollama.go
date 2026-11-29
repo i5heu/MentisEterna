@@ -250,6 +250,15 @@ type chatCompletionRequest struct {
 	Model    string        `json:"model"`
 	Messages []chatMessage `json:"messages"`
 	Stream   bool          `json:"stream"`
+	// OpenAI `stream_options.include_usage`: backends that support it report
+	// token usage in a final SSE chunk with empty choices. Backends that do
+	// not know the field ignore it; the call is then accounted with zero
+	// tokens (same as a non-streaming reply without a usage block).
+	StreamOptions *chatStreamOptions `json:"stream_options,omitempty"`
+}
+
+type chatStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 type chatCompletionResponse struct {

@@ -37,8 +37,23 @@ func newChatStubServer(t *testing.T, answer string) *chatStubServer {
 		stub.mu.Lock()
 		stub.requests = append(stub.requests, string(body))
 		stub.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, answer)
+		// The archive chat streams its completions: speak SSE with the
+		// whole answer as one content delta + a usage frame + [DONE].
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		frame, _ := json.Marshal(map[string]any{
+			"choices": []any{map[string]any{
+				"delta": map[string]any{"content": answer},
+			}},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
+		frame, _ = json.Marshal(map[string]any{
+			"choices": []any{},
+			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
 	}))
 	t.Cleanup(stub.server.Close)
 	return stub
@@ -133,6 +148,109 @@ func chatWithPost(t *testing.T, s *Server, query string) *httptest.ResponseRecor
 	w := httptest.NewRecorder()
 	s.archiveChat(w, r)
 	return w
+}
+
+// The archive chat streams its completion: thinking deltas (both the
+// reasoning_content field and inline <think…> blocks, split across chunk
+// boundaries), answer deltas, then the full answer — with an "llm" stage
+// status before the first token.
+func TestArchiveChatStreamsThinkingAndAnswerDeltas(t *testing.T) {
+	config.Reset()
+	t.Cleanup(config.Reset)
+	s, _, _ := setupChatServer(t)
+
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		sse := func(m map[string]any) {
+			b, _ := json.Marshal(m)
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			flusher.Flush()
+		}
+		delta := func(d map[string]any) {
+			sse(map[string]any{"choices": []any{map[string]any{"delta": d}}})
+		}
+		delta(map[string]any{"reasoning_content": "I should cite the notes. "})
+		delta(map[string]any{"content": "<think"})
+		delta(map[string]any{"content": ">inline reasoning…</th"})
+		delta(map[string]any{"content": "ink>"})
+		delta(map[string]any{"content": "The migration went well [1]."})
+		sse(map[string]any{
+			"choices": []any{},
+			"usage":   map[string]any{"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13},
+		})
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	t.Cleanup(stub.Close)
+
+	// Bind the chat usage to the streaming stub.
+	wNote := helperCreateNoteRawResp(t, s, fmt.Sprintf(`{
+		"title":"Inferencer","body":"","type":"llm_inferencer",
+		"custom_data":{
+			"provider":"compatible",
+			"base_url":%q,
+			"api_key":"sk-chat",
+			"default_tier":"small",
+			"tiers":{"small":{"model":"prov/small"}},
+			"usages":{"chat":{"tier":"small"}}
+		}
+	}`, stub.URL))
+	if wNote.Code >= 300 {
+		t.Fatalf("create inferencer note: %d: %s", wNote.Code, wNote.Body.String())
+	}
+
+	w := chatWithPost(t, s, "kubernetes migration")
+	events := parseChatStream(t, w)
+
+	// Event order: status(retrieve) → sources → status(llm) → deltas → answer → done.
+	llmStatus := -1
+	firstThink, firstAnswer, answerEv := -1, -1, -1
+	var thinkingDeltas, answerDeltas strings.Builder
+	for i, ev := range events {
+		switch ev.Type {
+		case "status":
+			if ev.Phase == "llm" && llmStatus < 0 {
+				llmStatus = i
+			}
+		case "thinking.delta":
+			if firstThink < 0 {
+				firstThink = i
+			}
+			thinkingDeltas.WriteString(ev.Delta)
+		case "answer.delta":
+			if firstAnswer < 0 {
+				firstAnswer = i
+			}
+			answerDeltas.WriteString(ev.Delta)
+		case "answer":
+			answerEv = i
+		}
+	}
+	if llmStatus < 0 {
+		t.Fatalf("no status(llm) event in stream")
+	}
+	if !strings.Contains(events[llmStatus].Message, "Answering with") {
+		t.Errorf("llm status message = %q", events[llmStatus].Message)
+	}
+	if firstThink < 0 || firstAnswer < 0 || answerEv < 0 {
+		t.Fatalf("missing stream events: think=%d answer=%d full=%d (%+v)", firstThink, firstAnswer, answerEv, events)
+	}
+	if llmStatus >= firstThink || firstThink >= firstAnswer || firstAnswer >= answerEv {
+		t.Errorf("event order wrong: llm=%d think=%d answer=%d full=%d", llmStatus, firstThink, firstAnswer, answerEv)
+	}
+	wantThinking := "I should cite the notes. inline reasoning…"
+	if got := thinkingDeltas.String(); got != wantThinking {
+		t.Errorf("thinking deltas = %q, want %q", got, wantThinking)
+	}
+	wantAnswer := "The migration went well [1]."
+	if got := answerDeltas.String(); got != wantAnswer {
+		t.Errorf("answer deltas = %q, want %q", got, wantAnswer)
+	}
+	full := events[answerEv]
+	if full.Answer != wantAnswer || full.Thinking != wantThinking {
+		t.Errorf("final answer event = %+v", full)
+	}
 }
 
 func TestArchiveChatRemoteExcludesPrivateNotes(t *testing.T) {

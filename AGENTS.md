@@ -337,7 +337,17 @@ Three intertwined features built on the chunked vector index
 
 - `{"query": "...", "types": [...]}` → NDJSON stream of events:
   `status(retrieve)` → `sources` (with `routing` + `private_excluded`) →
-  `answer` → `done` (or `error` + `done`).
+  `status(llm, "Answering with <model>…")` → `thinking.delta*` →
+  `answer.delta*` → `answer` (full text + `thinking`) → `done`
+  (or `error` + `done`). The completion is STREAMED (SSE,
+  `llm.ChatClient.CompleteStream`): thinking is extracted from both
+  `delta.reasoning_content`/`delta.reasoning` (DeepSeek-R1/OpenRouter
+  reasoning models) AND inline `<think…>` blocks in the content
+  (llama.cpp-style), with tags that straddle chunk boundaries split by
+  the incremental `thinkSplitter`. The UI shows the model's reasoning
+  live in a collapsible block (auto-collapsed once the answer arrives)
+  and streams the answer with a cursor; markdown is applied only to
+  the settled full answer.
 - Retrieval: query embedding (LocalAI) against `searchNoteChunkHits` +
   attachment OCR/STT merges, top 12 candidates, top 8 sources; context =
   numbered excerpts `[1]..[n]` (title/path/body, capped per note and in
@@ -571,7 +581,9 @@ frontend/scripts/e2e/lib/
 ├── app.mjs       # login/createNote/startEdit/saveNote/typeBody/selectNote…
 ├── mockllm.mjs   # OpenAI-compatible mock: /v1/embeddings (deterministic
 │                 #   2560-dim word-hash vectors), /v1/chat/completions
-│                 #   (per-usage canned answers), /v1/models
+│                 #   (per-usage canned answers; SSE when stream:true —
+│                 #   reasoning frame + word deltas + usage + [DONE]),
+│                 #   /v1/models
 ├── mockfeed.mjs  # local RSS feed + article pages
 ├── layout.mjs   # mobile layout audits: horizontal overflow, tap-target
 │                 #   sizes, modal fit + screenshot capture

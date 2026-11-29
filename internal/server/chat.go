@@ -2,7 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -47,13 +49,15 @@ type chatRouting struct {
 
 // chatStreamEvent is one NDJSON line of the archive chat stream.
 type chatStreamEvent struct {
-	Type            string       `json:"type"` // status | sources | answer | done | error
+	Type            string       `json:"type"` // status | sources | thinking.delta | answer.delta | answer | done | error
 	Phase           string       `json:"phase,omitempty"`
 	Message         string       `json:"message,omitempty"`
 	Sources         []chatSource `json:"sources,omitempty"`
 	Routing         *chatRouting `json:"routing,omitempty"`
 	PrivateExcluded int          `json:"private_excluded,omitempty"`
 	Answer          string       `json:"answer,omitempty"`
+	Thinking        string       `json:"thinking,omitempty"`
+	Delta           string       `json:"delta,omitempty"`
 }
 
 // archiveChat answers a question over the user's own notes
@@ -61,7 +65,8 @@ type chatStreamEvent struct {
 //
 //	POST /notes/chat {"query": "...", "types": ["standard","recipe"]} → NDJSON stream
 //
-// The stream emits status → sources → answer → done events. The "chat"
+// The stream emits status(retrieve) → sources → status(llm) →
+// thinking.delta* → answer.delta* → answer → done events. The "chat"
 // usage resolves through the llm_inferencer note (remote provider binding)
 // or falls back to the config.toml local LLM.
 //
@@ -228,16 +233,39 @@ func (s *Server) archiveChat(w http.ResponseWriter, r *http.Request) {
 		{Role: "user", Content: "Note context:\n\n" + context + "\n\nQuestion: " + query},
 	}
 
+	// The user is staring at the screen between "sources" and the first
+	// token: tell them what the model is doing and which model it is.
+	llmStatus := fmt.Sprintf("Answering with %s…", routing.Model)
+	if !send(chatStreamEvent{Type: "status", Phase: "llm", Message: llmStatus}) {
+		return
+	}
+
+	// Stream the completion: thinking deltas first (reasoning models),
+	// then answer deltas — the events are what makes the UI feel live.
+	// The final "answer" event carries the full text for consumers that
+	// do not assemble deltas (and for tests).
 	release = llm.BeginBackendUse(client)
-	answer, err := client.Complete(messages)
+	answer, thinking, err := client.CompleteStream(messages, func(d llm.ChatDelta) error {
+		if d.Thinking != "" {
+			if !send(chatStreamEvent{Type: "thinking.delta", Delta: d.Thinking}) {
+				return io.ErrClosedPipe
+			}
+		}
+		if d.Content != "" {
+			if !send(chatStreamEvent{Type: "answer.delta", Delta: d.Content}) {
+				return io.ErrClosedPipe
+			}
+		}
+		return nil
+	})
 	release()
-	if err != nil {
+	if err != nil && !errors.Is(err, io.ErrClosedPipe) {
 		log.Printf("archive chat completion error: %v", err)
 		fail("The chat model failed to answer. " + err.Error())
 		return
 	}
 
-	if !send(chatStreamEvent{Type: "answer", Answer: answer}) {
+	if !send(chatStreamEvent{Type: "answer", Answer: answer, Thinking: thinking}) {
 		return
 	}
 	send(chatStreamEvent{Type: "done", Phase: "complete", Message: "Done.", PrivateExcluded: privateExcluded})

@@ -544,6 +544,10 @@ export async function streamArchiveChat(token, query, options = {}) {
             options.onStatus?.(event);
         } else if (event.type === "sources") {
             options.onSources?.(event);
+        } else if (event.type === "thinking.delta") {
+            options.onThinkingDelta?.(event);
+        } else if (event.type === "answer.delta") {
+            options.onAnswerDelta?.(event);
         } else if (event.type === "answer") {
             options.onAnswer?.(event);
         } else if (event.type === "error") {

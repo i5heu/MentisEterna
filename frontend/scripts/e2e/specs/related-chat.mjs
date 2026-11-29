@@ -83,6 +83,45 @@ export default {
             assert(routing.length > 0, `routing label missing: "${routing}"`);
         });
 
+        // Streaming + thinking: the completion arrives as SSE — reasoning
+        // deltas first (visible in the collapsible thinking block), answer
+        // deltas after (progressively), markdown applied to the final text.
+        await ctx.test("answers stream with visible thinking, then a rendered answer", async () => {
+            await page.type(".archive-chat-modal input", `cite the ${token} capacitor again`);
+            await page.evaluate(() => {
+                document.querySelector(".archive-chat-modal button.ask-btn")?.click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const t = document.querySelector(".turn-thinking .thinking-text");
+                        return t && t.textContent.includes("Mock thinking");
+                    }),
+                { msg: "the model's reasoning (thinking) never showed", timeout: 40000 },
+            );
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        () =>
+                            !!document.querySelector(".turn-answer .ans-cite") &&
+                            !document.querySelector(".turn-answer.streaming"),
+                    ),
+                { msg: "streamed answer never settled into rendered markdown", timeout: 40000 },
+            );
+            const collapsed = await page.evaluate(() => {
+                const d = document.querySelector(".turn-thinking details");
+                return d && !d.open;
+            });
+            assert(collapsed, "thinking must auto-collapse once the answer arrives");
+            const thinking = await page.evaluate(
+                () => document.querySelector(".turn-thinking .thinking-text")?.textContent || "",
+            );
+            assert(
+                thinking.includes("check the notes"),
+                `thinking text wrong: "${thinking}"`,
+            );
+        });
+
         await ctx.test("source chip click navigates to the note and closes the modal", async () => {
             await page.evaluate(() => {
                 document.querySelector(".archive-chat-modal .source-chip")?.click();

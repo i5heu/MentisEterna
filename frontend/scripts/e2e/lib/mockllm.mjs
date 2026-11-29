@@ -152,11 +152,27 @@ export async function startMockLLM({ log = () => {} } = {}) {
 
             if (req.method === "POST" && path === "/chat/completions") {
                 calls.chat += 1;
-                const { model, messages } = json();
+                const { model, messages, stream } = json();
                 lastChatPrompt.value = (messages || []).map((m) => m.content).join("\n").slice(0, 500);
                 const content = pickCompletion(messages || []);
-                // The app's client always sends stream:false and expects a
-                // single JSON response (no SSE anywhere in internal/llm).
+
+                if (stream) {
+                    // The archive chat streams its completion (SSE): emit a
+                    // reasoning frame first (shown as the model's thinking),
+                    // then the answer word by word, then usage + [DONE].
+                    res.writeHead(200, { "content-type": "text/event-stream" });
+                    const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+                    send({ choices: [{ delta: { reasoning_content: "Mock thinking: let me check the notes. " } }] });
+                    const words = content.split(" ");
+                    for (const word of words) {
+                        send({ choices: [{ delta: { content: word + " " } }] });
+                    }
+                    send({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } });
+                    res.write("data: [DONE]\n\n");
+                    res.end();
+                    return;
+                }
+
                 res.writeHead(200, { "content-type": "application/json" });
                 res.end(
                     JSON.stringify({
