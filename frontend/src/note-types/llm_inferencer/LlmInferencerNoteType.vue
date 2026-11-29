@@ -563,11 +563,16 @@ const PROVIDER_DEFAULTS = {
     compatible: "",
 };
 
+// Human-readable provider names for the header badge; the server-provided
+// view.provider_label wins, this is the client-side fallback.
 const PROVIDER_LABELS = {
     openrouter: "OpenRouter",
     mistral: "Mistral",
     compatible: "OpenAI-compatible",
 };
+function providerLabel(provider) {
+    return PROVIDER_LABELS[provider] || provider || "—";
+}
 
 // --- server view (routed into uiSchema by the parent) ---
 const view = ref(null);

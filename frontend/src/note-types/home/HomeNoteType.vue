@@ -112,7 +112,7 @@ const props = defineProps({
     uiSchema: { type: Object, default: null },
 });
 
-const emit = defineEmits(["selectNote", "update:customData"]);
+defineEmits(["selectNote", "update:customData"]);
 
 // View data from the server (BuildView result)
 const viewData = ref({

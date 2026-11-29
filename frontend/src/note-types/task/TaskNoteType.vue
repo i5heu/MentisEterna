@@ -329,7 +329,7 @@ const props = defineProps({
     uiSchema: { type: Object, default: null },
 });
 
-const emit = defineEmits(["selectNote", "update:customData"]);
+const emit = defineEmits(["selectNote", "update:customData", "syncCustomData"]);
 
 const {
     loading: setLoading,

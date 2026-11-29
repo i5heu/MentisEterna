@@ -167,7 +167,7 @@
                 <!-- Search results mode -->
                 <template v-if="hasSidebarSearch">
                     <div
-                        v-for="(section, sectionIdx) in searchSectionGroups"
+                        v-for="section in searchSectionGroups"
                         :key="section.key"
                         class="search-section"
                         :class="{
@@ -212,10 +212,9 @@
                         >
                             {{ section.description }}
                         </div>
+                        <template v-for="item in section.items" :key="item.key">
                         <div
                             v-if="!section.collapsed"
-                            v-for="(item, itemIdx) in section.items"
-                            :key="item.key"
                             class="note-item search-note-item"
                             :class="{
                                 active: selected?.id === item.result.id,
@@ -258,6 +257,7 @@
                                 {{ relevancePct(item.result.distance) }}</span
                             >
                         </div>
+                        </template>
                     </div>
                     <div v-if="searchError && !searching" class="empty-list">
                         {{ searchError }}
@@ -544,10 +544,9 @@
                                                 section.items.length
                                             }}</span>
                                         </button>
+                                        <template v-for="item in section.items" :key="item.key">
                                         <div
                                             v-if="!section.collapsed"
-                                            v-for="item in section.items"
-                                            :key="item.key"
                                             class="parent-dropdown-item"
                                             :class="{
                                                 highlighted:
@@ -604,6 +603,7 @@
                                                 }}</span
                                             >
                                         </div>
+                                        </template>
                                     </template>
                                     <div
                                         v-if="
@@ -989,7 +989,7 @@
                             @input="onLinkEditorInput('reply')"
                             @click="onLinkEditorCaretMove('reply', $event)"
                             @keyup="onLinkEditorCaretMove('reply', $event)"
-                            @keydown="onLinkEditorKeydown('reply', $event)"
+                            @keydown.exact="onLinkEditorKeydown('reply', $event)"
                             @scroll="onLinkEditorScroll('reply')"
                             @keydown.enter.meta.exact="sendReply"
                             @keydown.enter.ctrl.exact="sendReply"
@@ -1384,7 +1384,7 @@ const {
 });
 
 // Upload queue composable + upload modal
-const { enqueueAttachment, enqueueInline, enqueueMultipleInline, resumeStoredUploads, active: activeUploads } = useUploadQueue();
+const { enqueueMultipleInline, resumeStoredUploads, active: activeUploads } = useUploadQueue();
 const showUploadModal = ref(false);
 
 // --- Composable wiring (extracted responsibilities) ---
@@ -1473,7 +1473,6 @@ const {
     onChunkedUploadComplete,
     onBodyDrop,
     onBodyPaste,
-    addAttachmentIfNew,
     removeAttachment,
     applyInlineUploadResolution,
 } = useAttachmentUploads({
@@ -1561,7 +1560,6 @@ const searchStore = useNoteSearch({
 });
 const {
     searchQuery,
-    searchSections,
     searchStatusMessage,
     searchError,
     searching,
@@ -1580,7 +1578,6 @@ const {
     setSearchTypes,
     toggleSearchType,
     toggleSearchSection,
-    selectableEntryKeyForIndex,
     exitSearchSelectionMode,
     focusSearchInput,
     clearSearchInput,
@@ -1624,8 +1621,6 @@ const {
 const {
     closeLinkHintMode,
     closeLinkSearch,
-    collapseActiveLinkSection,
-    expandActiveLinkSection,
     linkHintEntries,
     linkHintMode,
     linkHintTyped,
@@ -2153,7 +2148,7 @@ async function refreshThreadNoteInPlace(noteId = threadNote.value?.id) {
     }
 }
 
-const { editingElsewhere, liveRefreshPending, scheduleLiveRefresh } =
+const { editingElsewhere, liveRefreshPending } =
     useNotesLiveSync({
         selected,
         threadNote,
@@ -2492,7 +2487,7 @@ function onClickOutside(e) {
 }
 
 // URL routing: /note/<id:slug>[/thread/<id:slug>] ↔ note + thread selection
-const { pushURL, replaceURL, loadFromURL, onPopstate } = useNoteUrlSync({
+const { pushURL, loadFromURL, onPopstate } = useNoteUrlSync({
     token: tokenRef,
     notes,
     selected,

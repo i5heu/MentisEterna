@@ -25,7 +25,7 @@ export async function getOrCreateDevice() {
     if (cachedDevice) {
         return cachedDevice;
     }
-    let raw = null;
+    let raw;
     try {
         raw = localStorage.getItem(KEY_STORAGE);
     } catch {

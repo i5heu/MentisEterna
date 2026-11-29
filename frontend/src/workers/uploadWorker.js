@@ -213,7 +213,7 @@ function isAborted(uploadId) {
  * This allows resuming uploads where previously uploaded chunks are still on the server.
  * @returns {Promise<Array>}
  */
-async function fetchPendingSessions(noteId, token) {
+async function fetchPendingSessions(noteId) {
     const res = await fetch(`/notes/${noteId}/chunked/pending`, {
         credentials: "include",
     });
@@ -466,7 +466,7 @@ async function doResume(fileHash, entry, uploadId) {
 
     try {
         // Check if server has a pending session already.
-        const pendingSessions = await fetchPendingSessions(noteId, token);
+        const pendingSessions = await fetchPendingSessions(noteId);
         let serverUploadId = null;
         let alreadyDone = [];
 

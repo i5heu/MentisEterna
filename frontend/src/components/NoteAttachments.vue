@@ -128,7 +128,7 @@ const props = defineProps({
     token: String,
     noteId: { type: Number, default: null },
 });
-const emit = defineEmits(["remove"]);
+defineEmits(["remove"]);
 
 const { active } = useUploadQueue();
 
@@ -201,7 +201,7 @@ async function onTranscribe(file) {
                 "No transcription available yet. It may still be processing.";
             sttState[file.id] = "error";
         }
-    } catch (e) {
+    } catch {
         sttError[file.id] =
             "Transcription not yet available. Try again in a moment.";
         sttState[file.id] = "error";
@@ -249,7 +249,7 @@ async function onOCR(file) {
                 "No OCR result available yet. It may still be processing.";
             ocrState[file.id] = "error";
         }
-    } catch (e) {
+    } catch {
         ocrError[file.id] =
             "OCR not yet available. Try again in a moment.";
         ocrState[file.id] = "error";

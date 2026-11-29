@@ -29,10 +29,9 @@
                 </span>
                 <span>{{ section.items.length }}</span>
             </button>
+            <template v-for="item in section.items" :key="item.key">
             <div
                 v-if="!section.collapsed"
-                v-for="item in section.items"
-                :key="item.key"
                 class="link-search-item"
                 :class="{
                     highlighted:
@@ -76,6 +75,7 @@
                     relevancePct(item.result.distance)
                 }}</span>
             </div>
+            </template>
         </template>
         <div
             v-if="!searching && query.trim() && results.length === 0"

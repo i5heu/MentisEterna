@@ -68,7 +68,6 @@ const emit = defineEmits(["selectNote", "update:customData"]);
 
 const {
     loading: printing,
-    error: actionError,
     execute,
 } = usePluginAction(() => props.token);
 

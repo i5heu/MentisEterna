@@ -191,7 +191,7 @@ describe("useUploadQueue", () => {
         const uq = fresh();
 
         const id1 = uq.enqueue(file, 1, "t");
-        const id2 = uq.enqueue(file, 1, "t");
+        uq.enqueue(file, 1, "t");
         const id3 = uq.enqueue(file, 1, "t");
 
         // 2 slots open (concurrency 2); the 3rd stays queued.
@@ -211,7 +211,7 @@ describe("useUploadQueue", () => {
         const uq = fresh();
 
         const id1 = uq.enqueue(file, 1, "t");
-        const id2 = uq.enqueue(file, 1, "t");
+        uq.enqueue(file, 1, "t");
         const id3 = uq.enqueue(file, 1, "t");
         // 2 slots open; id3 sits in the queue.
         expect(workerInstance._posted).toHaveLength(2);

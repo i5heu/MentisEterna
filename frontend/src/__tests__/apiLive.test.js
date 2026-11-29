@@ -57,11 +57,6 @@ function eventDetail(type) {
     return call ? call[0].detail : undefined;
 }
 
-function eventCount(type) {
-    return global.window.dispatchEvent.mock.calls.filter(
-        ([ev]) => ev.type === type,
-    ).length;
-}
 
 beforeEach(() => {
     jest.useFakeTimers({ doNotFake: ["performance", "Date"] });

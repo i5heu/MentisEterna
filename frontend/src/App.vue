@@ -84,7 +84,7 @@ async function bootstrapSession() {
         token.value = "cookie-auth";
         // Retry recordings left pending by previous sessions.
         flushPendingAudio().catch(() => {});
-    } catch (e) {
+    } catch {
         token.value = "";
     } finally {
         authReady.value = true;

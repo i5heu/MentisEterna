@@ -59,7 +59,7 @@
 import { computed } from "vue";
 import { useUploadQueue } from "../composables/useUploadQueue.js";
 
-const { queue, active, completed, queueCount, cancel } = useUploadQueue();
+const { active, completed, queueCount, cancel } = useUploadQueue();
 
 const hasContent = computed(() => active.value.length > 0 || completed.length > 0 || queueCount.value > 0);
 

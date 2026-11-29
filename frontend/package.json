@@ -7,7 +7,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "jest",
-    "test:watch": "jest --watch"
+    "test:watch": "jest --watch",
+    "lint": "eslint ."
   },
   "dependencies": {
     "jsqr": "^1.4.0",
@@ -20,9 +21,13 @@
   "devDependencies": {
     "@babel/core": "^8.0.1",
     "@babel/preset-env": "^8.0.2",
+    "@eslint/js": "^10.0.1",
     "@vitejs/plugin-vue": "^5.2.1",
     "babel-jest": "^30.4.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-vue": "^10.12.1",
     "fake-indexeddb": "^6.2.5",
+    "globals": "^17.14.0",
     "jest": "^30.4.2",
     "vite": "^6.3.0"
   }

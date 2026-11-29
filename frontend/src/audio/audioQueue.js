@@ -150,13 +150,13 @@ export function flushPendingAudio(token) {
                     await uploadAudioRecording(effectiveToken, entry.parentId, entry.dateFlag, entry.blob, entry.filename);
                     await removePendingAudio(entry.id);
                     uploaded.push(entry.id);
-                } catch (e) {
+                } catch {
                     await addPendingAudio({ ...entry, attempts: entry.attempts + 1 });
                     failed.push(entry.id);
                 }
             }
             return { uploaded, failed };
-        } catch (e) {
+        } catch {
             // Token fetch failed (or IDB is unavailable): retry later.
             let pendingIds = [];
             try {

@@ -124,7 +124,7 @@ function pairingCanonicalBytes(payload) {
 // key_ops check, so the member is stripped — the key material itself is
 // algorithm-neutral.
 function withoutKeyOps(jwk) {
-    const { key_ops, ...clean } = jwk;
+    const { key_ops: _key_ops, ...clean } = jwk;
     return clean;
 }
 

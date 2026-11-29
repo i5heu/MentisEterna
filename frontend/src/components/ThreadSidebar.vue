@@ -155,7 +155,7 @@
                     @input="onLinkInput('threadReply')"
                     @click="onLinkCaretMove('threadReply', $event)"
                     @keyup="onLinkCaretMove('threadReply', $event)"
-                    @keydown="onLinkKeydown('threadReply', $event)"
+                    @keydown.exact="onLinkKeydown('threadReply', $event)"
                     @scroll="onLinkScroll('threadReply')"
                     @keydown.enter.meta.exact="sendReply"
                     @keydown.enter.ctrl.exact="sendReply"

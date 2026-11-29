@@ -23,9 +23,6 @@ function authHeaders(_token) {
     };
 }
 
-function authOnlyHeaders(_token) {
-    return {};
-}
 
 let liveSocket = null;
 let liveReconnectTimer = null;

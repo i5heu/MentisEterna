@@ -23,7 +23,7 @@ for (const file of process.argv.slice(2)) {
         failures++;
         continue;
     }
-    let bindingMetadata = {};
+    let bindingMetadata;
     try {
         const script = compileScript(descriptor, { id: "audit" });
         bindingMetadata = script.bindings;

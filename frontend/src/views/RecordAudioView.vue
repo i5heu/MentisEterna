@@ -162,7 +162,7 @@ async function requestMic() {
     try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         startRecorder(stream);
-    } catch (e) {
+    } catch {
         state.value = "mic-denied";
     }
 }
@@ -206,7 +206,7 @@ function teardownLevelMeter() {
     if (sourceNode) {
         try {
             sourceNode.disconnect();
-        } catch (e) {}
+        } catch { /* ignore */ }
         sourceNode = null;
     }
     if (audioCtx) {
@@ -270,7 +270,7 @@ async function persistAndUpload(entry) {
     savedEntry = entry;
     try {
         await addPendingAudio(entry);
-    } catch (e) {
+    } catch {
         state.value = "save-failed";
         return;
     }
@@ -287,7 +287,7 @@ async function uploadEntry(entry) {
         await removePendingAudio(entry.id);
         noteId.value = res && res.note && res.note.id ? res.note.id : null;
         state.value = "done";
-    } catch (e) {
+    } catch {
         state.value = "queued";
     }
 }
@@ -302,7 +302,7 @@ async function retrySave() {
     }
     try {
         await addPendingAudio(savedEntry);
-    } catch (e) {
+    } catch {
         state.value = "save-failed";
         return;
     }
@@ -315,14 +315,14 @@ async function handleOnline() {
     }
     try {
         await flushPendingAudio(token);
-    } catch (e) {
+    } catch {
         // flush never throws; belt and suspenders.
     }
     if (state.value === "queued" && savedEntry) {
-        let pending = [];
+        let pending;
         try {
             pending = await listPendingAudio();
-        } catch (e) {
+        } catch {
             pending = [];
         }
         if (!pending.some((p) => p.id === savedEntry.id)) {
@@ -342,7 +342,7 @@ async function boot() {
     } else {
         try {
             await fetchSession();
-        } catch (e) {
+        } catch {
             state.value = "needs-auth";
             return;
         }
@@ -373,7 +373,7 @@ onUnmounted(() => {
     if (recorder && recorder.state !== "inactive") {
         try {
             recorder.stop();
-        } catch (e) {
+        } catch {
             // no-op: stopping may fail without data
         }
     }

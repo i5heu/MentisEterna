@@ -1,5 +1,5 @@
 import { jest } from "@jest/globals";
-import { ref, shallowReactive, nextTick } from "vue";
+import { shallowReactive, nextTick } from "vue";
 
 // Composable ↔ registry boundary test: mock only `registry.js` and exercise the
 // real hydrate / re-normalize / emit guard behavior with a reactive props object.

@@ -28,7 +28,7 @@
 </template>
 
 <script setup>
-const props = defineProps({
+defineProps({
     modelValue: { type: Boolean, default: false },
     title: { type: String, default: "Keyboard Shortcuts" },
     subtitle: {
