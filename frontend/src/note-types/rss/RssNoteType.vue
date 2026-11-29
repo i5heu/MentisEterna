@@ -612,6 +612,15 @@ weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10</pre>
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { fetchNote } from "../../api.js";
+import {
+    digestSections,
+    evaluationHumansLine,
+    formatEval,
+    formatPoints,
+    publishedLabel as formatPublished,
+    filterItems,
+    sortItems,
+} from "./timeline.js";
 import RssItemCard from "./RssItemCard.vue";
 
 const props = defineProps({
@@ -647,45 +656,18 @@ watch(
     { immediate: true },
 );
 
-const filteredItems = computed(() => {
-    if (!view.value || !Array.isArray(view.value.items)) return [];
-    return view.value.items.filter((it) => {
-        if (stateFilter.value !== "all" && it.state !== stateFilter.value) {
-            return false;
-        }
-        if (feedFilter.value && it.feed_id !== feedFilter.value) {
-            return false;
-        }
-        return true;
-    });
-});
+const filteredItems = computed(() =>
+    filterItems(view.value?.items, {
+        state: stateFilter.value,
+        feedId: feedFilter.value,
+    }),
+);
 
 // The backend orders by date; the ranking/unread ordering is applied here so
 // the sort mode is instantly switchable without a re-fetch. Default: unread
 // articles first (everything not state "read"), ranked by points, then
 // newest.
-const displayItems = computed(() => {
-    const items = filteredItems.value.slice();
-    const points = (it) => Number(it.points) || 0;
-    const date = (it) => String(it.published_at || "");
-    if (sortMode.value === "score") {
-        items.sort(
-            (a, b) =>
-                points(b) - points(a) || date(b).localeCompare(date(a)),
-        );
-    } else if (sortMode.value === "old") {
-        items.reverse();
-    } else if (sortMode.value === "unread") {
-        const isRead = (it) => (it.state === "read" ? 1 : 0);
-        items.sort(
-            (a, b) =>
-                isRead(a) - isRead(b) ||
-                points(b) - points(a) ||
-                date(b).localeCompare(date(a)),
-        );
-    }
-    return items;
-});
+const displayItems = computed(() => sortItems(filteredItems.value, sortMode.value));
 
 // --- Article viewer: extracted content, fetched on demand via get_item ---
 // The view payload deliberately omits item content (it would dwarf the
@@ -710,55 +692,19 @@ const activeItem = computed(() => {
 // so the modal can render its header immediately.
 const modalMeta = computed(() => article.value ?? activeItem.value);
 
-const publishedLabel = computed(() => {
-    const s = modalMeta.value?.published_at;
-    if (!s) return "";
-    const d = new Date(s);
-    if (Number.isNaN(d.getTime())) return s;
-    return d.toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-    });
-});
+const publishedLabel = computed(() => formatPublished(modalMeta.value?.published_at));
 
 // --- Evaluation display helpers (modal) ---
 
-const evalPoints = computed(() =>
-    Number(modalMeta.value?.points ?? 0).toFixed(1),
-);
+const evalPoints = computed(() => formatPoints(modalMeta.value));
 
-const evalNum = (field) =>
-    Number(modalMeta.value?.[field] ?? 0).toFixed(2);
+const evalNum = (field) => formatEval(modalMeta.value, field);
 
-const fmtMillions = (millions) => {
-    const n = Number(millions) || 0;
-    if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}B`;
-    return `${n}M`;
-};
-
-const evaluatedHumans = computed(() => {
-    const m = modalMeta.value;
-    if (!m || !m.evaluated) return "";
-    const nowD = Number(m.affected_now_direct ?? 0);
-    const nowI = Number(m.affected_now_indirect ?? 0);
-    const futD = Number(m.affected_future_direct ?? 0);
-    const futI = Number(m.affected_future_indirect ?? 0);
-    if (!nowD && !nowI && !futD && !futI) return "";
-    return `Humans affected: now ${fmtMillions(nowD)} direct / ${fmtMillions(nowI)} indirect · future ${fmtMillions(futD)} direct / ${fmtMillions(futI)} indirect`;
-});
+const evaluatedHumans = computed(() => evaluationHumansLine(modalMeta.value));
 
 // The three telegraph F/O/Q sections of the loaded article's structured
 // summary (empty when none stored yet).
-const articleDigest = computed(() => {
-    const s = article.value?.structured_summary;
-    if (!s) return [];
-    return [
-        { title: "What has changed in reality?", lines: s.what_changed || [] },
-        { title: "Why has reality changed?", lines: s.why || [] },
-        { title: "What are the new implications?", lines: s.implications || [] },
-    ].filter((sec) => sec.lines.length > 0);
-});
+const articleDigest = computed(() => digestSections(article.value?.structured_summary));
 
 // If the item leaves the view lists (e.g. purged by retention after a
 // refresh), close the modal — its footer actions would otherwise dangle.
