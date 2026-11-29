@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -427,6 +428,28 @@ func TestLoadEmptyFileKeepsDefaults(t *testing.T) {
 			}
 			if cfg.LLM.EmbeddingMaxChars != 16*1024 {
 				t.Errorf("LLM.EmbeddingMaxChars = %d, want default %d", cfg.LLM.EmbeddingMaxChars, 16*1024)
+			}
+		})
+	}
+}
+
+// TestLoadClampsInvalidEmbeddingBudget verifies that a non-positive
+// embedding_max_chars falls back to the default instead of poisoning the
+// search indexer's rune-splitting (a zero budget used to panic it).
+func TestLoadClampsInvalidEmbeddingBudget(t *testing.T) {
+	for name, val := range map[string]int{
+		"zero":       0,
+		"negative":   -5,
+		"absurd low": -1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			Reset()
+			t.Cleanup(Reset)
+
+			content := "[llm]\nembedding_max_chars = " + strconv.Itoa(val) + "\n"
+			loadConfigFile(t, writeConfigFile(t, content))
+			if got := Get().LLM.EmbeddingMaxChars; got != 16*1024 {
+				t.Errorf("LLM.EmbeddingMaxChars = %d, want default %d after clamping %d", got, 16*1024, val)
 			}
 		})
 	}

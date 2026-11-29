@@ -300,15 +300,21 @@ func splitLongTextForEmbedding(text string) []string {
 	if text == "" {
 		return nil
 	}
-	if utf8.RuneCountInString(text) <= llm.MaxEmbeddingChars() {
+	budget := llm.MaxEmbeddingChars()
+	if budget <= 0 {
+		// Degenerate budget (nothing else validated it): split into one
+		// chunk instead of panicking on the division below.
+		return []string{text}
+	}
+	if utf8.RuneCountInString(text) <= budget {
 		return []string{text}
 	}
 
 	runes := []rune(text)
-	chunks := make([]string, 0, len(runes)/llm.MaxEmbeddingChars()+1)
+	chunks := make([]string, 0, len(runes)/budget+1)
 	start := 0
 	for start < len(runes) {
-		end := start + llm.MaxEmbeddingChars()
+		end := start + budget
 		if end >= len(runes) {
 			chunk := strings.TrimSpace(string(runes[start:]))
 			if chunk != "" {
@@ -318,7 +324,7 @@ func splitLongTextForEmbedding(text string) []string {
 		}
 
 		split := end
-		for i := end; i > start+llm.MaxEmbeddingChars()/2; i-- {
+		for i := end; i > start+budget/2; i-- {
 			if unicode.IsSpace(runes[i-1]) {
 				split = i
 				break

@@ -182,6 +182,11 @@ func Load(path string) error {
 	if _, err := toml.DecodeFile(path, &c); err != nil {
 		return err
 	}
+	// Guard: a non-positive embedding budget would panic the rune-splitting
+	// in the search indexer; fall back to the built-in default instead.
+	if c.LLM.EmbeddingMaxChars <= 0 {
+		c.LLM.EmbeddingMaxChars = DefaultConfig().LLM.EmbeddingMaxChars
+	}
 	current = c
 	return nil
 }

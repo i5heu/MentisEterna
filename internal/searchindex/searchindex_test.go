@@ -408,6 +408,26 @@ func TestSplitLongTextForEmbedding(t *testing.T) {
 	}
 }
 
+// TestSplitLongTextDegenerateBudget verifies that a non-positive embedding
+// budget (config.Load now clamps it, but the chunker must not trust its
+// caller) degrades to a single whole-text chunk instead of panicking on
+// the capacity division.
+func TestSplitLongTextDegenerateBudget(t *testing.T) {
+	text := strings.Repeat("word ", 30)
+	for name, budget := range map[string]int{
+		"zero budget":     0,
+		"negative budget": -7,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setEmbeddingBudget(t, budget)
+			got := splitLongTextForEmbedding(text)
+			if len(got) != 1 || got[0] != strings.TrimSpace(text) {
+				t.Errorf("budget %d: got %q, want single whole-text chunk", budget, got)
+			}
+		})
+	}
+}
+
 // TestSplitLongTextForEmbeddingInvariants checks the properties that must
 // hold for ANY input and budget: every chunk is non-empty, no chunk exceeds
 // the rune budget, and no textual content is lost or invented — dropping
