@@ -550,6 +550,18 @@ SQLite DB, built FrontEndDist, headless Chromium; exit 0 only if every
 case passes. `--filter SUBSTR` runs one spec, `--report-dir` receives
 `report.json` + failure screenshots.
 
+**Suite integrity guard**: `node scripts/e2e-import-check.mjs`
+(`npm run check:e2e-imports`, also a CI step) — every lib/spec module
+must import from a fresh checkout, the runner's `specFiles` list must
+match `specs/` exactly (a forgotten entry = a spec that silently never
+runs), both entry points must parse, their relative imports must exist,
+and every suite file must be **tracked by git** (a gitignored file passes
+everything locally and vanishes on clone — exactly how the original
+`lib/` accident shipped: the root `.gitignore` pattern `lib/`, meant
+only for the prebuilt SQLite extension, silently excluded
+`frontend/scripts/e2e/lib/` for 8 commits). Run it after adding/renaming
+specs or touching `.gitignore`.
+
 ```
 frontend/scripts/e2e-run.mjs          # runner: boots everything, runs specs
 frontend/scripts/e2e/specs/*.mjs      # one module per feature area

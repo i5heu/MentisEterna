@@ -9,7 +9,8 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "lint": "eslint .",
-    "test:e2e": "node scripts/e2e-run.mjs"
+    "test:e2e": "node scripts/e2e-run.mjs",
+    "check:e2e-imports": "node scripts/e2e-import-check.mjs"
   },
   "dependencies": {
     "jsqr": "^1.4.0",

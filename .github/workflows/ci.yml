@@ -51,6 +51,14 @@ jobs:
       - name: Install
         run: npm ci
 
+      # The browser E2E suite is too heavy for CI, but its FILE integrity is
+      # cheap: every module must import from a fresh checkout, the specFiles
+      # list must match specs/, and every suite file must be git-tracked —
+      # the `lib/` .gitignore accident shipped a broken-from-clone suite for
+      # 8 commits because nothing imported it.
+      - name: E2E suite integrity
+        run: node scripts/e2e-import-check.mjs
+
       - name: Lint
         run: npm run lint
 
