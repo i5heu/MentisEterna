@@ -103,6 +103,8 @@ await waitHealthy();
 console.log("[e2e] server healthy; logged-in password captured");
 
 // --- Browser ------------------------------------------------------------------
+fs.mkdirSync(reportDir, { recursive: true });
+
 const browser = await puppeteer.launch({
     executablePath: chromePath,
     headless: true,
@@ -279,11 +281,11 @@ try {
     report.ok = false;
     report.notes = [...notes, `fatal: ${e.message}`];
 } finally {
-    fs.mkdirSync(reportDir, { recursive: true });
     fs.writeFileSync(path.join(reportDir, "report.json"), JSON.stringify(report, null, 2));
     await browser.close();
     server.kill("SIGTERM");
     await new Promise((r) => setTimeout(r, 300));
+    fs.rmSync(buildDir, { recursive: true, force: true });
 }
 
 console.log(`[e2e] label=${label} ok=${report.ok}`);

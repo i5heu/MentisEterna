@@ -509,6 +509,35 @@ params/catch bindings; `v-html` on sanitized app-generated markdown is
 allowed; props without defaults stay allowed (adding defaults would change
 Vue 3 behavior).
 
+### Browser E2E (headless Chromium)
+
+`node scripts/e2e-verify.mjs` boots the real server against a throwaway
+SQLite DB + the built FrontEndDist and drives the app in headless
+Chromium (system binary via `CHROME_PATH`, default
+`/usr/bin/chromium-browser`; snap Chromium cannot read `/tmp`, so the
+browser profile lives under `$HOME`). It logs in through the real UI
+(password login → "Skip for now" passkey prompt → NotesView), creates +
+saves a note through Monaco, probes the computed styles of one element
+per scoped-CSS region, drives an OptionsView admin action end-to-end
+(busy state observed mid-flight), and writes `report.json` + screenshots
+to `--report-dir`. Exit 0 = clean.
+
+Refactor workflow: run it against a build before and after a change
+(`--label`, `--server-dir` to point at another tree's FrontEndDist) and
+diff the reports; a CSS/template refactor must keep the probes identical
+(the NotesView style split shipped with all 11 probes matching and a
+0-pixel screenshot diff). It catches what unit tests, ESLint, and the
+binding audit cannot — its first run found nested-ref bindings that made
+every OptionsView admin button permanently disabled.
+
+Gotchas encoded in the harness: new notes are drafts (type into Monaco +
+Save before anything lands in the DB); navigating away from a dirty note
+pops a native `confirm()` (auto-accepted, logged); the pre-login
+`GET /session` 401 is filtered as expected noise.
+
+The lint bar does not run it in CI (needs a Chromium binary); run it
+manually after template-heavy surgery.
+
 ### Component contract
 
 Every note-type component receives the same props:
