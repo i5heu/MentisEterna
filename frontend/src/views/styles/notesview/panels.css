@@ -176,11 +176,43 @@
         padding: 0;
     }
 
-    /* Tap-target sizing for phones */
+    /* Tap-target sizing for phones. The button classes in this app are a
+       family (btn, btn-ghost, btn-amber, btn-danger, btn-primary, icon-btn)
+       — only `.btn` carried the floor before, leaving e.g. the sidebar ⚡/⚙
+       at 27px and + New Note at 28px. Give every non-compact button and
+       form control at least 2.5rem (40px); chips get 2.25rem. `.btn-sm`
+       stays compact on purpose (dense list rows). */
     .note-item {
         min-height: 3rem;
     }
-    .layout.mobile .btn {
+    .layout.mobile .btn,
+    .layout.mobile .btn-ghost,
+    .layout.mobile .btn-amber,
+    .layout.mobile .btn-danger,
+    .layout.mobile .btn-primary,
+    .layout.mobile .icon-btn,
+    .layout.mobile button:not(.btn-sm) {
+        min-height: 2.5rem;
+    }
+    /* The monospace app title is one unbreakable word: without a shrink
+       floor the header row (logo + title + ⚡ + ⚙ + ✕) overflows the narrow
+       phone drawer and pushes the trailing buttons past the viewport. */
+    .layout.mobile .app-title {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .layout.mobile .icon-btn {
+        min-width: 2.5rem;
+    }
+    .layout.mobile .related-chip {
+        min-height: 2.25rem;
+    }
+    .layout.mobile input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+    .layout.mobile select,
+    .layout.mobile textarea {
         min-height: 2.5rem;
     }
 }

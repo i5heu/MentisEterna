@@ -1,0 +1,74 @@
+// Boots the real MentisEterna Go server against a throwaway SQLite DB.
+// Shared by e2e-verify.mjs and the feature suite (scripts/e2e-run.mjs).
+//
+// Snap-Chromium note: the browser profile must live under $HOME, but the
+// server binary/DB live in os.tmpdir() — only Chromium is snap-confined.
+
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export async function bootServer({ serverDir, env = {}, configExtra = "", log = () => {} } = {}) {
+    const buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "mentis-e2e-"));
+    const binPath = path.join(buildDir, "mentis-server");
+    log("[e2e] building server binary...");
+    execFileSync("go", ["build", "-o", binPath, "./cmd/server"], { cwd: serverDir, stdio: "inherit" });
+
+    const port = 18000 + Math.floor(Math.random() * 2000);
+    const dbPath = path.join(buildDir, "e2e.db");
+    const configPath = path.join(buildDir, "config.toml");
+    fs.writeFileSync(
+        configPath,
+        `[database]\npath = "${dbPath}"\n\n[server]\naddr = "127.0.0.1:${port}"\n${configExtra}`,
+    );
+
+    const server = spawn(binPath, ["-config", configPath, "-create-db"], {
+        cwd: serverDir,
+        env: { ...process.env, ...env },
+    });
+
+    let adminPassword = null;
+    let serverLog = "";
+    server.stdout.on("data", (d) => {
+        const s = d.toString();
+        serverLog += s;
+        const m = s.match(/Admin password \(shown only once\): (\S+)/);
+        if (m) adminPassword = m[1];
+    });
+    server.stderr.on("data", (d) => {
+        serverLog += d.toString();
+    });
+
+    async function waitHealthy() {
+        for (let i = 0; i < 100; i++) {
+            if (adminPassword) {
+                try {
+                    const r = await fetch(`http://127.0.0.1:${port}/health`);
+                    if (r.ok) return;
+                } catch {
+                    /* not up yet */
+                }
+            }
+            await new Promise((r) => setTimeout(r, 150));
+        }
+        throw new Error("server did not become healthy\n" + serverLog.slice(-2000));
+    }
+    await waitHealthy();
+
+    let stopped = false;
+    return {
+        baseUrl: `http://127.0.0.1:${port}`,
+        port,
+        dbPath,
+        adminPassword,
+        getLog: () => serverLog,
+        async stop() {
+            if (stopped) return;
+            stopped = true;
+            server.kill("SIGTERM");
+            await new Promise((r) => setTimeout(r, 300));
+            fs.rmSync(buildDir, { recursive: true, force: true });
+        },
+    };
+}

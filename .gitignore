@@ -6,7 +6,7 @@ data/
 *.db-*
 frontend/node_modules/
 FrontEndDist/
-lib/
+/lib/
 start.sh
 /tmp/*
 /server
@@ -21,3 +21,4 @@ connect_printer.sh
 config.toml
 mentis-data/
 chronos.py
+frontend/.e2e-features-report/

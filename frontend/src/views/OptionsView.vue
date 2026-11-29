@@ -2147,6 +2147,17 @@ onUnmounted(() => {
 }
 
 @media (max-width: 600px) {
+    /* Phone tap-target floor (matches the notes-view mobile block):
+       non-compact buttons and form controls get at least 2.5rem. */
+    .options-wrap button:not(.btn-sm) {
+        min-height: 2.5rem;
+    }
+    .options-wrap input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+    .options-wrap select,
+    .options-wrap textarea {
+        min-height: 2.5rem;
+    }
+
     .options-card {
         padding: 1.25rem;
     }

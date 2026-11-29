@@ -2306,6 +2306,9 @@ function newNote(
     }
 
     threadNote.value = null;
+    // On mobile the user taps + New Note from the drawer; the fresh editor
+    // must not stay hidden behind it (selectNote does the same).
+    mobileSidebarOpen.value = false;
     const defaultType = parentNote
         ? getDefaultChildType(parentNote.type)
         : "standard";
