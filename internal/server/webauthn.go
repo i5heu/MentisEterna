@@ -86,8 +86,7 @@ func (s *webAuthnSessionStore) Get(token string) (webauthn.SessionData, bool) {
 // handleWebAuthnRegisterBegin generates a creation challenge and sends it to the client.
 // GET /webauthn/register/begin
 func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 
@@ -122,8 +121,7 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 // handleWebAuthnRegisterFinish validates the creation response and persists the credential.
 // POST /webauthn/register/finish
 func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
@@ -175,8 +173,7 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 // handleWebAuthnLoginBegin generates an assertion challenge for discoverable login.
 // GET /webauthn/login/begin
 func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 
@@ -197,8 +194,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 // handleWebAuthnLoginFinish validates the assertion and issues a session token.
 // POST /webauthn/login/finish
 func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 

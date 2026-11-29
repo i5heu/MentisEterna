@@ -13,8 +13,7 @@ import (
 // handleJobStats serves GET /jobs/stats: worker pools, queue depth,
 // 24 h window, and per-definition lifetime statistics.
 func (s *Server) handleJobStats(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 	resp, err := s.jobManager.Stats()
@@ -26,8 +25,7 @@ func (s *Server) handleJobStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 	resp, err := s.jobManager.ListRuns(50)

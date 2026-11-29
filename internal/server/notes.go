@@ -394,8 +394,7 @@ func isVideoMIME(mimeType string) bool {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -906,8 +905,7 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request) {
 // setNotePin toggles the pinned status of a note.
 // POST /notes/:id/pin with {"pinned": true|false}
 func (s *Server) setNotePin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	id, ok := noteID(w, r)
@@ -953,8 +951,7 @@ func (s *Server) setNotePin(w http.ResponseWriter, r *http.Request) {
 // prompts (e.g. the RSS classification prompt) downgrade to the local LLM.
 // POST /notes/:id/privacy with {"high_private": true|false}
 func (s *Server) setNotePrivacy(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	id, ok := noteID(w, r)
@@ -1150,8 +1147,7 @@ func (s *Server) getNoteHistory(w http.ResponseWriter, r *http.Request) {
 // handlePluginAction handles RPC-style actions for plugins.
 // POST /notes/:id/action  (legacy; delegates to the unified dispatcher)
 func (s *Server) handlePluginAction(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
@@ -1174,8 +1170,7 @@ func (s *Server) handlePluginAction(w http.ResponseWriter, r *http.Request) {
 // handlePluginActionV2 handles the new action route.
 // POST /notes/:id/actions/:actionID
 func (s *Server) handlePluginActionV2(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
@@ -1248,8 +1243,7 @@ func (s *Server) dispatchAction(w http.ResponseWriter, r *http.Request, noteID i
 // handleAutoTags regenerates model-based tags for the current saved note state.
 // POST /notes/:id/auto-tags
 func (s *Server) handleAutoTags(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.autoTagger == nil {
@@ -1408,8 +1402,7 @@ func (s *Server) handleNoteTypes(w http.ResponseWriter, r *http.Request) {
 // handleTags returns known tags filtered by an optional ?q= prefix query.
 // GET /tags?q=foo
 func (s *Server) handleTags(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 

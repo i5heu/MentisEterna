@@ -115,8 +115,7 @@ func (s *Server) handleChunkedStart(w http.ResponseWriter, r *http.Request, note
 		http.Error(w, "media not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
@@ -244,8 +243,7 @@ func (s *Server) handleChunkedChunk(w http.ResponseWriter, r *http.Request, note
 		http.Error(w, "media not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
@@ -352,8 +350,7 @@ func (s *Server) handleChunkedChunk(w http.ResponseWriter, r *http.Request, note
 // handleChunkedStatus returns the current state of a chunked upload session.
 // GET /notes/{id}/chunked/{uploadID}
 func (s *Server) handleChunkedStatus(w http.ResponseWriter, r *http.Request, noteID int64, uploadID string) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 
@@ -640,8 +637,7 @@ func (s *Server) handleChunkedFinish(w http.ResponseWriter, r *http.Request, not
 		http.Error(w, "media not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
@@ -685,8 +681,7 @@ func (s *Server) handleChunkedFinish(w http.ResponseWriter, r *http.Request, not
 // handleChunkedCancel cancels an upload session and cleans up its chunks.
 // POST /notes/{id}/chunked/{uploadID}/cancel
 func (s *Server) handleChunkedCancel(w http.ResponseWriter, r *http.Request, noteID int64, uploadID string) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
@@ -704,8 +699,7 @@ func (s *Server) handleChunkedCancel(w http.ResponseWriter, r *http.Request, not
 // a note so the frontend can resume uploads after tab close or browser crash.
 // GET /notes/{id}/chunked/pending
 func (s *Server) handleChunkedPending(w http.ResponseWriter, r *http.Request, noteID int64) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 

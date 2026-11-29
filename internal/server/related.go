@@ -34,8 +34,7 @@ type RelatedNote struct {
 //
 // GET /notes/:id/related
 func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 	id, ok := noteID(w, r)

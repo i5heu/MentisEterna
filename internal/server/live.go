@@ -165,8 +165,7 @@ func (h *liveHub) startJanitor(ctx context.Context) {
 }
 
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 	username, _, err := s.sessionUsername(r)

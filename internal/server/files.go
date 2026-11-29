@@ -20,8 +20,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "media not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
@@ -96,8 +95,7 @@ func (s *Server) uploadInlineFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "media not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
@@ -181,8 +179,7 @@ func (s *Server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "media not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodDelete {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodDelete) {
 		return
 	}
 
@@ -210,8 +207,7 @@ func (s *Server) handleFileOCR(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "media not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 
@@ -275,8 +271,7 @@ func (s *Server) handleFileSTT(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "media not configured", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 

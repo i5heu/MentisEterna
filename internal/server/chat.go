@@ -71,8 +71,7 @@ type chatStreamEvent struct {
 // includes everything. The response reports how many private notes were
 // excluded so the UI can say why an answer may be missing context.
 func (s *Server) archiveChat(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	var in struct {

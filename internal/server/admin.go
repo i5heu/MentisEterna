@@ -22,8 +22,7 @@ import (
 // --- Backup Handler ---
 
 func (s *Server) handleBackupTrigger(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.backupService == nil {
@@ -44,8 +43,7 @@ func (s *Server) handleBackupTrigger(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBackupPurge(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.backupService == nil {
@@ -67,8 +65,7 @@ func (s *Server) handleBackupPurge(w http.ResponseWriter, r *http.Request) {
 // --- Maintenance Reindex Handlers ---
 
 func (s *Server) handleRecalculateRecipeIngredientCategories(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.llm == nil {
@@ -93,8 +90,7 @@ func (s *Server) handleRecalculateRecipeIngredientCategories(w http.ResponseWrit
 // tables: rows that reference deleted notes or files. Returns the count of
 // deleted rows per table.
 func (s *Server) handleDeleteSearchLeftovers(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if !s.db.VSSAvailable() {
@@ -150,8 +146,7 @@ func (s *Server) handleDeleteSearchLeftovers(w http.ResponseWriter, r *http.Requ
 // handleReindexNotes enqueues vss_index jobs for all notes that are missing
 // chunked search embeddings. Returns the count of enqueued jobs.
 func (s *Server) handleReindexNotes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if !s.db.VSSAvailable() || s.llm == nil {
@@ -200,8 +195,7 @@ func (s *Server) handleReindexNotes(w http.ResponseWriter, r *http.Request) {
 // handleReindexOCR enqueues ocr_file jobs for image files that are missing OCR
 // text OR have OCR text but are missing embeddings in vss_files_ocr.
 func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.mediaService == nil || s.ocrClient == nil {
@@ -264,8 +258,7 @@ func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 // handleReindexSTT enqueues stt_file jobs for audio files that are missing STT
 // text OR have STT text but are missing embeddings in vss_files_stt.
 func (s *Server) handleReindexSTT(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.mediaService == nil || s.sttClient == nil {
@@ -328,8 +321,7 @@ func (s *Server) handleReindexSTT(w http.ResponseWriter, r *http.Request) {
 // handleReindexAllOCR enqueues ocr_file jobs for ALL image files, regardless of
 // whether they have already been OCR'd or have embeddings.
 func (s *Server) handleReindexAllOCR(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.mediaService == nil || s.ocrClient == nil {
@@ -371,8 +363,7 @@ func (s *Server) handleReindexAllOCR(w http.ResponseWriter, r *http.Request) {
 // handleReindexAllSTT enqueues stt_file jobs for ALL audio files, regardless of
 // whether they have already been STT'd or have embeddings.
 func (s *Server) handleReindexAllSTT(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.mediaService == nil || s.sttClient == nil {
@@ -412,8 +403,7 @@ func (s *Server) handleReindexAllSTT(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRefreshAllAutoTags(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.autoTagger == nil {
@@ -439,8 +429,7 @@ func (s *Server) handleRefreshAllAutoTags(w http.ResponseWriter, r *http.Request
 // --- System Status Handlers ---
 
 func (s *Server) handlePrinterStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 
@@ -471,8 +460,7 @@ func (s *Server) handlePrinterStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 
@@ -620,8 +608,7 @@ func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 // S3 endpoint, compares them against the active storage_key values in the DB,
 // and deletes any objects that are no longer referenced.
 func (s *Server) handleDeleteUnknownS3Files(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.mediaService == nil {
@@ -640,8 +627,7 @@ func (s *Server) handleDeleteUnknownS3Files(w http.ResponseWriter, r *http.Reque
 // handleServerStats returns aggregate server statistics: embedding counts,
 // total notes, database file size, media storage usage, and backup info.
 func (s *Server) handleServerStats(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 

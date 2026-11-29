@@ -343,8 +343,7 @@ func (h *liveHub) onlineDeviceIDs(username string) map[string]bool {
 // handleDevices serves GET /devices: every device this account has announced
 // (via device.hello), with live presence and pending-queue counts.
 func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
 	username, _, err := s.sessionUsername(r)
