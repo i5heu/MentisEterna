@@ -45,7 +45,13 @@ export function parseSearchMode(rawQuery, selectedTypes) {
 }
 
 export function noteTypeLabel(type, typeOptions) {
-    return typeOptions.find((option) => option.value === type)?.label || type;
+    // typeOptions is optional: several template call sites (search results,
+    // parent picker, link popup) render without a picker in scope — without
+    // the optional chaining this crashed the whole NotesView render with
+    // "Cannot read properties of undefined (reading 'find')" whenever a
+    // non-standard note type appeared in their results (found by the browser
+    // E2E suite).
+    return typeOptions?.find((option) => option.value === type)?.label || type;
 }
 
 export function formatSearchTags(tags) {

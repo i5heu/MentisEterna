@@ -319,7 +319,7 @@
 import { ref, watch, computed, onMounted, onBeforeUnmount } from "vue";
 import { usePluginAction } from "../shared/usePluginAction.js";
 import { useTaskEventBus } from "../shared/useTaskEventBus.js";
-import { fetchNote } from "../../api.js";
+import { fetchJobs, fetchNote } from "../../api.js";
 
 const props = defineProps({
     note: { type: Object, default: null },
@@ -347,6 +347,7 @@ const { execute: execGenerateSubtasks } = usePluginAction(() => props.token);
 const generating = ref(false);
 const generateError = ref("");
 let pendingRunID = null;
+let runPollTimer = 0;
 
 const { emitStatusChange, onStatusChange, emitSubtaskChange } =
     useTaskEventBus();
@@ -537,8 +538,25 @@ async function generateSubTasks() {
         const result = await execGenerateSubtasks(props.note.id, "generate_subtasks", {});
         pendingRunID = result?.job_run_id ?? null;
         generating.value = true;
+        startRunPoll(pendingRunID);
     } catch (e) {
         generateError.value = e?.message || "Failed to start subtask generation";
+    }
+}
+
+function settleRun(job) {
+    if (!pendingRunID) return;
+    if (job.status === "done") {
+        pendingRunID = null;
+        void refreshGeneratedSubtasks();
+    } else if (job.status === "errored") {
+        pendingRunID = null;
+        generating.value = false;
+        generateError.value = job.error || "Subtask generation failed";
+    } else if (job.status === "cancelled") {
+        pendingRunID = null;
+        generating.value = false;
+        generateError.value = "Subtask generation was cancelled";
     }
 }
 
@@ -547,33 +565,81 @@ function onJobsChanged(event) {
     if (!detail || detail.type !== "jobs.changed" || !pendingRunID) return;
     const job = detail.job;
     if (!job || job.run_id !== pendingRunID) return;
-    if (job.status === "done") {
-        pendingRunID = null;
-        void refreshGeneratedSubtasks();
-    } else if (job.status === "errored") {
-        pendingRunID = null;
-        generating.value = false;
-        generateError.value = job.error || "Subtask generation failed";
+    stopRunPoll();
+    settleRun(job);
+}
+
+// HTTP fallback for the post-action refresh: the ws broadcast is
+// best-effort — a reconnecting socket can drop the single jobs.changed
+// event for this run and leave the button spinning forever. Poll GET /jobs
+// (bounded) until the run reaches a terminal state so completion is always
+// observed; whichever path sees it first wins, the other becomes a no-op.
+function stopRunPoll() {
+    if (runPollTimer) {
+        window.clearInterval(runPollTimer);
+        runPollTimer = 0;
     }
 }
 
+function startRunPoll(runID) {
+    stopRunPoll();
+    if (!runID) return;
+    const deadline = Date.now() + 90_000;
+    runPollTimer = window.setInterval(async () => {
+        if (pendingRunID !== runID) {
+            stopRunPoll();
+            return;
+        }
+        if (Date.now() > deadline) {
+            stopRunPoll();
+            generating.value = false;
+            generateError.value = "Subtask generation timed out";
+            return;
+        }
+        try {
+            const data = await fetchJobs(props.token);
+            // GET /jobs runs carry "id" (the ws RunEvent carries "run_id") —
+            // match either so this fallback never misses a completed run.
+            const job = (data?.runs || []).find(
+                (r) => (r.id ?? r.run_id) === runID,
+            );
+            if (job && ["done", "errored", "cancelled"].includes(job.status)) {
+                stopRunPoll();
+                settleRun(job);
+            }
+        } catch {
+            // transient network hiccup — the next tick retries
+        }
+    }, 2000);
+}
+
 async function refreshGeneratedSubtasks() {
-    try {
-        const detail = await fetchNote(props.token, props.note.id);
-        const cfg = detail?.plugin?.config || detail?.custom_data || {};
-        const subtasks = Array.isArray(cfg.subtasks) ? cfg.subtasks : [];
-        localSubtasks.value = subtasks.map((s) => ({
-            id: s.id || 0,
-            label: s.label || "",
-            description: s.description || "",
-            checked: !!s.checked,
-        }));
-        syncCustomData(); // parent draft in sync; not dirty
-    } catch {
-        // The job task's notes.changed broadcast triggers NotesView refresh anyway.
-    } finally {
-        generating.value = false;
+    // One retry on a transient fetchNote failure: a single dropped request
+    // used to leave the editor with no rows and no error message (the
+    // job itself had succeeded — found by the browser E2E suite).
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const detail = await fetchNote(props.token, props.note.id);
+            const cfg = detail?.plugin?.config || detail?.custom_data || {};
+            const subtasks = Array.isArray(cfg.subtasks) ? cfg.subtasks : [];
+            localSubtasks.value = subtasks.map((s) => ({
+                id: s.id || 0,
+                label: s.label || "",
+                description: s.description || "",
+                checked: !!s.checked,
+            }));
+            syncCustomData(); // parent draft in sync; not dirty
+            return;
+        } catch {
+            if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 2000));
+            }
+        }
     }
+    // Both attempts failed: surface it instead of failing silently —
+    // the NotesView refresh may still renew the note on its own.
+    generating.value = false;
+    generateError.value = "Failed to load generated subtasks — reload the note";
 }
 
 // Computed styles
@@ -650,7 +716,10 @@ const unsubStatus = onStatusChange((noteId, status) => {
 
 onBeforeUnmount(unsubStatus);
 onMounted(() => window.addEventListener("live:message", onJobsChanged));
-onBeforeUnmount(() => window.removeEventListener("live:message", onJobsChanged));
+onBeforeUnmount(() => {
+    window.removeEventListener("live:message", onJobsChanged);
+    stopRunPoll();
+});
 </script>
 
 <style scoped>

@@ -287,3 +287,64 @@ func TestGenerateSubtasksAction(t *testing.T) {
 		}
 	})
 }
+
+// TestSaveConfigPresetCompletedAt guards the SaveConfig bind order: when a
+// config with a preset completed_at is saved, the optional completed_at arg
+// must bind to the completed_at placeholder and the pending-bool to the
+// trailing one. Before the fix the args were swapped whenever CompletedAt
+// was non-empty — the timestamp landed in the pending-bool column (and the
+// bool in completed_at), corrupting the row and failing every task_overview
+// view scan (found by the browser E2E suite).
+func TestSaveConfigPresetCompletedAt(t *testing.T) {
+	p := &TaskPlugin{}
+	d := plugintest.DB(t, p)
+	noteID := plugintest.CreateNote(t, d, "Done task", p)
+
+	const preset = "2026-11-29T15:31:17.246Z"
+	cfgJSON := `{"status":"done","difficulty":2,"fun":3,"priority":4,` +
+		`"description":"done via editor","due_date":"","time_estimation":"2h",` +
+		`"time_used":"1h","recurring":"none","recurring_days":0,` +
+		`"completed_at":"` + preset + `",` +
+		`"pending_does_not_force_daily_inclusion":true}`
+
+	tx, err := d.Begin()
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	if err := p.SaveConfig(context.Background(), tx, 1, noteID, json.RawMessage(cfgJSON)); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	var gotCompleted, gotPending string
+	if err := d.QueryRow(
+		`SELECT completed_at, pending_does_not_force_daily_inclusion FROM ct_task_config WHERE note_id = ?`,
+		noteID,
+	).Scan(&gotCompleted, &gotPending); err != nil {
+		t.Fatalf("scan row: %v", err)
+	}
+	if gotCompleted != preset {
+		t.Fatalf("completed_at = %q, want %q (timestamp landed in the wrong column?)", gotCompleted, preset)
+	}
+	if gotPending != "1" && gotPending != "true" {
+		t.Fatalf("pending_does_not_force_daily_inclusion = %q, want 1 (bool landed in the wrong column?)", gotPending)
+	}
+
+	// LoadConfig must round-trip both fields untouched.
+	loaded, err := p.LoadConfig(context.Background(), d.DB, 1, noteID)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	var cfg TaskConfig
+	if err := json.Unmarshal(loaded, &cfg); err != nil {
+		t.Fatalf("unmarshal loaded: %v", err)
+	}
+	if cfg.CompletedAt != preset {
+		t.Fatalf("loaded completed_at = %q, want %q", cfg.CompletedAt, preset)
+	}
+	if !cfg.PendingDoesNotForceDailyInclusion {
+		t.Fatalf("loaded pending_does_not_force_daily_inclusion = false, want true")
+	}
+}

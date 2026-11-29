@@ -328,11 +328,19 @@ func (p *TaskPlugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, not
 		noteID, cfg.Status, cfg.Difficulty, cfg.Fun, cfg.Priority,
 		strings.TrimSpace(cfg.Description), strings.TrimSpace(cfg.DueDate),
 		strings.TrimSpace(cfg.TimeEstimation), strings.TrimSpace(cfg.TimeUsed),
-		cfg.Recurring, cfg.RecurringDays, cfg.PendingDoesNotForceDailyInclusion,
+		cfg.Recurring, cfg.RecurringDays,
 	}
+	// Bind order must mirror the placeholder order: the optional
+	// completed_at arg (when %s is a "?") comes BEFORE the trailing
+	// pending_does_not_force_daily_inclusion placeholder. Appending the
+	// bool first stored the completion timestamp into the pending-bool
+	// column and vice versa whenever a preset CompletedAt was saved —
+	// corrupting the row and breaking every task_overview view scan
+	// (found by the browser E2E suite).
 	if completedAtArg != nil {
 		args = append(args, completedAtArg)
 	}
+	args = append(args, cfg.PendingDoesNotForceDailyInclusion)
 
 	if _, err := tx.Exec(query, args...); err != nil {
 		return fmt.Errorf("task: insert config: %w", err)

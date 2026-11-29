@@ -239,7 +239,12 @@
                                     "
                                     class="search-result-type"
                                 >
-                                    {{ noteTypeLabel(item.result.type) }}
+                                    {{
+                                        noteTypeLabel(
+                                            item.result.type,
+                                            typeOptions,
+                                        )
+                                    }}
                                 </span>
                             </span>
                             <span
@@ -581,6 +586,7 @@
                                                     {{
                                                         noteTypeLabel(
                                                             item.result.type,
+                                                            typeOptions,
                                                         )
                                                     }}
                                                 </span>

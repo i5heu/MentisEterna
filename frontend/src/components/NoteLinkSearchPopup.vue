@@ -57,7 +57,9 @@
                             "
                             class="search-result-type"
                         >
-                            {{ noteTypeLabel(item.result.type) }}
+                            {{
+                                noteTypeLabel(item.result.type, typeOptions)
+                            }}
                         </span>
                     </span>
                     <span
@@ -96,6 +98,10 @@ import {
     noteTypeLabel,
     relevancePct,
 } from "../views/notesViewSearch.js";
+import { getTypeOptions } from "../note-types/registry.js";
+
+// Label lookup for result type chips (the popup has no picker in scope).
+const typeOptions = getTypeOptions();
 
 defineProps({
     // Popup position/size (computed by useNoteLinkSearch)

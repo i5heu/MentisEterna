@@ -89,9 +89,13 @@ const resolvedUiSchema = computed(() => {
  *   - plugin.view   — computed/derived view data (recipes list, index entries, etc.)
  *
  * Components need both to render, but should only emit config changes.
- * We always merge view on top of config so that view data is always
- * available, even after the parent stores config-only data in the
- * customData ref (after an update:customData emit).
+ * We merge view UNDER config: view data stays available for keys the
+ * config does not carry, but CONFIG WINS for colliding keys. Some plugins
+ * derive view keys with the same name as config keys but a different
+ * shape — llm_inferencer's config tiers/usages are JSON maps while its
+ * view tiers/usages are arrays — and letting the view shadow the config
+ * made the editor hydrate from the wrong shape and silently wipe the
+ * persisted config on the next save (found by the browser E2E suite).
  */
 const resolvedCustomData = computed(() => {
     const plugin = props.note?.plugin;
@@ -107,11 +111,12 @@ const resolvedCustomData = computed(() => {
     if (!view || typeof view !== "object") {
         return config || null;
     }
-    // Merge view on top of config for full rendering
+    // Merge view under config: view-only keys are available, config keys
+    // are never shadowed by derived data of a different shape.
     if (!config || typeof config !== "object") {
         return view;
     }
-    return { ...config, ...view };
+    return { ...view, ...config };
 });
 </script>
 
