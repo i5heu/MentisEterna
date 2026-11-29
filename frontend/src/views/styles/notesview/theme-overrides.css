@@ -1,0 +1,74 @@
+/* ================================================
+   HACKER TERMINAL DESIGN OVERRIDES
+   Sharp corners, uppercase micro-labels, prompt glyph.
+   ================================================ */
+
+/* Sidebar header: uppercase wordmark + status micro-chip */
+.sidebar-header {
+    padding: 0.8rem 0.7rem 0.7rem;
+    gap: 0.5rem;
+}
+.sidebar-header .app-logo {
+    width: 2.4rem;
+    height: 2.4rem;
+}
+.app-title {
+    text-transform: uppercase;
+    font-weight: 500;
+    letter-spacing: 0.09em;
+    font-size: 0.85rem;
+    white-space: nowrap;
+}
+.ws-indicator {
+    flex-shrink: 0;
+    white-space: nowrap;
+    gap: 0.25rem;
+    font-size: 0.64rem;
+    letter-spacing: 0.04em;
+    border: 1px solid var(--border-color);
+    border-radius: 2px;
+    padding: 0.16rem 0.36rem;
+    background: rgba(63, 224, 207, 0.04);
+    color: var(--font-color-secondary);
+}
+.icon-btn {
+    flex-shrink: 0;
+}
+
+/* Search: terminal prompt glyph, square field, cyan tint gradient */
+.search-box {
+    background: linear-gradient(
+        180deg,
+        rgba(63, 224, 207, 0.06),
+        rgba(63, 224, 207, 0)
+    );
+}
+.search-input-row::before {
+    content: ">";
+    position: absolute;
+    left: 0.6rem;
+    color: var(--accent-teal);
+    font-weight: 700;
+    pointer-events: none;
+}
+.search-input {
+    border-radius: 3px;
+    padding-left: 1.55rem;
+    font-size: 0.8rem;
+}
+
+/* Sharp corners instead of soft pills/rounds */
+.search-type-panel,
+.search-section-header,
+.note-item.active,
+.note-item.highlighted {
+    border-radius: 3px;
+}
+.search-result-type {
+    border-radius: 2px;
+}
+
+/* Thinner active markers */
+.note-item {
+    border-left-width: 2px;
+}

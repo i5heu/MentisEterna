@@ -1,0 +1,12 @@
+/* =============================================
+   Chat Composer (quick reply bar)
+   ============================================= */
+
+.chat-composer {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.7rem 1.25rem;
+    border-top: 1px solid var(--border-color);
+    background: var(--panel-bg);
+}

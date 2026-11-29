@@ -1,0 +1,83 @@
+/* Monaco note body editor: raised, bordered surface that grows with content */
+.body-monaco {
+    flex: 1;
+    min-width: 0;
+}
+
+.body-textarea-wrapper {
+    position: relative;
+    flex: 1;
+    display: flex;
+    overflow: visible;
+}
+
+/* Markdown rendered view */
+.body-rendered {
+    flex: 1;
+    overflow-y: auto;
+    padding: 1.25rem;
+    line-height: 1.7;
+    font-size: 0.95rem;
+}
+
+.history-panel {
+    width: 280px;
+    min-width: 220px;
+    border-left: 1px solid var(--border-color);
+    background: var(--panel-bg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.history-header {
+    padding: 0.65rem 1rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--font-color-secondary);
+    border-bottom: 1px solid var(--border-color);
+}
+
+.history-empty {
+    padding: 1.25rem 1rem;
+    font-size: 0.85rem;
+    color: var(--font-color-secondary);
+    text-align: center;
+}
+
+.history-entry {
+    padding: 0.65rem 1rem;
+    cursor: pointer;
+    border-bottom: 1px solid var(--border-color);
+    transition: background 0.1s;
+    overflow-y: auto;
+}
+
+.history-entry:hover {
+    background: var(--raised-bg);
+}
+
+.history-date {
+    display: block;
+    font-size: 0.75rem;
+    color: var(--date-color);
+    margin-bottom: 0.3rem;
+}
+
+.history-preview {
+    font-size: 0.8rem;
+    color: var(--font-color);
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+    font-family: inherit;
+    line-height: 1.5;
+}
+
+.btn-ghost.active {
+    background: var(--raised-bg);
+    border-color: var(--accent-teal);
+    color: var(--accent-teal);
+}

@@ -1,0 +1,405 @@
+/* Sidebar */
+.sidebar {
+    width: 18em;
+    min-width: min(18em, 100%);
+    flex-shrink: 0;
+    background: var(--panel-bg);
+    border-right: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1rem 1rem 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.app-logo {
+    width: 3rem;
+    height: 3rem;
+    border-radius: 25%;
+    cursor: pointer;
+    transition: opacity 0.15s;
+}
+.app-logo:hover {
+    opacity: 0.8;
+}
+
+.app-title {
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--header-title-color);
+    letter-spacing: 0.02em;
+    cursor: pointer;
+}
+
+.app-title:hover {
+    opacity: 0.8;
+}
+
+.ws-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.75rem;
+    color: var(--font-color-secondary);
+}
+
+.ws-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+    transition: background 0.3s;
+}
+
+.ws-indicator.connected .ws-dot {
+    background: #22c55e;
+    box-shadow: 0 0 4px #22c55e;
+}
+
+.ws-indicator.disconnected .ws-dot {
+    background: #ef4444;
+    box-shadow: 0 0 4px #ef4444;
+}
+
+.ws-latency {
+    font-variant-numeric: tabular-nums;
+}
+
+.icon-btn {
+    padding: 0.3rem 0.5rem;
+    font-size: 1rem;
+    line-height: 1;
+}
+
+.search-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+    background: linear-gradient(
+        180deg,
+        rgba(63, 224, 207, 0.08),
+        rgba(63, 224, 207, 0)
+    );
+}
+
+.search-input-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+}
+
+.search-input {
+    width: 100%;
+    font-size: 0.84rem;
+    padding: 0.5rem 2.2rem 0.5rem 0.7rem;
+    border-radius: 3px;
+    border: 1px solid var(--border-color);
+    background: var(--raised-bg);
+}
+
+.search-clear-btn {
+    position: absolute;
+    right: 0.45rem;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.55rem;
+    height: 1.55rem;
+    border-radius: 2px;
+    border: none;
+    background: transparent;
+    color: var(--font-color-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition:
+        color 0.12s,
+        background 0.12s;
+}
+
+.search-clear-btn:hover {
+    color: var(--heading-color);
+    background: color-mix(in srgb, var(--accent-teal) 10%, var(--raised-bg));
+}
+
+.search-clear-btn.spinning {
+    animation: searchClearSpin 1s linear infinite;
+}
+
+.search-box-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.search-filter-summary {
+    font-size: 0.72rem;
+    color: var(--date-color);
+    line-height: 1.35;
+}
+
+.search-stream-status {
+    font-size: 0.72rem;
+    line-height: 1.4;
+    color: var(--accent-teal);
+}
+
+.search-type-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    width: 100%;
+    padding: 0.55rem 0.6rem;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background: var(--raised-bg);
+}
+
+.search-type-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.search-type-panel-title {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--font-color);
+}
+
+.search-type-panel-actions {
+    display: flex;
+    gap: 0.3rem;
+}
+
+.search-type-action {
+    padding: 0.15rem 0.45rem;
+}
+
+.search-type-option {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.78rem;
+    color: var(--font-color);
+}
+
+@keyframes searchClearSpin {
+    from {
+        transform: translateY(-50%) rotate(0deg);
+    }
+    to {
+        transform: translateY(-50%) rotate(360deg);
+    }
+}
+
+.new-btn {
+    margin: 0.75rem;
+    width: calc(100% - 1.5rem);
+}
+
+.note-list {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.note-list-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0.25rem 0;
+}
+
+.note-list-scroll > .note-item:first-child {
+    margin-top: 0.35rem;
+}
+
+.note-item {
+    padding: 0.65rem 1rem;
+    cursor: pointer;
+    border-left: 3px solid transparent;
+    transition:
+        background 0.1s,
+        border-color 0.1s;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.note-item:hover {
+    background: var(--raised-bg);
+}
+
+.note-item.active {
+    background: var(--raised-bg);
+    border-left-color: var(--accent-teal);
+}
+
+.note-item.highlighted {
+    background: var(--raised-bg);
+    border-left-color: var(--tag-bg-color);
+}
+
+.note-title-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.note-title {
+    font-size: 0.9rem;
+    color: var(--font-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1;
+}
+
+.search-result-type {
+    flex-shrink: 0;
+    font-size: 0.63rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: color-mix(in srgb, var(--accent-teal) 82%, white 18%);
+    background: color-mix(in srgb, var(--accent-teal) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-teal) 38%, transparent);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+    padding: 0.16rem 0.5rem;
+    border-radius: 2px;
+}
+
+.search-result-path,
+.search-result-tags {
+    font-size: 0.72rem;
+    color: var(--date-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.search-section + .search-section {
+    margin-top: 0.55rem;
+}
+
+.search-section-header {
+    width: calc(100% - 1rem);
+    margin: 0 0.5rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.5rem 0.7rem;
+    border: 1px solid color-mix(in srgb, var(--accent-teal) 26%, var(--border-color));
+    border-radius: 4px;
+    background: linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--accent-teal) 18%, var(--raised-bg)),
+        var(--raised-bg)
+    );
+    cursor: pointer;
+    text-align: left;
+    transition:
+        border-color 0.12s,
+        transform 0.12s,
+        background 0.12s;
+}
+
+.search-section-header:hover {
+    border-color: color-mix(in srgb, var(--accent-teal) 45%, var(--border-color));
+    transform: translateY(-1px);
+}
+
+.search-section-header.collapsed {
+    opacity: 0.92;
+}
+
+.search-section.highlighted .search-section-header,
+.search-section-header.highlighted {
+    border-color: color-mix(in srgb, var(--accent-teal) 55%, var(--border-color));
+    box-shadow:
+        inset 4px 0 0 var(--accent-teal),
+        0 0 0 1px color-mix(in srgb, var(--accent-teal) 18%, transparent);
+}
+
+.search-section-heading {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+}
+
+.search-section-caret {
+    font-size: 0.85rem;
+    color: var(--accent-teal);
+    flex-shrink: 0;
+}
+
+.search-section-title {
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: color-mix(in srgb, var(--accent-teal) 70%, var(--font-color));
+}
+
+.search-section-count {
+    font-size: 0.68rem;
+    color: var(--accent-teal);
+    font-variant-numeric: tabular-nums;
+    border-radius: 2px;
+    padding: 0.14rem 0.45rem;
+    background: color-mix(in srgb, var(--accent-teal) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-teal) 28%, transparent);
+}
+
+.search-section-description {
+    padding: 0 1rem 0.35rem;
+    font-size: 0.72rem;
+    color: var(--date-color);
+    line-height: 1.35;
+}
+
+.search-note-item {
+    border-left-width: 4px;
+}
+
+.note-date {
+    font-size: 0.75rem;
+    color: var(--date-color);
+}
+
+.pin-indicator {
+    position: absolute;
+    right: 0.5rem;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 0.75rem;
+    opacity: 0.5;
+}
+
+.note-item {
+    position: relative;
+}
+
+.pin-editor-btn.pinned {
+    color: var(--accent-amber);
+}
+
+.pin-indicator.private-lock {
+    right: 2.1rem;
+}

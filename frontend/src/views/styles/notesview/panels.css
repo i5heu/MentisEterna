@@ -1,0 +1,200 @@
+/* Children panel */
+.children-panel {
+    width: 260px;
+    min-width: 200px;
+    border-left: 1px solid var(--border-color);
+    background: var(--panel-bg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.children-header {
+    padding: 0.65rem 1rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--font-color-secondary);
+    border-bottom: 1px solid var(--border-color);
+}
+
+.children-empty {
+    padding: 1.25rem 1rem;
+    font-size: 0.85rem;
+    color: var(--font-color-secondary);
+    text-align: center;
+}
+
+.child-item {
+    padding: 0.65rem 1rem;
+    cursor: pointer;
+    border-bottom: 1px solid var(--border-color);
+    transition: background 0.1s;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.child-item:hover {
+    background: var(--raised-bg);
+}
+
+.child-title {
+    font-size: 0.85rem;
+    color: var(--accent-teal);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.child-date {
+    font-size: 0.7rem;
+    color: var(--date-color);
+}
+
+.no-selection {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--font-color-secondary);
+    font-size: 0.95rem;
+}
+
+/* Modal */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(1, 16, 31, 0.75);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+}
+
+.modal {
+    background: var(--raised-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 1.75rem 2rem;
+    max-width: 360px;
+    width: 90%;
+}
+
+.modal p {
+    margin-bottom: 1.25rem;
+    font-size: 0.95rem;
+}
+
+.modal-actions {
+    display: flex;
+    gap: 0.75rem;
+    justify-content: flex-end;
+}
+
+@media (max-width: 767px) {
+    .layout {
+        height: 100vh;
+        height: 100dvh;
+    }
+    /* No selection: the note list is the mobile landing screen (fullscreen). */
+    .layout.mobile:not(.has-selection) .sidebar {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        min-width: 0;
+        z-index: 40;
+        border-right: none;
+        transform: none;
+        box-shadow: none;
+    }
+    /* With a note open: the sidebar is a left drawer, hidden by default and
+       slid in by the ☰ menu button in the editor header. */
+    .layout.mobile.has-selection .sidebar {
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: min(85vw, 320px);
+        min-width: 0;
+        z-index: 40;
+        transform: translateX(-100%);
+        transition: transform 0.28s ease;
+        box-shadow: 2px 0 14px rgba(0, 0, 0, 0.25);
+    }
+    .layout.mobile.has-selection.sidebar-open .sidebar {
+        transform: translateX(0);
+    }
+
+    /* Mobile header: still a grid, but with areas suited to a narrow column
+       instead of the desktop 3-column map — back button + title on the first
+       row, actions wrapping on their own row, then the metadata rows stacked.
+       The grid-area names below are the same ones assigned per-block in the
+       base styles, so they map in automatically; reposition by editing those. */
+    .layout.mobile .editor-header {
+        display: grid;
+        grid-template-columns: 3rem auto auto;
+        grid-template-areas:
+            "back  bread bread"
+            "title title title"
+            "actions actions actions"
+            "type type type"
+            "tags tags tags"
+            "tagsauto tagsauto tagsauto"
+            "auto auto auto"
+            "parent parent parent";
+        align-items: start;
+        gap: 0.5rem;
+        padding: 0.7rem 0.85rem;
+        min-height: 0;
+        align-items: baseline;
+        position: inherit;
+    }
+    .layout.mobile .editor-actions {
+        flex-wrap: wrap;
+    }
+    /* With the pane scrolling, let the chat feed grow naturally and keep the
+       composer pinned to the bottom. */
+    .layout.mobile .chat-feed {
+        flex: 0 0 auto;
+        overflow: visible;
+    }
+    .layout.mobile .chat-composer {
+        position: sticky;
+        bottom: 0;
+        z-index: 6;
+        background: var(--panel-bg);
+    }
+    .mobile-back-btn,
+    .layout.mobile .sidebar-close-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 2.5rem;
+        height: 2.5rem;
+        padding: 0;
+    }
+
+    /* Tap-target sizing for phones */
+    .note-item {
+        min-height: 3rem;
+    }
+    .layout.mobile .btn {
+        min-height: 2.5rem;
+    }
+}
+
+/* History inline section */
+.chat-history-section {
+    background: var(--panel-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.chat-history-section .history-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}

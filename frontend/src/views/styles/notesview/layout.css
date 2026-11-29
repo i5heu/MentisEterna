@@ -1,0 +1,15 @@
+.shortcut-anchor {
+    position: relative;
+}
+
+.sidebar-logo-anchor {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.layout {
+    display: flex;
+    height: 100vh;
+    overflow: hidden;
+}

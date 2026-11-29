@@ -1,0 +1,514 @@
+/* Highly private toggle in the editor toolbar */
+.pin-editor-btn.high-private {
+    color: var(--accent-amber);
+    border-color: var(--accent-amber);
+}
+
+/* Related notes panel (semantic neighbors) */
+.related-notes-panel {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.related-notes-label {
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--font-color-secondary);
+}
+
+.related-notes-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.related-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--raised-bg, var(--panel-bg));
+    border: 1px solid var(--border-color);
+    border-radius: 2px;
+    color: var(--font-color);
+    font-family: var(--font-mono, monospace);
+    font-size: 0.78rem;
+    padding: 4px 9px;
+    cursor: pointer;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.related-chip:hover {
+    border-color: var(--accent-teal);
+    color: var(--accent-teal);
+}
+
+.related-lock {
+    font-size: 0.7rem;
+    opacity: 0.9;
+}
+
+.empty-list {
+    padding: 1.5rem 1rem;
+    color: var(--font-color-secondary);
+    font-size: 0.85rem;
+    text-align: center;
+}
+
+.load-error {
+    color: var(--heading-color);
+    word-break: break-word;
+}
+
+/* Editor */
+.editor-pane {
+    /*flex: 1;*/
+    display: block;
+    /*flex-direction: column;*/
+    overflow: auto;
+    background: var(--html-bg);
+    width: 100%;
+}
+
+.editor-header {
+    display: grid;
+    z-index: 100;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    /* Named grid areas let header blocks be repositioned freely. To move a
+       block (e.g. the tag row), either change its `grid-area` below or
+       reassign the area inside the grid-template-areas map. Columns are:
+       left (mobile back button), middle (title + metadata), right (actions). */
+    grid-template-areas:
+        "back  bread actions"
+        "title title title"
+        "type type type"
+        "tags tags tags"
+        "tagsauto tagsauto tagsauto"
+        "auto auto auto"
+        "parent parent parent";
+    align-items: start;
+    min-height: 7.4em;
+    gap: 0.75rem;
+    padding: 0.85rem 1.25rem;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--panel-bg);
+    position: sticky;
+    top: 0;
+}
+
+.mobile-back-btn {
+    grid-area: back;
+    display: none;
+}
+
+/* Title block — both the editing input and the read-only display map here. */
+.title-input-anchor,
+.title-display {
+    grid-area: title;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    min-width: 0;
+}
+
+.type-row {
+    grid-area: type;
+}
+.tag-row {
+    grid-area: tags;
+}
+.tag-row.auto-tags {
+    grid-area: tagsauto;
+}
+.parent-row {
+    grid-area: parent;
+}
+.breadcrumb-trail {
+    grid-area: bread;
+}
+
+.title-input {
+    flex: 1;
+    font-size: 1.05rem;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid transparent;
+    border-radius: 0;
+    padding: 0.2rem 0;
+    width: 100%;
+}
+
+.title-input:focus {
+    border-bottom-color: var(--accent-teal);
+}
+
+.title-display {
+    flex: 1;
+    font-size: 1.05rem;
+    font-weight: 600;
+    padding: 0.2rem 0;
+    color: var(--font-color);
+}
+
+.editor-actions {
+    grid-area: actions;
+    display: flex;
+    gap: 0.5rem;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+}
+
+.edit-sync-banner {
+    align-self: center;
+    color: var(--header-title-color);
+    font-size: 0.9rem;
+    white-space: nowrap;
+}
+
+.btn-child {
+    font-size: 0.82rem;
+    padding: 0.45rem 0.85rem;
+}
+
+.save-error {
+    padding: 0.4rem 1.25rem;
+    font-size: 0.85rem;
+    color: var(--heading-color);
+    background: var(--panel-bg);
+}
+
+.save-info {
+    padding: 0.4rem 1.25rem;
+    font-size: 0.85rem;
+    color: var(--tag-bg-color);
+    background: var(--panel-bg);
+}
+
+/* Parent selector */
+.type-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: 0.25rem;
+}
+
+.type-select {
+    background: var(--raised-bg);
+    color: var(--font-color);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 0.35rem 0.5rem;
+    font-size: 0.85rem;
+    font-family: inherit;
+    outline: none;
+    cursor: pointer;
+}
+
+.type-select:focus {
+    border-color: var(--accent-teal);
+}
+
+.tag-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.4rem;
+    margin-bottom: 0.25rem;
+    align-items: baseline;
+}
+
+.tag-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+    flex: 1;
+}
+
+.tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    background: var(--accent-teal);
+    color: var(--html-bg);
+    border-radius: 2px;
+    padding: 0.15rem 0.55rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.auto-tag-list {
+    gap: 0.45rem;
+}
+
+.auto-tag-chip {
+    background: var(--raised-bg);
+    color: var(--font-color);
+    border: 1px solid var(--border-color);
+}
+
+.auto-tag-refresh-btn {
+    padding: 0.2rem 0.55rem;
+    font-size: 0.75rem;
+}
+
+.tag-hint {
+    font-size: 0.75rem;
+    color: var(--font-color-secondary);
+}
+
+.auto-tag-hint {
+    white-space: normal;
+}
+
+.auto-tag-error {
+    padding: 0;
+    background: transparent;
+}
+
+.tag-remove {
+    background: none;
+    border: none;
+    color: var(--font-color-secondary);
+    cursor: pointer;
+    padding: 0;
+    font-size: 0.85rem;
+    line-height: 1;
+    margin-left: 0.1rem;
+}
+
+.tag-remove:hover {
+    color: var(--heading-color);
+}
+
+.tag-input-wrapper {
+    position: relative;
+    flex: 1;
+    min-width: 100px;
+}
+
+.tag-input {
+    width: 100%;
+    border: 1px dashed var(--border-color);
+    background: transparent;
+    color: var(--font-color);
+    padding: 0.2rem 0.4rem;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    outline: none;
+    font-family: inherit;
+}
+
+.tag-input:focus {
+    border-color: var(--accent-teal);
+}
+
+.tag-dropdown {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    margin-top: 2px;
+    background: var(--raised-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    max-height: 160px;
+    overflow-y: auto;
+    z-index: 50;
+    box-shadow: 0 4px 12px var(--shadow-color);
+}
+
+.tag-dropdown-item {
+    padding: 0.35rem 0.6rem;
+    font-size: 0.82rem;
+    cursor: pointer;
+    color: var(--font-color);
+    transition: background 0.1s;
+}
+
+.tag-dropdown-item:hover {
+    background: var(--panel-bg);
+}
+
+.parent-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.parent-label {
+    font-size: 0.75rem;
+    color: var(--font-color-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.parent-picker-wrapper {
+    position: relative;
+    flex: 1;
+    max-width: 320px;
+}
+
+.parent-input {
+    width: 100%;
+    font-size: 0.8rem;
+    padding: 0.25rem 0.5rem;
+    border-radius: 4px;
+}
+
+.parent-clear-btn {
+    position: absolute;
+    right: 2px;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 0.15rem 0.35rem;
+    font-size: 0.7rem;
+    border: none;
+    background: transparent;
+    color: var(--font-color-secondary);
+}
+
+.parent-clear-btn:hover {
+    color: var(--heading-color);
+}
+
+.parent-dropdown {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    background: var(--raised-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    max-height: 260px;
+    overflow-y: auto;
+    z-index: 50;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+}
+
+.parent-dropdown-status,
+.parent-dropdown-section-label {
+    padding: 0.45rem 0.75rem;
+    font-size: 0.7rem;
+    color: var(--font-color-secondary);
+    background: rgba(63, 224, 207, 0.04);
+}
+
+.parent-dropdown-status {
+    color: var(--accent-teal);
+}
+
+.parent-dropdown-section-label {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    border: none;
+    border-top: 1px solid var(--border-color);
+    cursor: pointer;
+    text-align: left;
+}
+
+.parent-dropdown-section-label:first-of-type {
+    border-top: none;
+}
+
+.parent-dropdown-section-heading {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.parent-dropdown-caret {
+    color: var(--accent-teal);
+}
+
+.parent-dropdown-section-count {
+    border-radius: 2px;
+    padding: 0.12rem 0.4rem;
+    color: var(--accent-teal);
+    background: color-mix(in srgb, var(--accent-teal) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-teal) 28%, transparent);
+}
+
+.parent-dropdown-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    padding: 0.55rem 0.75rem;
+    font-size: 0.82rem;
+    cursor: pointer;
+    color: var(--font-color);
+    transition: background 0.1s;
+}
+
+.parent-dropdown-item:hover {
+    background: var(--panel-bg);
+}
+
+.parent-dropdown-section-label.highlighted {
+    color: color-mix(in srgb, var(--accent-teal) 78%, var(--font-color));
+    box-shadow: inset 4px 0 0 var(--accent-teal);
+}
+
+.parent-dropdown-item.highlighted {
+    background: color-mix(in srgb, var(--accent-teal) 12%, var(--panel-bg));
+    box-shadow: inset 3px 0 0 var(--accent-teal);
+}
+
+.parent-dropdown-item.muted {
+    color: var(--font-color-secondary);
+    cursor: default;
+}
+
+.parent-dropdown-title-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.parent-dropdown-title {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.parent-dropdown-meta {
+    font-size: 0.72rem;
+    color: var(--date-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.breadcrumb-trail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0;
+    font-size: 0.78rem;
+    margin-top: 0.3rem;
+}
+
+.editor-body {
+    flex: 1;
+    display: flex;
+    overflow: hidden;
+}
