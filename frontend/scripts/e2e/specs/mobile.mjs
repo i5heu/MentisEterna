@@ -536,9 +536,11 @@ export default {
         });
 
         await ctx.test("shortcuts help modal fits a phone", async () => {
-            await page.evaluate(() => {
-                document.querySelector("img.app-logo")?.click();
-            });
+            // The app logo opens the Mastodon note (not the shortcuts modal);
+            // Shift+? is the shortcut-help entry point on every view.
+            await page.keyboard.down("Shift");
+            await page.keyboard.press("?");
+            await page.keyboard.up("Shift");
             await page.waitForSelector(".keyboard-shortcuts-modal", { timeout: 10000 });
             const fit = await elementWithinViewport(page, ".keyboard-shortcuts-modal");
             assert(fit.ok, `shortcuts help modal does not fit: ${JSON.stringify(fit)}`);

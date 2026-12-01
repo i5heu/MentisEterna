@@ -541,6 +541,32 @@ const registry = [
     },
 
     {
+        id: "mastodon",
+        label: "Mastodon",
+        component: defineAsyncComponent(
+            () => import("./mastodon/MastodonNoteType.vue"),
+        ),
+        emptyCustomData: () => ({
+            instance: "",
+            access_token: "",
+            access_token_set: false,
+            poll_minutes: 15,
+        }),
+        normalizeCustomData(raw, _note) {
+            return {
+                instance: raw?.instance || "",
+                // Write-only token: the server never returns it; an empty
+                // value on save keeps the stored token.
+                access_token: "",
+                access_token_set: !!raw?.access_token_set,
+                poll_minutes: Number(raw?.poll_minutes) || 15,
+            };
+        },
+        supportsSchemaFallback: false,
+        supportsActions: true,
+    },
+
+    {
         id: "llm_inferencer",
         label: "LLM Inferencer",
         component: defineAsyncComponent(

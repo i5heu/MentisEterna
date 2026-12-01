@@ -9,19 +9,25 @@
                 {{ subtitle }}
             </div>
             <div class="keyboard-shortcuts-list">
-                <div
-                    v-for="item in items"
-                    :key="item.id"
-                    class="keyboard-shortcuts-row"
-                    :class="{
-                        'keyboard-shortcuts-row-disabled': !item.enabled,
-                    }"
-                >
-                    <span class="keyboard-shortcuts-desc">{{
-                        item.description
-                    }}</span>
-                    <kbd class="keyboard-shortcuts-key">{{ item.keys }}</kbd>
-                </div>
+                <template v-for="(item, i) in items" :key="item.id">
+                    <div
+                        v-if="item.group && item.group !== items[i - 1]?.group"
+                        class="keyboard-shortcuts-group"
+                    >
+                        {{ item.group }}
+                    </div>
+                    <div
+                        class="keyboard-shortcuts-row"
+                        :class="{
+                            'keyboard-shortcuts-row-disabled': !item.enabled,
+                        }"
+                    >
+                        <span class="keyboard-shortcuts-desc">{{
+                            item.description
+                        }}</span>
+                        <kbd class="keyboard-shortcuts-key">{{ item.keys }}</kbd>
+                    </div>
+                </template>
             </div>
         </div>
     </div>
@@ -100,6 +106,18 @@ function close() {
     color: var(--font-color-secondary);
     font-size: 0.9rem;
     line-height: 1.5;
+}
+
+.keyboard-shortcuts-group {
+    margin-top: 0.35rem;
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--font-color-secondary);
+}
+
+.keyboard-shortcuts-group:first-child {
+    margin-top: 0;
 }
 
 .keyboard-shortcuts-list {

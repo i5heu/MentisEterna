@@ -1164,6 +1164,26 @@
                 </p>
             </section>
 
+            <!-- Section: Keyboard Shortcuts -->
+            <section class="options-section">
+                <h2 class="section-title">Keyboard Shortcuts</h2>
+                <p class="section-desc">
+                    Every global shortcut of the notes view and this options
+                    page with its key combination.
+                </p>
+                <button
+                    class="btn-ghost shortcut-anchor"
+                    :title="getShortcutLabel('show-shortcuts')"
+                    @click="showHotkeys = true"
+                >
+                    Show Keyboard Shortcuts
+                    <ShortcutHint
+                        v-if="shortcutHintsVisible"
+                        :label="getHintLabel('show-shortcuts')"
+                    />
+                </button>
+            </section>
+
             <!-- Section: Logout -->
             <section class="options-section options-section-logout">
                 <button
@@ -1181,7 +1201,7 @@
 
             <KeyboardShortcutsHelpModal
                 v-model="showHotkeys"
-                :items="hotkeys"
+                :items="settingsShortcutItems"
             />
         </div>
     </div>
@@ -1228,6 +1248,7 @@ import {
     sendPairRequest,
 } from "../device/teleport.js";
 import { useKeyboardShortcuts } from "../composables/useKeyboardShortcuts.js";
+import { notesShortcutHelpItems } from "../shortcutCatalog.js";
 import { useAdminAction } from "../composables/useAdminAction.js";
 
 const props = defineProps({
@@ -1513,6 +1534,17 @@ const {
     getShortcutLabel,
     isShortcutEnabled,
 } = useKeyboardShortcuts(shortcutDefinitions);
+
+// The help modal on this page shows BOTH shortcut sets: the notes view's
+// (static, from the shared catalog) and this page's own live bindings —
+// the modal is reachable here via the settings button and Shift+?.
+const settingsShortcutItems = computed(() => [
+    ...notesShortcutHelpItems({ excludeIds: ["show-shortcuts"] }),
+    ...hotkeys.value.map((item) => ({
+        ...item,
+        group: "Options Page",
+    })),
+]);
 
 async function registerPasskey() {
     regPasskeyOk.value = false;

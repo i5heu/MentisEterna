@@ -32,6 +32,7 @@ import { login, openApp } from "./e2e/lib/app.mjs";
 import { makeRunner, withWatchdog, SPEC_WATCHDOG_MS } from "./e2e/lib/report.mjs";
 import { startMockLLM } from "./e2e/lib/mockllm.mjs";
 import { startMockFeed } from "./e2e/lib/mockfeed.mjs";
+import { startMockMastodon } from "./e2e/lib/mockmastodon.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.join(scriptDir, "..");
@@ -72,6 +73,7 @@ const specFiles = [
     "shortcuts.mjs",
     "rss.mjs",
     "notetypes.mjs",
+    "mastodon.mjs",
     "options.mjs",
     "livesync.mjs",
     "teleport.mjs",
@@ -90,6 +92,7 @@ async function main() {
     // ---- mock backends (LLM + RSS feed) ----
     const mockLLM = await startMockLLM({ log });
     const mockFeed = await startMockFeed({ log });
+    const mockMastodon = await startMockMastodon({ log });
     log(`[e2e] mock llm: ${mockLLM.baseUrl}  mock feed: ${mockFeed.feedUrl}`);
 
     // ---- app server with local mock LLM as the "LocalAI" backend ----
@@ -100,6 +103,7 @@ async function main() {
         serverDir,
         env: {
             MENTIS_RSS_ALLOW_PRIVATE_HOSTS: "1",
+            MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS: "1",
         },
         configExtra: `
 [llm]
@@ -131,6 +135,7 @@ stop_backend_on_idle = false
         reportDir,
         mockLLM,
         mockFeed,
+        mockMastodon,
         u,
         page: null,
         warn: (m) => runner.warn(m),

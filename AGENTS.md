@@ -232,6 +232,7 @@ Tunnel (client side): `go test ./internal/mcptunnel/` and
 | `pkg/notetype/gridfinity/` | `gridfinity` | Singleton overview dashboard aggregating **all** `want` notes (reads `ct_want_config`/`ct_want_log` directly, like recipe_overview reads recipe tables): per-item urge stats + metrics, summary totals (known values only); search/filter/sort happen client-side (`frontend/src/note-types/gridfinity/dashboard.js`, pure + unit-tested) | ViewBuilder |
 | `pkg/notetype/llminferencer/` | `llm_inferencer` | The app's single LLM inference provider note (singleton: OpenRouter / Mistral / any OpenAI-compatible endpoint) with big/middle/small/tiny tier models and usage mappings (`{tier}`/`{model}`/`{local: true}` pin to config.toml); write-only API key; `ResolveChat(db, usage)` resolves globally, falling back to config.toml (the per-usage system defaults are shown in the view); also owns the app-wide **LLM call statistics ledger** (`ct_llm_inferencer_stats`: per-call tokens/routing/model/latency/errors — 90-day retention cron, `clear_stats` action, aggregates + local↔remote split in the view) — see [docs/LLMInferencer.md](docs/LLMInferencer.md) §6 | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CallStatsRecorder, CronJobs |
 | `pkg/notetype/rss/` | `rss` (+ marker type `rss_prompt`) | RSS reader: fetch + full-content extraction + LLM significance evaluation (significance / negativity / personal relevance / humans affected → **0–10 ranking points**) and a telegraph F/O/Q **summarizer** pass (what changed / why / implications, shown on cards); ban words / penalty points / `min_points` / `weights` rules typed in the reader note's body; points-ranked timeline, rejected bucket, `reclassify_all` / `evaluate_missing` / `summarize_missing`) — see [docs/RSSReader.md](docs/RSSReader.md) | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, JobEnqueuer, ProgressReporter, CronJobs — see [docs/RSSReader.md](docs/RSSReader.md) |
+| `pkg/notetype/mastodon/` | `mastodon` | Minimal Mastodon client (singleton, opened by the app logo): post statuses + read notifications, nothing more. Config: instance URL + **write-only access token** (never returned; empty on save keeps it, `clear_token` removes it) + notification poll interval. Notifications are persisted in `ct_mastodon_notifications` (pre-flattened to plain text — never rendered as HTML), kept fresh by the `refresh_notifications` cron + action; `post_status` / `test_connection` actions. Outbound calls go through the same SSRF dial guard as RSS (`MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS=1` escape hatch). | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CronJobs |
 
 ## RSS Reader
 
@@ -299,6 +300,47 @@ The `rss` note type puts the whole subsystem in one note (see
   self-hosters pointing feeds at internal servers).
 - Tests: `go test ./pkg/notetype/rss/` — all LLM/fetch seams are stubbed;
   hermetic.
+
+## Mastodon Client
+
+The `mastodon` note type (`pkg/notetype/mastodon/`) is a **minimal client:
+post statuses and read notifications, nothing more**. The type is a
+**singleton** (manifest `Singleton: true` — same enforcement as
+llm_inferencer), and the **app logo in the sidebar header opens it**:
+clicking the logo opens the existing mastodon note in the main editor or
+creates it on the fly (`openMastodonNote` in NotesView). The logo used to
+toggle the shortcuts help modal; that entry point moved to **Options →
+"Keyboard Shortcuts"** (a section with a button that opens the shared
+`KeyboardShortcutsHelpModal`, listing the notes-view shortcuts from
+`frontend/src/shortcutCatalog.js` — the single source of truth the live
+NotesView definitions also consume — plus the options-page ones; `Shift+?`
+still works on both views).
+
+- **Config** (`ct_mastodon_config`): instance URL (server root, no path),
+  OAuth access token (**write-only**, exactly like llm_inferencer's API
+  key: `LoadConfig` returns `""` + `access_token_set`, an empty value on
+  save keeps the stored one, `clear_token` removes it), and a
+  `poll_minutes` throttle (5–720).
+- **Actions**: `post_status` (`{status, visibility public|unlisted|private|
+  direct}`, default public), `refresh_notifications` (pull the latest 40
+  and upsert), `test_connection` (verify_credentials; caches the account
+  for the view), `clear_token`.
+- **Notifications** (`ct_mastodon_notifications`, cascade with the note):
+  flattened rows (type, acct/display_name, avatar, status text + URL).
+  Mastodon's HTML content is stripped to plain text server-side
+  (`htmlToText`) — the UI never renders raw HTML. The view reads only the
+  local table; one cron job (`mastodon/refresh_notifications`, `@every
+  15m`) refreshes every configured note whose `poll_minutes` elapsed
+  (payload `{"note_id":N,"force":true}` forces one).
+- **SSRF**: outbound calls go through the same private/loopback-refusing
+  dial guard as the RSS fetcher; `MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS=1`
+  is the self-hosters' escape hatch and the E2E runner sets it for the
+  mock instance.
+
+Tests: `go test ./pkg/notetype/mastodon/` (plugintest battery + an
+httptest mock instance for actions/token/cron). E2E:
+`frontend/scripts/e2e/specs/mastodon.mjs` against
+`frontend/scripts/e2e/lib/mockmastodon.mjs`.
 
 ## Archive Chat, Related Notes & the Privacy Flag
 
@@ -444,6 +486,10 @@ frontend/src/note-types/
 │   │                                    #   same pattern as gridfinity/dashboard.js
 │   ├── RssItemCard.vue                  # one timeline card
 │   └── index.js
+├── mastodon/
+│   ├── MastodonNoteType.vue             # Settings (instance + write-only token) /
+│   │                                    #   composer + notifications timeline
+│   └── index.js
 ├── index/
 │   ├── IndexNoteType.vue                # Tag index viewer
 │   └── index.js
@@ -586,6 +632,8 @@ frontend/scripts/e2e/lib/
 │                 #   reasoning frame + word deltas + usage + [DONE]),
 │                 #   /v1/models
 ├── mockfeed.mjs  # local RSS feed + article pages
+├── mockmastodon.mjs  # mock Mastodon instance: verify_credentials / post /
+│                 #   notifications (SSRF guard lifted via env var)
 ├── layout.mjs   # mobile layout audits: horizontal overflow, tap-target
 │                 #   sizes, modal fit + screenshot capture
 ├── pixels.mjs   # PNG decoder + brightness stats — the dark-theme check:
@@ -614,7 +662,9 @@ tags (manual chips) + inline history (restore) + auto tags, attachments
 reply, Ctrl-double-tap, Escape), related notes + archive chat, URL
 routing (deep links, `/note/new`, popstate), keyboard shortcuts,
 RSS (add feed → refresh → items → classification points → summary digest
-→ article modal → read toggle), note types (checklist, task + subtasks,
+→ article modal → read toggle), mastodon (logo opens the singleton note,
+instance + write-only token config, test connection, post, notifications
+timeline, hidden-from-picker — against the mock instance), note types (checklist, task + subtasks,
 want, index, gridfinity, recipe, recipe_overview grocery list, home mind
 dump, print, llm_inferencer singleton + test connection + hidden-from-
 picker), OptionsView (all sections, AI status vs mock, backup outcome,

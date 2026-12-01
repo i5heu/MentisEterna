@@ -15,12 +15,8 @@
                         src="../assets/MentisEterna_logo.svg"
                         alt="Logo"
                         class="app-logo"
-                        :title="getShortcutLabel('show-shortcuts')"
-                        @click="showHotkeys = !showHotkeys"
-                    />
-                    <ShortcutHint
-                        v-if="shortcutHintsVisible"
-                        :label="getHintLabel('show-shortcuts')"
+                        title="Mastodon — open the Mastodon client note"
+                        @click="openMastodonNote"
                     />
                 </div>
                 <span
@@ -1253,6 +1249,7 @@ import {
     isLazyChildren,
     fetchAndMergeManifests,
 } from "../note-types/registry.js";
+import { catalogEntry } from "../shortcutCatalog.js";
 import {
     isEditableElement,
     useKeyboardShortcuts,
@@ -1702,6 +1699,32 @@ function openOptions() {
     emit("navigate-options");
 }
 
+// The app logo opens the singleton Mastodon client note: the existing note
+// if there is one, otherwise a freshly created one. It always opens in the
+// MAIN editor (not the thread sidebar) — the logo is a primary navigation
+// target.
+async function openMastodonNote() {
+    if (!confirmLeaveCurrentNote()) return;
+    let note = notes.value.find((n) => n.type === "mastodon");
+    if (!note) {
+        try {
+            note = await createNote(
+                props.token,
+                "Mastodon",
+                "",
+                null,
+                "mastodon",
+                null,
+                [],
+            );
+            await loadNotes();
+        } catch {
+            return;
+        }
+    }
+    if (note) await selectNote(note, { skipDirtyCheck: true });
+}
+
 function focusNoteTitle() {
     editTitleInput.value?.focus();
 }
@@ -1736,65 +1759,38 @@ function toggleHotkeysHelp() {
 
 const shortcutDefinitions = computed(() => [
     {
-        id: "show-shortcuts",
-        description: "Toggle keyboard shortcuts help",
-        hintKey: "K",
-        keys: ["Shift+?"],
-        allowInInput: true,
+        ...catalogEntry("show-shortcuts"),
         handler: () => toggleHotkeysHelp(),
     },
     {
-        id: "show-link-hints",
-        description: "Show link hints for visible note links",
-        keys: ["Ctrl+L"],
-        allowInInput: true,
+        ...catalogEntry("show-link-hints"),
         enabled: () => Boolean(selected.value || threadNote.value),
         handler: () => toggleLinkHintMode(),
     },
     {
-        id: "open-options",
-        description: "Open options",
-        hintKey: "O",
-        keys: ["Mod+,"],
-        allowInInput: true,
+        ...catalogEntry("open-options"),
         handler: () => openOptions(),
     },
     {
-        id: "new-note",
-        description: "Create a new note",
-        hintKey: "N",
-        keys: ["Mod+N"],
-        allowInInput: true,
+        ...catalogEntry("new-note"),
         handler: () => newNote(),
     },
     {
-        id: "focus-search",
-        description: "Focus the search bar",
-        hintKey: "/",
-        keys: ["Mod+K", "Ctrl+/"],
-        allowInInput: true,
+        ...catalogEntry("focus-search"),
         handler: () => focusSearchInput(),
     },
     {
-        id: "focus-note-title",
-        description: "Focus the note title",
-        hintKey: "Q",
+        ...catalogEntry("focus-note-title"),
         enabled: () => Boolean(selected.value) && isEditing.value,
         handler: () => focusNoteTitle(),
     },
     {
-        id: "focus-note-body",
-        description: "Focus the note body",
-        hintKey: "W",
+        ...catalogEntry("focus-note-body"),
         enabled: () => Boolean(selected.value) && isEditing.value,
         handler: () => focusBodyEditor(),
     },
     {
-        id: "toggle-edit",
-        description: "Toggle edit / preview",
-        hintKey: "E",
-        keys: ["Mod+E"],
-        allowInInput: true,
+        ...catalogEntry("toggle-edit"),
         enabled: () => Boolean(selected.value),
         handler: () => {
             if (!selected.value) return;
@@ -1805,126 +1801,81 @@ const shortcutDefinitions = computed(() => [
         },
     },
     {
-        id: "new-child-note",
-        description: "Create a child note",
-        hintKey: "J",
-        allowInInput: true,
+        ...catalogEntry("new-child-note"),
         enabled: () => Boolean(selected.value?.id),
         handler: () => newChildNote(),
     },
     {
-        id: "attach-file",
-        description: "Attach a file",
-        hintKey: "A",
-        allowInInput: true,
+        ...catalogEntry("attach-file"),
         enabled: () => Boolean(selected.value?.id),
         handler: () => onAttachFile(),
     },
     {
-        id: "save-note",
-        description: "Save the current note",
-        hintKey: "S",
-        keys: ["Mod+S"],
-        allowInInput: true,
+        ...catalogEntry("save-note"),
         enabled: () => Boolean(selected.value) && dirty.value && !saving.value,
         handler: () => {
             if (dirty.value && selected.value) save();
         },
     },
     {
-        id: "toggle-history",
-        description: "Toggle note history",
-        hintKey: "H",
-        keys: ["Mod+H"],
-        allowInInput: true,
+        ...catalogEntry("toggle-history"),
         enabled: () => Boolean(selected.value?.id),
         handler: () => toggleHistory(),
     },
     {
-        id: "toggle-pin",
-        description: "Pin or unpin the current note",
-        hintKey: "P",
-        allowInInput: true,
+        ...catalogEntry("toggle-pin"),
         enabled: () => Boolean(selected.value?.id),
         handler: () => togglePin(selected.value),
     },
     {
-        id: "delete-note",
-        description: "Delete the current note",
-        hintKey: "D",
-        allowInInput: true,
+        ...catalogEntry("delete-note"),
         enabled: () => Boolean(selected.value?.id),
         handler: () => confirmDelete(),
     },
     {
-        id: "focus-reply-title",
-        description: "Focus the reply title",
-        hintKey: "I",
-        allowInInput: true,
+        ...catalogEntry("focus-reply-title"),
         enabled: () => Boolean(selected.value),
         handler: () => focusReplyTitle(),
     },
     {
-        id: "focus-reply-body",
-        description: "Focus the reply body",
-        hintKey: "B",
-        allowInInput: true,
+        ...catalogEntry("focus-reply-body"),
         enabled: () => Boolean(selected.value),
         handler: () => focusReplyBody(),
     },
     {
-        id: "send-reply",
-        description: "Send the reply composer",
-        hintKey: "R",
-        keys: ["Mod+R"],
-        allowInInput: true,
+        ...catalogEntry("send-reply"),
         enabled: () => canSendReply.value,
         handler: () => sendReply(),
     },
     {
-        id: "focus-thread-reply-title",
-        description: "Focus the thread reply title",
-        hintKey: "G",
+        ...catalogEntry("focus-thread-reply-title"),
         enabled: () => Boolean(threadNote.value),
         handler: () => focusThreadReplyTitle(),
     },
     {
-        id: "focus-thread-reply-body",
-        description: "Focus the thread reply body",
-        hintKey: "V",
+        ...catalogEntry("focus-thread-reply-body"),
         enabled: () => Boolean(threadNote.value),
         handler: () => focusThreadReplyBody(),
     },
     {
-        id: "close-thread",
-        description: "Close the thread sidebar",
-        hintKey: "X",
-        allowInInput: true,
+        ...catalogEntry("close-thread"),
         enabled: () => Boolean(threadNote.value),
         handler: () => closeThreadSidebar(),
     },
     {
-        id: "open-thread-main-view",
-        description: "Open the thread note in the main view",
-        hintKey: "U",
-        allowInInput: true,
+        ...catalogEntry("open-thread-main-view"),
         enabled: () => Boolean(threadNote.value),
         handler: () => {
             if (threadNote.value) selectNote(threadNote.value);
         },
     },
     {
-        id: "send-thread-reply",
-        description: "Send the thread reply composer",
-        hintKey: "T",
-        allowInInput: true,
+        ...catalogEntry("send-thread-reply"),
         enabled: () => canSendThreadReply.value,
         handler: () => sendThreadReply(),
     },
     {
-        id: "open-parent",
-        description: "Open parent note in main view",
-        keys: ["u"],
+        ...catalogEntry("open-parent"),
         enabled: () => Boolean(selected.value?.parent_id),
         handler: async () => {
             const parentId = selected.value?.parent_id;
@@ -1941,10 +1892,7 @@ const shortcutDefinitions = computed(() => [
         },
     },
     {
-        id: "cancel-delete",
-        description: "Cancel delete",
-        hintKey: "N",
-        keys: ["Escape"],
+        ...catalogEntry("cancel-delete"),
         visible: () => showDeleteModal.value,
         enabled: () => !deleting.value,
         handler: () => {
@@ -1952,40 +1900,25 @@ const shortcutDefinitions = computed(() => [
         },
     },
     {
-        id: "confirm-delete",
-        description: "Confirm delete",
-        hintKey: "Y",
-        keys: ["Enter"],
+        ...catalogEntry("confirm-delete"),
         visible: () => showDeleteModal.value,
         enabled: () => !deleting.value,
         handler: () => doDelete(),
     },
     {
-        id: "sidebar-up",
-        description: "Move sidebar selection up",
-        keys: ["ArrowUp"],
-        allowInInput: true,
+        ...catalogEntry("sidebar-up"),
         handler: (event) => handleArrowShortcut(event),
     },
     {
-        id: "sidebar-down",
-        description: "Move sidebar selection down",
-        keys: ["ArrowDown"],
-        allowInInput: true,
+        ...catalogEntry("sidebar-down"),
         handler: (event) => handleArrowShortcut(event),
     },
     {
-        id: "sidebar-open",
-        description: "Open the highlighted note or link result",
-        keys: ["Enter"],
-        allowInInput: true,
+        ...catalogEntry("sidebar-open"),
         handler: (event) => handleEnterShortcut(event),
     },
     {
-        id: "close-context",
-        description: "Close the active panel or clear focus",
-        keys: ["Escape"],
-        allowInInput: true,
+        ...catalogEntry("close-context"),
         handler: (event) => handleEscapeShortcut(event),
     },
 ]);
