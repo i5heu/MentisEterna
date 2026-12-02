@@ -6,10 +6,13 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/i5heu/MentisEterna/internal/llm"
+	"github.com/i5heu/MentisEterna/internal/searchindex"
 )
 
-const relatedResultLimit = 6
+const (
+	relatedResultLimit  = 6
+	relatedSeedChunkCap = 24
+)
 
 // RelatedNote is the slim shape of one related-notes result (no body: the
 // panel only links to the note).
@@ -28,9 +31,11 @@ type RelatedNote struct {
 // ancestors, and its direct children are excluded — they are already
 // visible in the tree/thread, the panel surfaces forgotten connections.
 //
-// The seed is the note's own text (title + body, truncated to the embedding
-// budget) re-embedded as a query against the shared chunk index, so the
-// feature needs no stored whole-note vectors.
+// The seed is the note's own stored chunk vectors (title + body chunks
+// from the shared chunk index, vss_note_search) — NOT a freshly generated
+// embedding. The note was already embedded when it was saved, so this
+// endpoint performs zero LLM/embedding calls: the nearest-neighbor search
+// itself runs on the CPU inside sqlite-vec.
 //
 // GET /notes/:id/related
 func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +47,7 @@ func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.db.VSSAvailable() || s.llm == nil {
+	if !s.db.VSSAvailable() {
 		writeJSON(w, http.StatusOK, map[string]any{"available": false, "results": []RelatedNote{}})
 		return
 	}
@@ -56,27 +61,40 @@ func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	seed := strings.TrimSpace(sum.Title + "\n\n" + sum.Body)
-	seed = llm.TruncateForEmbedding(seed)
-	vec, err := s.llm.GenerateEmbedding(seed)
+	seedVecs, err := s.noteSeedEmbeddings(id)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	vecJSON := llm.EmbeddingToJSON(vec)
+	if len(seedVecs) == 0 {
+		// Nothing indexed yet (empty note, or the embedding job has not
+		// run). Honest empty answer instead of a panic or a GPU call.
+		writeJSON(w, http.StatusOK, map[string]any{"available": true, "results": []RelatedNote{}})
+		return
+	}
 
-	scores, err := s.searchNoteChunkHits(vecJSON, nil)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.mergeAttachmentSearchHits(scores, vecJSON, "vss_files_ocr", "ocr_embedding", nil); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.mergeAttachmentSearchHits(scores, vecJSON, "vss_files_stt", "stt_embedding", nil); err != nil {
-		writeErr(w, err)
-		return
+	scores := map[int64]*noteSearchScore{}
+	for _, vecJSON := range seedVecs {
+		hits, err := s.searchNoteChunkHits(vecJSON, nil)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		for noteID, hit := range hits {
+			if scores[noteID] == nil {
+				scores[noteID] = &noteSearchScore{}
+			}
+			scores[noteID].sum += hit.sum
+			scores[noteID].count += hit.count
+		}
+		if err := s.mergeAttachmentSearchHits(scores, vecJSON, "vss_files_ocr", "ocr_embedding", nil); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := s.mergeAttachmentSearchHits(scores, vecJSON, "vss_files_stt", "stt_embedding", nil); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 
 	exclude, err := s.relatedExclusionSet(id)
@@ -85,6 +103,9 @@ func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The seed text is only used for the literal-match boost — no
+	// embedding is generated from it.
+	seed := strings.TrimSpace(sum.Title + "\n\n" + sum.Body)
 	results, err := s.buildSearchResultsFiltered(scores, seed, exclude, relatedResultLimit)
 	if err != nil {
 		writeErr(w, err)
@@ -104,6 +125,41 @@ func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"available": true, "results": out})
+}
+
+// noteSeedEmbeddings loads the note's own stored chunk vectors from the
+// shared chunk index: the title chunk first, then the body chunks in
+// document order, capped at relatedSeedChunkCap. These are the embeddings
+// generated when the note was saved — reusing them means the related-notes
+// panel needs no fresh embedding (no LLM/GPU inference).
+func (s *Server) noteSeedEmbeddings(noteID int64) ([]string, error) {
+	rows, err := s.db.Query(`
+		SELECT vec_to_json(vss_note_search.embedding)
+		FROM note_search_chunks c
+		JOIN vss_note_search ON vss_note_search.rowid = c.id
+		WHERE c.note_id = ? AND c.field IN (?, ?)
+		ORDER BY CASE c.field WHEN ? THEN 0 ELSE 1 END, c.ordinal ASC
+		LIMIT ?
+	`,
+		noteID,
+		searchindex.ChunkFieldTitle, searchindex.ChunkFieldBody,
+		searchindex.ChunkFieldTitle,
+		relatedSeedChunkCap,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var vecs []string
+	for rows.Next() {
+		var vecJSON string
+		if err := rows.Scan(&vecJSON); err != nil {
+			return nil, err
+		}
+		vecs = append(vecs, vecJSON)
+	}
+	return vecs, rows.Err()
 }
 
 // relatedExclusionSet collects the note ids the related panel must not

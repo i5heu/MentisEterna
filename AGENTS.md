@@ -405,17 +405,22 @@ Three intertwined features built on the chunked vector index
 
 ### Related notes — `GET /notes/:id/related`
 
-- Semantic neighbors: the note's own text (title + body, embedding-budget
-  truncated) is re-embedded as a query against the shared chunk index; the
+- Semantic neighbors: **the note's own stored chunk vectors** (title +
+  body chunks from `vss_note_search`, read back via `vec_to_json`, capped
+  at 24) are used as the query set against the shared chunk index — **no
+  embedding is generated**, the endpoint costs zero LLM/GPU inference
+  (the nearest-neighbor search itself is CPU-side sqlite-vec); the
   note itself, its ancestors, and its direct children are excluded (they
   are already visible in the tree — the panel resurfaces forgotten
   connections). Handler: `internal/server/related.go`; response is slim
   (no bodies): `{available, results: [{id,title,type,path,distance,
-  updated_at,high_private}]}` — `available: false` without VSS/embedder.
+  updated_at,high_private}]}` — `available: false` without VSS; a note
+  with no indexed chunks gets `available: true` + empty results.
 - Frontend: "Related notes" chip panel under the open note; loads on note
   selection (`loadRelated`), stale responses guarded by a sequence number.
 
-Tests: `go test ./internal/server/ -run "TestArchiveChat|TestGetNoteRelated|TestSetNotePrivacy|TestMCPHighPrivateWall"`,
+Tests: `go test ./internal/server/ -run "TestArchiveChat|TestGetNoteRelated|TestSetNotePrivacy|TestMCPHighPrivateWall"`
+(`TestGetNoteRelatedGeneratesNoEmbedding` pins the zero-embedding contract),
 `go test ./pkg/notetype/llminferencer/ -run "HighPrivate|ResolveChatForNotes"`, and
 `go test ./pkg/notetype/rss/ -run TestClassifierPrivate`.
 

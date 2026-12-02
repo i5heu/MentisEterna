@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/i5heu/MentisEterna/internal/config"
+	"github.com/i5heu/MentisEterna/internal/llm"
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 
 	// Register all built-in note types (llm_inferencer is needed below).
@@ -432,6 +433,99 @@ func TestGetNoteRelatedMissingNote(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", w.Code)
 	}
+}
+
+// countingEmbedder wraps an Embedder and counts GenerateEmbedding calls.
+type countingEmbedder struct {
+	inner llm.Embedder
+	calls int
+}
+
+func (c *countingEmbedder) GenerateEmbedding(text string) ([]float64, error) {
+	c.calls++
+	return c.inner.GenerateEmbedding(text)
+}
+
+func TestGetNoteRelatedGeneratesNoEmbedding(t *testing.T) {
+	s := newTestServerWithEmbedder(t)
+
+	// Notes indexed while the plain mock embedder is wired.
+	root := helperCreateNoteSync(t, s, "Root project", "kubernetes postgres body", nil)
+	_ = root
+	sibling := helperCreateNoteSync(t, s, "Semantic sibling", "kubernetes postgres body", nil)
+
+	// From here on every embedding call is a failure of the contract:
+	// related notes must reuse the note's stored chunk vectors.
+	counter := &countingEmbedder{inner: s.llm}
+	s.llm = counter
+
+	r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/notes/%d/related", sibling.ID), nil)
+	w := httptest.NewRecorder()
+	s.getNoteRelated(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("related: %d: %s", w.Code, w.Body.String())
+	}
+
+	if counter.calls != 0 {
+		t.Fatalf("related notes generated %d embedding call(s); it must reuse stored chunk vectors", counter.calls)
+	}
+
+	var resp struct {
+		Available bool          `json:"available"`
+		Results   []RelatedNote `json:"results"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !resp.Available {
+		t.Fatal("related must report available=true with VSS")
+	}
+	if !containsID(relatedIDs(resp.Results), root.ID) {
+		t.Errorf("semantic neighbor %d missing from related results", root.ID)
+	}
+}
+
+func TestGetNoteRelatedWithoutIndexedChunks(t *testing.T) {
+	s := newTestServerWithEmbedder(t)
+
+	// A note whose search index is empty (no title, no body → no chunks)
+	// must produce an honest empty answer, not an error or a GPU call.
+	n := helperCreateNoteSync(t, s, "", "", nil)
+
+	counter := &countingEmbedder{inner: s.llm}
+	s.llm = counter
+
+	r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/notes/%d/related", n.ID), nil)
+	w := httptest.NewRecorder()
+	s.getNoteRelated(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("related: %d: %s", w.Code, w.Body.String())
+	}
+	if counter.calls != 0 {
+		t.Fatalf("related notes generated %d embedding call(s) for an unindexed note", counter.calls)
+	}
+
+	var resp struct {
+		Available bool          `json:"available"`
+		Results   []RelatedNote `json:"results"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !resp.Available {
+		t.Error("VSS is available; related must report available=true even for an unindexed note")
+	}
+	if len(resp.Results) != 0 {
+		t.Errorf("unindexed note must yield no related results, got %v", resp.Results)
+	}
+}
+
+func relatedIDs(results []RelatedNote) []int64 {
+	ids := make([]int64, 0, len(results))
+	for _, res := range results {
+		ids = append(ids, res.ID)
+	}
+	return ids
 }
 
 // ---------------------------------------------------------------------------
