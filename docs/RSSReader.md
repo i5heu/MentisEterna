@@ -366,6 +366,21 @@ only ever reads.
 normalized (RFC1123Z/RFC1123/ISO-8601 → UTC). `item_key` = guid/atom:id,
 fallback `sha256(link|title|published)`.
 
+**Item links are untrusted** (`sanitize.go`): whoever publishes a feed — or
+anyone tampering with a plain-http feed in transit — controls every
+`<link>`. The reader binds item URLs to `<a :href>`, and Vue sets
+attributes verbatim, so a `javascript:` link would be stored XSS waiting
+for one click. Only an absolute http(s) URL (≤ 2048 runes, no ASCII control
+characters) survives `safeURL`; anything else is dropped to `""` and the
+item renders link-less. Applied at the persist boundary (`prepareItem`,
+with `insertFeedItems` re-checking as defense in depth — the dedup key
+still hashes the RAW link, so existing keys stay stable) and again at
+every read boundary (view, `get_item`, `save_as_note`, and the classify /
+summarize prompt loaders) so rows persisted before the guard are covered
+too. The frontend re-checks every binding through `safeHref`
+(`note-types/rss/url.js`) — the same two-layer boundary the mastodon
+plugin uses. Tests: `sanitize_test.go`, `__tests__/url.test.js`.
+
 **Full-content resolution** (`extract.go`): for items where feed content is
 missing OR < 500 runes and `fetch_full_content` is on:
 1. fetch article URL (same client + guards),

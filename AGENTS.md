@@ -298,6 +298,18 @@ The `rss` note type puts the whole subsystem in one note (see
 - Outbound fetches go through an SSRF dial guard (private/loopback/
   link-local refused; `MENTIS_RSS_ALLOW_PRIVATE_HOSTS=1` escape hatch for
   self-hosters pointing feeds at internal servers).
+- **Item links are untrusted URL input** (same trust boundary as the
+  mastodon plugin): the `<link>` of every item is controlled by the feed
+  publisher — or anyone tampering with a plain-http feed in transit — and
+  the UI binds it to `<a :href>` verbatim, so a `javascript:` link would be
+  stored XSS. `pkg/notetype/rss/sanitize.go` (`safeURL`) drops everything
+  that is not an absolute http(s) URL (≤2048 runes, no control chars) at
+  the persist boundary (`prepareItem`, re-checked in `insertFeedItems`)
+  and at every read boundary (view, `get_item`, `save_as_note`, classify/
+  summarize prompt loaders — covers legacy rows); the frontend re-checks
+  through `safeHref` (`frontend/src/note-types/rss/url.js`). The editor
+  also warns about plain-`http://` feed URLs (no transport integrity).
+  Tests: `sanitize_test.go` + `__tests__/url.test.js`.
 - Tests: `go test ./pkg/notetype/rss/` — all LLM/fetch seams are stubbed;
   hermetic.
 

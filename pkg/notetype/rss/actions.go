@@ -38,6 +38,7 @@ func (p *Plugin) actionReclassify(ctx context.Context, db *sql.DB, noteID int64,
 	} else if err != nil {
 		return nil, fmt.Errorf("rss: load item: %w", err)
 	}
+	it.URL = safeURL(it.URL) // never embed a non-http(s) URL in the LLM prompt
 
 	promptRef, prompt, err := promptText(db, noteID)
 	if err != nil {
@@ -193,6 +194,7 @@ func (p *Plugin) actionSummarizeItem(ctx context.Context, db *sql.DB, noteID int
 	} else if err != nil {
 		return nil, fmt.Errorf("rss: load item: %w", err)
 	}
+	it.URL = safeURL(it.URL) // never embed a non-http(s) URL in the LLM prompt
 	if strings.TrimSpace(it.Content) == "" {
 		return nil, &notetype.BadRequestError{Message: "rss: this article has no stored content to summarize"}
 	}
@@ -336,6 +338,9 @@ func actionGetItem(db *sql.DB, noteID int64, params json.RawMessage) (any, error
 	} else if err != nil {
 		return nil, fmt.Errorf("rss: load item: %w", err)
 	}
+	// Legacy rows may predate the persist-time guard: only an http(s) URL
+	// may reach the UI (the modal binds :href verbatim).
+	it.URL = safeURL(it.URL)
 	it.Tags = parseTagsJSON(tagsJSON)
 	it.Penalty = json.RawMessage(penaltyJSON)
 	it.Banned = banned != 0
@@ -546,6 +551,9 @@ func (p *Plugin) actionSaveAsNote(db *sql.DB, noteID int64, params json.RawMessa
 	} else if err != nil {
 		return nil, fmt.Errorf("rss: load item: %w", err)
 	}
+	// The saved note's markdown link only ever carries an http(s) URL
+	// (markdown-it's validateLink is the second boundary).
+	it.URL = safeURL(it.URL)
 	it.Tags = tagsJSON
 	it.Evaluated = evaluated != 0
 

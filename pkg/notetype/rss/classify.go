@@ -435,6 +435,7 @@ func loadPendingItems(db *sql.DB, noteID int64) ([]itemForClassify, error) {
 		if err := rows.Scan(&it.ID, &it.Title, &it.URL, &it.Content, &it.Penalty); err != nil {
 			return nil, err
 		}
+		it.URL = safeURL(it.URL) // legacy rows: never embed a non-http(s) URL in the prompt
 		items = append(items, it)
 	}
 	return items, rows.Err()

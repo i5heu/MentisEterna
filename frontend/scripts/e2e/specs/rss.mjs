@@ -746,5 +746,92 @@ export default {
                 "feed list not empty after save",
             );
         });
+
+        // ---- appended case: hostile item links (XSS regression) -----------
+        // Whoever publishes a feed controls every <link> element, and the
+        // reader binds item URLs to <a :href> verbatim — a javascript: link
+        // must be dropped server-side and never render as an anchor anywhere
+        // (card, modal), while a plain http link keeps its anchor.
+
+        await ctx.test(u("hostile feed javascript links never render as anchors"), async () => {
+            const hostileTitle = u("rss-hostile-reader");
+            await createNote(page, {
+                title: hostileTitle,
+                type: "rss",
+                body: "hostile link reader",
+            });
+            await openReaderEditor(page);
+            await addFeedAndSave(page, mockFeed.hostileFeedUrl);
+            await clickRefreshFeeds(page);
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (evil) =>
+                            [...document.querySelectorAll(".rss-item")].some((x) =>
+                                x.textContent.includes(evil),
+                            ),
+                        mockFeed.hostileItemTitles[0],
+                    ),
+                { msg: "hostile feed items did not appear", timeout: 60000, interval: 1000 },
+            );
+
+            const state = await page.evaluate(
+                ({ evil, good }) => {
+                    const card = (t) =>
+                        [...document.querySelectorAll(".rss-item")].find((x) =>
+                            x.textContent.includes(t),
+                        );
+                    const evilCard = card(evil);
+                    const goodCard = card(good);
+                    return {
+                        evilHasAnchor: !!evilCard?.querySelector(".rss-ext"),
+                        goodAnchorHref: goodCard?.querySelector(".rss-ext")?.getAttribute("href") || "",
+                        javascriptAnchors: document.querySelectorAll('a[href^="javascript:"]').length,
+                        javascriptAnyHref: [...document.querySelectorAll("[href]")]
+                            .map((el) => el.getAttribute("href"))
+                            .filter((h) => h && h.toLowerCase().startsWith("javascript:"))
+                            .length,
+                    };
+                },
+                { evil: mockFeed.hostileItemTitles[0], good: mockFeed.hostileItemTitles[1] },
+            );
+            assert(!state.evilHasAnchor, "javascript: item link rendered as a card anchor");
+            assert(
+                state.goodAnchorHref === "http://127.0.0.1:1/good-article",
+                `plain http link lost its anchor or href: "${state.goodAnchorHref}"`,
+            );
+            assert(
+                state.javascriptAnchors === 0 && state.javascriptAnyHref === 0,
+                `javascript: href leaked into the DOM (${state.javascriptAnyHref})`,
+            );
+
+            // The article modal must not offer an "Original ↗" anchor either.
+            await page.evaluate(
+                (evil) => {
+                    const item = [...document.querySelectorAll(".rss-item")].find((x) =>
+                        x.textContent.includes(evil),
+                    );
+                    item.querySelector("button.rss-item-title")?.click();
+                },
+                mockFeed.hostileItemTitles[0],
+            );
+            await page.waitForSelector(".rss-modal", { timeout: 15000 });
+            const modalState = await page.evaluate(() => ({
+                originalAnchor: [...document.querySelectorAll(".rss-modal a")].some((a) =>
+                    a.textContent.includes("Original"),
+                ),
+                javascriptHref: [...document.querySelectorAll(".rss-modal [href]")]
+                    .map((el) => el.getAttribute("href"))
+                    .some((h) => h && h.toLowerCase().startsWith("javascript:")),
+            }));
+            assert(!modalState.originalAnchor, "modal rendered an Original anchor for a dropped link");
+            assert(!modalState.javascriptHref, "modal carries a javascript: href");
+            await page.evaluate(() => {
+                const b = [...document.querySelectorAll(".rss-modal button")].find(
+                    (x) => x.textContent.trim() === "Close",
+                );
+                b?.click();
+            });
+        });
     },
 };

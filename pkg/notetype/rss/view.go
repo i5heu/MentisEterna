@@ -218,6 +218,9 @@ func loadItems(db *sql.DB, noteID int64, threshold, minPoints float64, feeds []F
 			&it.PenaltyScore, &penaltyJSON, &banned, &it.State, &it.FullStatus, &it.SavedNoteID); err != nil {
 			return nil, nil, counts, fmt.Errorf("rss: view: scan item: %w", err)
 		}
+		// Legacy rows may predate the persist-time guard: only an
+		// http(s) URL may ever reach the UI (it binds :href verbatim).
+		it.URL = safeURL(it.URL)
 		it.Tags = parseTagsJSON(tagsJSON)
 		it.Penalty = json.RawMessage(penaltyJSON)
 		it.Banned = banned != 0

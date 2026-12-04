@@ -256,9 +256,13 @@ func fetchFeedOutcome(ctx context.Context, f feedRow, cfg Config, force bool) fe
 // full content when the feed content is missing or very short.
 func prepareItem(ctx context.Context, item FeedItem, cfg Config) (preparedItem, int) {
 	p := preparedItem{
-		Key:         item.ItemKey(),
+		Key: item.ItemKey(),
+		// The link is feed-supplied: only an absolute http(s) URL may be
+		// stored (the UI binds it to <a :href> verbatim — a javascript:
+		// link would be stored XSS). The dedup key above still hashes the
+		// RAW link so existing keys stay stable.
+		Link:        safeURL(item.Link),
 		Title:       clipRunes(strings.TrimSpace(item.Title), 1000),
-		Link:        strings.TrimSpace(item.Link),
 		Author:      clipRunes(strings.TrimSpace(item.Author), 500),
 		PublishedAt: item.PublishedAt,
 		FeedContent: clipRunes(item.Content, defaultFeedLength),
@@ -299,13 +303,17 @@ func insertFeedItems(db *sql.DB, oc feedOutcome, cfg Config, rules RulesDoc) (in
 			classifyStatus = "disabled"
 			summaryStatus = "disabled"
 		}
+		// Defense in depth: the last write boundary. prepareItem already
+		// sanitized the link, but no caller may ever be able to persist a
+		// non-http(s) URL (the UI binds :href verbatim).
+		link := safeURL(it.Link)
 		res, err := db.Exec(`
 			INSERT INTO ct_rss_items
 				(feed_id, item_key, title, url, author, published_at, fetched_at,
 				 feed_content, full_content, full_status, state, classify_status, summary_status, penalty_json)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, '[]')
 			ON CONFLICT(feed_id, item_key) DO NOTHING`,
-			oc.feed.ID, it.Key, it.Title, it.Link, it.Author, it.PublishedAt, now,
+			oc.feed.ID, it.Key, it.Title, link, it.Author, it.PublishedAt, now,
 			it.FeedContent, it.FullContent, it.FullStatus, classifyStatus, summaryStatus,
 		)
 		if err != nil {

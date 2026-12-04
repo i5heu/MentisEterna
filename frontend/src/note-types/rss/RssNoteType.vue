@@ -195,9 +195,9 @@
                             }}
                         </h3>
                         <a
-                            v-if="activeItem?.url"
+                            v-if="activeHref"
                             class="btn-ghost btn-sm"
-                            :href="activeItem.url"
+                            :href="activeHref"
                             target="_blank"
                             rel="noopener noreferrer"
                             >Original ↗</a
@@ -334,11 +334,11 @@
                             >
                             <p v-else class="rss-modal-hint">
                                 No article text was stored for this item<span
-                                    v-if="activeItem && activeItem.url"
+                                    v-if="activeHref"
                                 >
                                     —
                                     <a
-                                        :href="activeItem.url"
+                                        :href="activeHref"
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         >open the original</a
@@ -441,6 +441,13 @@
                             type="url"
                             placeholder="https://example.com/feed.xml"
                         />
+                        <span
+                            v-if="isInsecureFeedURL(feed.url)"
+                            class="rss-feed-warn"
+                            title="Plain http: the feed has no transport integrity — anyone between you and the feed server can rewrite its contents (article text, links, everything). Prefer the https:// URL if the site offers one."
+                        >
+                            ⚠ http
+                        </span>
                         <input
                             v-model="feed.name"
                             class="rss-input rss-input-name"
@@ -622,6 +629,7 @@ import {
     sortItems,
 } from "./timeline.js";
 import RssItemCard from "./RssItemCard.vue";
+import { isInsecureFeedURL, itemHref } from "./url.js";
 
 const props = defineProps({
     note: { type: Object, default: null },
@@ -687,6 +695,10 @@ const activeItem = computed(() => {
         null
     );
 });
+
+// The modal's external link is feed-supplied: only an absolute http(s) URL
+// may become a href (url.js) — a javascript: link renders link-less.
+const activeHref = computed(() => itemHref(activeItem.value));
 
 // Article detail once loaded; falls back to the live list item while loading,
 // so the modal can render its header immediately.
@@ -1143,7 +1155,11 @@ function feedChipClass(f) {
 
 function feedChipTitle(f) {
     const status = !f.enabled ? "disabled" : f.last_status || "never fetched";
-    return `${f.url}\nlast status: ${status}` + (f.last_error ? `\nerror: ${f.last_error}` : "");
+    let out = `${f.url}\nlast status: ${status}` + (f.last_error ? `\nerror: ${f.last_error}` : "");
+    if (isInsecureFeedURL(f.url)) {
+        out += "\n⚠ unencrypted http feed — its contents can be tampered with in transit";
+    }
+    return out;
 }
 </script>
 
@@ -1289,6 +1305,17 @@ function feedChipTitle(f) {
     gap: 0.4rem;
     align-items: center;
     margin-bottom: 0.4rem;
+}
+
+/* Plain-http feed warning chip (no transport integrity — see url.js). */
+.rss-feed-warn {
+    font-size: 0.72rem;
+    padding: 0.05rem 0.45rem;
+    border-radius: 2px;
+    color: #f0ad4e;
+    background: rgba(240, 173, 78, 0.22);
+    white-space: nowrap;
+    cursor: default;
 }
 
 .rss-input {

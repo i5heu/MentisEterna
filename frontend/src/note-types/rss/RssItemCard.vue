@@ -8,10 +8,13 @@
             >
                 {{ item.title || "(untitled)" }}
             </button>
+            <!-- The external link is feed-supplied: only an absolute http(s)
+                 URL may become a href (url.js safeHref) — a javascript:
+                 link from a hostile feed must render link-less. -->
             <a
-                v-if="item.url"
+                v-if="extHref"
                 class="rss-ext"
-                :href="item.url"
+                :href="extHref"
                 target="_blank"
                 rel="noopener noreferrer"
                 title="Open the original page in a new tab"
@@ -154,6 +157,7 @@
 
 <script setup>
 import { computed } from "vue";
+import { itemHref } from "./url.js";
 
 const props = defineProps({
     item: { type: Object, required: true },
@@ -162,6 +166,9 @@ const props = defineProps({
 });
 
 defineEmits(["open", "mark", "reclassify", "save"]);
+
+// --- External link (feed-supplied URL; http(s)-only at the render boundary)
+const extHref = computed(() => itemHref(props.item));
 
 // --- Evaluation points ---
 
