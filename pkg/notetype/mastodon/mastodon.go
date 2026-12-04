@@ -123,16 +123,10 @@ func ensureConfigColumns(db *sql.DB) error {
 		{"client_website", `ALTER TABLE ct_mastodon_config ADD COLUMN client_website TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, m := range migrations {
-		rows, err := db.Query(`SELECT 1 FROM pragma_table_info('ct_mastodon_config') WHERE name = ?`, m.column)
+		has, err := tableHasColumn(db, "ct_mastodon_config", m.column)
 		if err != nil {
 			return fmt.Errorf("mastodon: schema check %s: %w", m.column, err)
 		}
-		has := rows.Next()
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return fmt.Errorf("mastodon: schema check %s: %w", m.column, err)
-		}
-		rows.Close()
 		if has {
 			continue
 		}
@@ -141,6 +135,20 @@ func ensureConfigColumns(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// tableHasColumn reports whether the given SQLite table already has the
+// named column (via the pragma_table_info table-valued function).
+func tableHasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`SELECT 1 FROM pragma_table_info(?) WHERE name = ?`, table, column)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if rows.Next() {
+		return true, nil
+	}
+	return false, rows.Err()
 }
 
 // Manifest implements notetype.Plugin.
