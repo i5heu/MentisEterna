@@ -40,10 +40,14 @@ type oauthRow struct {
 }
 
 // StartOAuthResult is the start_oauth action's response: the instance URL the
-// browser must navigate to so the user can authorize the app.
+// browser must navigate to so the user can authorize the app, plus the
+// redirect base that was actually registered as the OAuth bounce URL — the
+// frontend compares it with the tab's origin and warns when they differ
+// (e.g. a public_base_url missing the port the app is really served on).
 type StartOAuthResult struct {
 	AuthorizeURL string `json:"authorize_url"`
 	State        string `json:"state"`
+	RedirectBase string `json:"redirect_base"`
 }
 
 // normalizeRedirectBase validates the frontend-supplied origin the browser is
@@ -159,7 +163,7 @@ func startOAuth(ctx context.Context, db *sql.DB, noteID int64, instance, redirec
 		"scope":         {OAuthScopes},
 		"state":         {state},
 	}.Encode()
-	return StartOAuthResult{AuthorizeURL: authorize, State: state}, nil
+	return StartOAuthResult{AuthorizeURL: authorize, State: state, RedirectBase: base}, nil
 }
 
 // CompleteOAuthResult is the outcome of a finished OAuth login.

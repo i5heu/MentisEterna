@@ -95,6 +95,11 @@ Notes:
 - If you deploy behind your own TLS terminator or reverse proxy, make sure it
   preserves the original `Host` header so the server's trusted-host checks keep
   working.
+- If your reverse proxy forwards explicit paths only (nginx `location`
+  blocks, `tailscale serve` mounts, Traefik router rules) instead of
+  everything, make sure `/oauth/` is included: the Mastodon OAuth login
+  bounces the browser back to `/oauth/mastodon/callback`, and a proxy
+  without that path answers 404 itself — the login can never complete.
 
 On first startup with an empty data volume, create the database explicitly:
 

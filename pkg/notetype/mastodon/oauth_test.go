@@ -56,6 +56,9 @@ func TestOAuthFlowHappyPath(t *testing.T) {
 		"%2Foauth%2Fmastodon%2Fcallback") {
 		t.Fatalf("authorize URL must carry the encoded callback redirect_uri, got %s", res.AuthorizeURL)
 	}
+	if res.RedirectBase != "https://notes.example.org" {
+		t.Fatalf("redirect_base = %q, want the registered origin", res.RedirectBase)
+	}
 	if res.State == "" {
 		t.Fatal("state must not be empty")
 	}
@@ -215,6 +218,9 @@ func TestOAuthRedirectBasePrefersConfiguredPublicURL(t *testing.T) {
 		"redirect_uri=https%3A%2F%2Fnotes.example.org%2Foauth%2Fmastodon%2Fcallback") {
 		t.Fatalf("configured public_base_url must win, authorize URL: %s", res.AuthorizeURL)
 	}
+	if res.RedirectBase != "https://notes.example.org" {
+		t.Fatalf("redirect_base = %q, want the configured public URL", res.RedirectBase)
+	}
 
 	var ruri string
 	if err := db.QueryRow(`SELECT redirect_uri FROM ct_mastodon_oauth WHERE note_id = ?`, noteID).
@@ -231,6 +237,9 @@ func TestOAuthRedirectBasePrefersConfiguredPublicURL(t *testing.T) {
 		`{"instance":"`+mock.instance+`","redirect_base":"http://192.168.1.5:8080"}`)
 	if !strings.Contains(res.AuthorizeURL, "redirect_uri=http%3A%2F%2F192.168.1.5%3A8080") {
 		t.Fatalf("unset public_base_url must fall back to the tab origin: %s", res.AuthorizeURL)
+	}
+	if res.RedirectBase != "http://192.168.1.5:8080" {
+		t.Fatalf("redirect_base = %q, want the tab origin fallback", res.RedirectBase)
 	}
 }
 

@@ -341,8 +341,14 @@ still works on both views).
   (`POST /api/v1/apps`, scopes `read:accounts read:notifications
   write:statuses`), stores client_id/secret + a random single-use `state`
   in `ct_mastodon_oauth` (10-min TTL), and returns the instance's
-  `/oauth/authorize` URL — which the frontend opens in a **NEW TAB**
+  `/oauth/authorize` URL **plus `redirect_base` — the origin it actually
+  registered as the bounce URL** — which the frontend opens in a **NEW TAB**
   (`window.open`) and then polls `fetchNote` (1 s interval) for the token.
+  The settings panel compares `redirect_base` with the tab origin
+  (`redirectBaseMismatch` in `frontend/src/note-types/mastodon/oauth.js`) and
+  warns when they differ — the classic case is a `public_base_url` missing
+  the port the app is really served on, which bounces the callback to an
+  origin that 404s (the login can never complete).
   **Redirect base resolution**: `[server] public_base_url` wins when set
   (the canonical app URL — port-forwards and redirecting proxies can leave
   the browser tab on a localhost origin that must NOT be registered); the
@@ -548,6 +554,9 @@ frontend/src/note-types/
 │   │                                    #   notifications timeline
 │   ├── url.js                           # safeHref/notifHref — http(s)-only URL
 │   │                                    #   trust boundary for instance links (unit-tested)
+│   ├── oauth.js                         # redirectBaseMismatch — compares the
+│   │                                    #   registered OAuth bounce origin with the
+│   │                                    #   tab origin (unit-tested); feeds the warning
 │   └── index.js
 ├── index/
 │   ├── IndexNoteType.vue                # Tag index viewer

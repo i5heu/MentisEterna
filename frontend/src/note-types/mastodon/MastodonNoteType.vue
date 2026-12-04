@@ -67,6 +67,14 @@
             <p v-if="oauthWaiting" class="masto-ok">
                 Waiting for the login to complete in the other tab…
             </p>
+            <p v-if="oauthBounceTarget" class="masto-err">
+                Mastodon will bounce the login back to
+                <strong>{{ oauthBounceTarget }}</strong>, not this tab's origin
+                ({{ tabOrigin }}). That is expected behind port-forwards — but
+                if the app is not reachable at that exact URL (for example a
+                missing port in [server] public_base_url), the login will land
+                on a 404 and never complete.
+            </p>
             <p v-if="testResult" class="masto-ok">
                 {{
                     testResult.ok
@@ -196,6 +204,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { fetchNote } from "../../api.js";
 import { usePluginAction } from "../shared/usePluginAction.js";
+import { redirectBaseMismatch } from "./oauth.js";
 import { notifHref, safeHref } from "./url.js";
 
 /**
@@ -361,6 +370,14 @@ const clearing = ref(false);
 const oauthWaiting = ref(false);
 const actionError = computed(() => testActionError.value?.message || "");
 
+// The bounce-URL warning: when the redirect base the server actually
+// registered differs from this tab's origin (public_base_url wins over the
+// tab origin), the callback can land on an origin that cannot serve it —
+// the classic case is a public_base_url missing the port the app is really
+// served on. Set after start_oauth returns; null = no mismatch.
+const tabOrigin = window.location.origin;
+const oauthBounceTarget = ref(null);
+
 // The login-poll: after the authorize tab is opened we watch for the
 // token the callback route stores, then refresh this tab's view.
 let oauthPollTimer = null;
@@ -383,6 +400,7 @@ function stopOAuthPoll() {
 async function doOAuthLogin() {
     if (oauthWaiting.value) return;
     if (!draft.instance) return;
+    oauthBounceTarget.value = null;
     let res;
     try {
         res = await executeAction(props.note.id, "start_oauth", {
@@ -394,6 +412,10 @@ async function doOAuthLogin() {
         return;
     }
     if (!res?.authorize_url) return;
+    oauthBounceTarget.value = redirectBaseMismatch(
+        window.location.origin,
+        res.redirect_base,
+    );
     oauthWaiting.value = true;
     window.open(res.authorize_url, "_blank", "noopener");
     const startedAt = Date.now();
