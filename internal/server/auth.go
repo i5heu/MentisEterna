@@ -195,7 +195,10 @@ func isAPIPath(p string) bool {
 
 func isSensitivePath(p string) bool {
 	p = cleanRequestPath(p)
-	return p == "/login" || strings.HasPrefix(p, "/webauthn/") || isAPIPath(p)
+	// The OAuth callback rides the authorization code in its URL query and
+	// its completion page identifies the connected account — never cache it.
+	return p == "/login" || strings.HasPrefix(p, "/webauthn/") ||
+		strings.HasPrefix(p, "/oauth/") || isAPIPath(p)
 }
 
 // requireAuth enforces a valid session for the wrapped handler.

@@ -123,6 +123,22 @@ func TestMastodonOAuthCallbackWrongMethod(t *testing.T) {
 	}
 }
 
+// TestMastodonOAuthCallbackNotStored pins the cache policy: the callback URL
+// carries the authorization code in its query and its pages identify the
+// connected account — neither response may be cached by anyone.
+func TestMastodonOAuthCallbackNotStored(t *testing.T) {
+	s := newTestServer(t)
+	h := s.withSecurityHeaders(http.HandlerFunc(s.handleMastodonOAuthCallback))
+
+	r := httptest.NewRequest(http.MethodGet, "/oauth/mastodon/callback?code=x&state=nope", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("expected no-store cache control on the OAuth callback, got %q", got)
+	}
+}
+
 func TestMastodonOAuthDonePage(t *testing.T) {
 	s := newTestServer(t)
 	w := httptest.NewRecorder()

@@ -116,8 +116,8 @@
             <p v-if="lastPost" class="masto-ok">
                 ✓ Posted
                 <a
-                    v-if="lastPost.url"
-                    :href="lastPost.url"
+                    v-if="lastPostHref"
+                    :href="lastPostHref"
                     target="_blank"
                     rel="noopener noreferrer"
                     >view on the instance</a
@@ -161,7 +161,7 @@
                     <a
                         v-for="n in notifications"
                         :key="n.id"
-                        :href="n.status_url || n.account_url"
+                        :href="notifHref(n)"
                         target="_blank"
                         rel="noopener noreferrer"
                         class="masto-notif"
@@ -196,6 +196,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { fetchNote } from "../../api.js";
 import { usePluginAction } from "../shared/usePluginAction.js";
+import { notifHref, safeHref } from "./url.js";
 
 /**
  * Mastodon note-type component: a minimal client — post statuses and read
@@ -211,7 +212,9 @@ import { usePluginAction } from "../shared/usePluginAction.js";
  * View mode: composer (Ctrl+Enter posts) and the stored notifications from
  * the server view, kept fresh by the refresh action and the plugin's cron
  * job. Notification content arrives pre-flattened to plain text — it is
- * never rendered as HTML here.
+ * never rendered as HTML here — and every instance-supplied URL (status,
+ * account, post links) passes through safeHref (url.js): only absolute
+ * http(s) URLs ever become hrefs.
  */
 
 const props = defineProps({
@@ -328,6 +331,10 @@ const visibility = ref("public");
 const posting = ref(false);
 const postError = ref("");
 const lastPost = ref(null);
+// The "view on the instance" link: the URL is instance-supplied, so it
+// renders only when safeHref accepts it (absolute http(s) only) — a
+// javascript:/data: URL never becomes a clickable href.
+const lastPostHref = computed(() => safeHref(lastPost.value?.url));
 
 async function doPost() {
     if (posting.value || !postDraft.value.trim()) return;

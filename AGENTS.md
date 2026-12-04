@@ -356,7 +356,14 @@ still works on both views).
 - **Notifications** (`ct_mastodon_notifications`, cascade with the note):
   flattened rows (type, acct/display_name, avatar, status text + URL).
   Mastodon's HTML content is stripped to plain text server-side
-  (`htmlToText`) — the UI never renders raw HTML. The view reads only the
+  (`htmlToText`) — the UI never renders raw HTML. **Instance-supplied data is
+  untrusted** (federated notifications carry URLs/names from arbitrary remote
+  servers): every URL is validated to absolute http(s) (+ length-capped,
+  control chars refused) at the persist/emit boundary
+  (`pkg/notetype/mastodon/sanitize.go` — `safeURL`/`capText`/`sanitizeAccount`)
+  and the frontend binds links through `safeHref`
+  (`frontend/src/note-types/mastodon/url.js`) so a `javascript:` URL can
+  never become an href. The view reads only the
   local table; one cron job (`mastodon/refresh_notifications`, `@every
   15m`) refreshes every configured note whose `poll_minutes` elapsed
   (payload `{"note_id":N,"force":true}` forces one).
@@ -527,6 +534,8 @@ frontend/src/note-types/
 │   │                                    #   the authorize page in a new tab and
 │   │                                    #   polls for the token) / composer +
 │   │                                    #   notifications timeline
+│   ├── url.js                           # safeHref/notifHref — http(s)-only URL
+│   │                                    #   trust boundary for instance links (unit-tested)
 │   └── index.js
 ├── index/
 │   ├── IndexNoteType.vue                # Tag index viewer

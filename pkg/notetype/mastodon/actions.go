@@ -238,24 +238,29 @@ type Notification struct {
 }
 
 // flattenNotification converts one raw API notification into the stored row.
+// Every field is instance-supplied — and for federated notifications,
+// remote-server-supplied (an arbitrary fediverse server controls its
+// account URL, avatar, and display name once it mentions/follows the user)
+// — so URLs survive only as http(s) (safeURL) and text is capped before
+// anything is persisted or rendered.
 func flattenNotification(it rawNotification, fetchedAt string) Notification {
 	n := Notification{
-		ID:         it.ID,
-		Type:       it.Type,
-		CreatedAt:  it.CreatedAt,
-		Acct:       it.Account.Acct,
-		AvatarURL:  it.Account.Avatar,
-		AccountURL: it.Account.URL,
+		ID:         capText(it.ID, maxNameLength),
+		Type:       capText(it.Type, maxNameLength),
+		CreatedAt:  capText(it.CreatedAt, maxNameLength),
+		Acct:       capText(it.Account.Acct, maxNameLength),
+		AvatarURL:  safeURL(it.Account.Avatar),
+		AccountURL: safeURL(it.Account.URL),
 		FetchedAt:  fetchedAt,
 	}
 	if it.Account.DisplayName != "" {
-		n.DisplayName = it.Account.DisplayName
+		n.DisplayName = capText(it.Account.DisplayName, maxNameLength)
 	} else {
-		n.DisplayName = it.Account.Username
+		n.DisplayName = capText(it.Account.Username, maxNameLength)
 	}
 	if it.Status != nil {
-		n.StatusText = htmlToText(it.Status.Content)
-		n.StatusURL = it.Status.URL
+		n.StatusText = capText(htmlToText(it.Status.Content), maxStatusTextLength)
+		n.StatusURL = safeURL(it.Status.URL)
 	}
 	return n
 }

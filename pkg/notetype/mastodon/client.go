@@ -292,7 +292,9 @@ func verifyCredentials(ctx context.Context, instance, token string) (Account, er
 	if err := json.Unmarshal(data, &acct); err != nil {
 		return Account{}, fmt.Errorf("mastodon: decode verify_credentials: %w", err)
 	}
-	return acct, nil
+	// The account is instance-supplied (and federated display data is
+	// remote-supplied): bound it before it is cached or returned.
+	return sanitizeAccount(acct), nil
 }
 
 // postStatus calls POST /api/v1/statuses and returns the created status.
@@ -311,9 +313,12 @@ func postStatus(ctx context.Context, instance, token, status, visibility string)
 		return PostResult{}, fmt.Errorf("mastodon: decode status: %w", err)
 	}
 	return PostResult{
-		ID:         st.ID,
-		URL:        st.URL,
-		Text:       htmlToText(st.Content),
+		ID: capText(st.ID, maxNameLength),
+		// The instance (fully user-chosen, so only semi-trusted) reports
+		// the status URL and its own HTML rendering of the text — bound
+		// both before they cross into any response.
+		URL:        safeURL(st.URL),
+		Text:       capText(htmlToText(st.Content), maxStatusTextLength),
 		Visibility: st.Visibility,
 		CreatedAt:  st.CreatedAt,
 	}, nil
