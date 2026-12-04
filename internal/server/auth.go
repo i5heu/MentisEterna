@@ -21,6 +21,14 @@ const pwChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 // (so that embedded resource requests like <img> can be authenticated).
 const authCookieName = "auth_token"
 
+// authCookieSameSite is Lax: the session cookie must ride along on top-level
+// GET navigations that arrive from OTHER sites — the mastodon OAuth callback
+// is a cross-site redirect from the instance back to the app, and a Strict
+// cookie is withheld there (first hit 401s, reload works). Lax still withholds
+// the cookie on cross-site POSTs and subresource requests, so cookie-based
+// state-changing routes keep their CSRF posture.
+const authCookieSameSite = http.SameSiteLaxMode
+
 func (s *Server) setAuthCookie(w http.ResponseWriter, token string, expiresAt time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     authCookieName,
@@ -28,7 +36,7 @@ func (s *Server) setAuthCookie(w http.ResponseWriter, token string, expiresAt ti
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   s.cfg.CookieSecure,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: authCookieSameSite,
 		Expires:  expiresAt,
 	})
 }
@@ -40,7 +48,7 @@ func (s *Server) clearAuthCookie(w http.ResponseWriter) {
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   s.cfg.CookieSecure,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: authCookieSameSite,
 		Expires:  time.Unix(0, 0),
 		MaxAge:   -1,
 	})

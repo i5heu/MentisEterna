@@ -548,16 +548,14 @@ const registry = [
         ),
         emptyCustomData: () => ({
             instance: "",
-            access_token: "",
             access_token_set: false,
             poll_minutes: 15,
         }),
         normalizeCustomData(raw, _note) {
             return {
                 instance: raw?.instance || "",
-                // Write-only token: the server never returns it; an empty
-                // value on save keeps the stored token.
-                access_token: "",
+                // The access token is OAuth-only and server-side-only: the
+                // server never returns it and the config never carries it.
                 access_token_set: !!raw?.access_token_set,
                 poll_minutes: Number(raw?.poll_minutes) || 15,
             };

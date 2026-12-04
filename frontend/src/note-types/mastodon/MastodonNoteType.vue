@@ -4,8 +4,10 @@
         <div v-if="showSettings" class="masto-settings">
             <h3 class="masto-heading">MASTODON</h3>
             <p class="masto-hint">
-                Create an app on your instance (Preferences → Development) with
-                read + write scopes and paste its access token here.
+                Enter your instance URL and log in with Mastodon — the
+                authorize page opens in a new tab; once you approve, this tab
+                connects automatically. The token is stored on the server and
+                never shown.
             </p>
             <label class="masto-field">
                 <span class="masto-label">INSTANCE URL</span>
@@ -14,17 +16,6 @@
                     type="text"
                     class="masto-input"
                     placeholder="https://mastodon.social"
-                    @input="emitDraft"
-                />
-            </label>
-            <label class="masto-field">
-                <span class="masto-label">ACCESS TOKEN</span>
-                <input
-                    v-model="draft.access_token"
-                    type="password"
-                    class="masto-input"
-                    :placeholder="draft.access_token_set ? 'unchanged — saved on the server' : 'paste your token'"
-                    autocomplete="off"
                     @input="emitDraft"
                 />
             </label>
@@ -44,6 +35,13 @@
             </label>
             <div class="masto-row">
                 <button
+                    class="btn-primary"
+                    :disabled="oauthWaiting || !draft.instance"
+                    @click="doOAuthLogin"
+                >
+                    {{ oauthWaiting ? "Waiting for login…" : "Connect with Mastodon" }}
+                </button>
+                <button
                     class="btn-ghost"
                     :disabled="testing"
                     @click="doTestConnection"
@@ -56,7 +54,7 @@
                     :disabled="clearing"
                     @click="doClearToken"
                 >
-                    Clear Token
+                    Disconnect
                 </button>
                 <button
                     v-if="!editing"
@@ -66,6 +64,9 @@
                     Back
                 </button>
             </div>
+            <p v-if="oauthWaiting" class="masto-ok">
+                Waiting for the login to complete in the other tab…
+            </p>
             <p v-if="testResult" class="masto-ok">
                 {{
                     testResult.ok
@@ -192,7 +193,7 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { fetchNote } from "../../api.js";
 import { usePluginAction } from "../shared/usePluginAction.js";
 
@@ -200,10 +201,12 @@ import { usePluginAction } from "../shared/usePluginAction.js";
  * Mastodon note-type component: a minimal client — post statuses and read
  * notifications, nothing more.
  *
- * Settings (edit mode or an unconfigured note): instance URL + write-only
- * access token (an empty value keeps the stored one) + the notification poll
- * interval. The draft is emitted via update:customData; the server's
- * SaveConfig normalizes and persists it.
+ * Settings (edit mode or an unconfigured note): instance URL + the
+ * notification poll interval. Login is OAuth-ONLY: the Connect button opens
+ * the instance's authorize page in a new tab and this tab polls until the
+ * callback stores the token (never shown, never in the config payload).
+ * The draft is emitted via update:customData; the server's SaveConfig
+ * normalizes and persists it.
  *
  * View mode: composer (Ctrl+Enter posts) and the stored notifications from
  * the server view, kept fresh by the refresh action and the plugin's cron
@@ -235,7 +238,6 @@ const charLimit = 500;
 // --- draft config (hydrated on note identity, guard pattern) ---
 const draft = reactive({
     instance: "",
-    access_token: "",
     access_token_set: false,
     poll_minutes: 15,
 });
@@ -246,7 +248,6 @@ function hydrate() {
     hydrating = true;
     const cd = props.customData || {};
     draft.instance = cd.instance || "";
-    draft.access_token = ""; // write-only: the server never returns it
     draft.access_token_set = !!cd.access_token_set;
     draft.poll_minutes = Number(cd.poll_minutes) || 15;
     hydrating = false;
@@ -254,16 +255,14 @@ function hydrate() {
 
 // Hydrate ONLY on note identity — never on every customData prop update:
 // each edit emits update:customData, the parent feeds it back as the prop,
-// and re-hydrating then would clobber the field being typed (the token
-// field especially: hydrate always resets it to "", write-only). See the
-// guard pattern in RecipeNoteType.vue.
+// and re-hydrating then would clobber the field being typed. See the guard
+// pattern in RecipeNoteType.vue.
 watch(() => props.note?.id, hydrate, { immediate: true });
 
 function emitDraft() {
     if (hydrating) return;
     emit("update:customData", {
         instance: draft.instance,
-        access_token: draft.access_token, // empty keeps the stored token
         access_token_set: draft.access_token_set,
         poll_minutes: draft.poll_minutes,
     });
@@ -314,7 +313,9 @@ async function refreshView() {
 
 const showSettings = ref(false);
 watch(
-    () => [props.note?.id, props.editing],
+    // configured flips when the OAuth login's poll lands the token — in
+    // view mode the settings panel then yields to the client view.
+    () => [props.note?.id, props.editing, configured.value],
     () => {
         showSettings.value = props.editing || !configured.value;
     },
@@ -350,7 +351,63 @@ async function doPost() {
 // --- settings actions ---
 const testResult = ref(null);
 const clearing = ref(false);
+const oauthWaiting = ref(false);
 const actionError = computed(() => testActionError.value?.message || "");
+
+// The login-poll: after the authorize tab is opened we watch for the
+// token the callback route stores, then refresh this tab's view.
+let oauthPollTimer = null;
+
+function stopOAuthPoll() {
+    if (oauthPollTimer !== null) {
+        clearInterval(oauthPollTimer);
+        oauthPollTimer = null;
+    }
+    oauthWaiting.value = false;
+}
+
+// doOAuthLogin starts the OAuth authorization-code flow: the backend
+// registers the app on the instance and returns the authorize URL, which
+// opens in a NEW TAB (window.location.origin — the exact origin this page
+// was opened on — is passed as redirect_base, so the instance always bounces
+// the browser back to the URL the user actually uses, never a hardcoded
+// host). The callback tab finishes the login server-side and shows a
+// completion page; THIS tab polls until the token lands, then re-renders.
+async function doOAuthLogin() {
+    if (oauthWaiting.value) return;
+    if (!draft.instance) return;
+    let res;
+    try {
+        res = await executeAction(props.note.id, "start_oauth", {
+            instance: draft.instance,
+            redirect_base: window.location.origin,
+        });
+    } catch {
+        // surfaced through the shared action error
+        return;
+    }
+    if (!res?.authorize_url) return;
+    oauthWaiting.value = true;
+    window.open(res.authorize_url, "_blank", "noopener");
+    const startedAt = Date.now();
+    oauthPollTimer = setInterval(async () => {
+        if (Date.now() - startedAt > 5 * 60 * 1000) {
+            stopOAuthPoll();
+            return;
+        }
+        try {
+            const fresh = await fetchNote(props.token, props.note.id);
+            if (fresh?.plugin?.config?.access_token_set) {
+                stopOAuthPoll();
+                await refreshView();
+            }
+        } catch {
+            /* transient fetch problems — keep polling */
+        }
+    }, 1000);
+}
+
+onBeforeUnmount(stopOAuthPoll);
 
 async function doTestConnection() {
     testResult.value = null;
@@ -371,7 +428,6 @@ async function doClearToken() {
     try {
         await executeAction(props.note.id, "clear_token", {});
         draft.access_token_set = false;
-        draft.access_token = "";
         emitDraft();
     } catch {
         // surfaced through the shared action error

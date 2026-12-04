@@ -1,6 +1,8 @@
 // Mastodon note type: the app logo opens (and creates) the singleton
-// mastodon note; instance + write-only token configuration; posting; the
-// notifications timeline; the type hidden from the picker once taken.
+// mastodon note; OAuth login (opens the instance authorize page in a NEW
+// TAB, the callback finishes server-side and this tab polls for the token);
+// posting; the notifications timeline; the type hidden from the picker once
+// taken.
 
 import { assert, assertEventually } from "../lib/report.mjs";
 
@@ -23,23 +25,92 @@ export default {
             );
         });
 
-        await ctx.test("configure instance + token, save, test connection", async () => {
+        await ctx.test("log in via OAuth in a new tab (only auth option)", async () => {
             // The settings panel is open (unconfigured note, view mode).
+            // Login is OAuth-only: the manual token field must be gone.
+            assert(
+                await page.evaluate(
+                    () => !document.querySelector(".masto-settings input[type=password]"),
+                ),
+                "no manual token field (OAuth-only login)",
+            );
             await page.type(".masto-settings input[type=text]", ctx.mockMastodon.baseUrl);
-            await page.type(".masto-settings input[type=password]", "e2e-mastodon-token");
-            // Save the note config (view-mode save button, enabled by dirty).
+
+            // Clicking Connect opens the authorize page in a NEW TAB; the
+            // mock instance auto-consents and bounces to the app's callback,
+            // which finishes the login and renders the completion page there.
+            const browserObj = ctx.page.browser();
+            const popupPromise = (async () => {
+                const target = await browserObj.waitForTarget(
+                    (t) => t.url().includes("/oauth/authorize") || t.url().includes("/oauth/mastodon/callback"),
+                    { timeout: 15000 },
+                );
+                const popup = await target.page();
+                await popup.waitForFunction(
+                    () =>
+                        location.pathname === "/oauth/mastodon/callback" &&
+                        /Logged in as|Mastodon login failed/.test(
+                            document.body?.textContent || "",
+                        ),
+                    { timeout: 15000 },
+                );
+                return popup;
+            })();
             await page.evaluate(() => {
-                const b = [...document.querySelectorAll("button")].find((x) => x.textContent.includes("Save") && x.offsetParent !== null);
+                const b = [...document.querySelectorAll("button")].find((x) =>
+                    x.textContent.trim() === "Connect with Mastodon",
+                );
                 b?.click();
             });
-            // Saving re-fetches the note: the configured client replaces the
-            // settings panel (composer visible).
-            await assertEventually(
-                async () => page.evaluate(() => !!document.querySelector(".masto-textarea")),
-                { msg: "composer visible after configuring the note" },
+            const popup = await popupPromise;
+
+            const popupText = await popup.evaluate(() => document.body?.textContent || "");
+            assert(
+                popupText.includes("Logged in as @tester@masto.example"),
+                `completion page names the account (${popupText.trim().slice(0, 120)})`,
+            );
+            assert(
+                popupText.includes("close this tab"),
+                "completion page tells the user the tab can be closed",
             );
 
-            // Enter edit mode: settings reachable again, Test Connection works.
+            // The authorize request carried the app's callback (built from
+            // the origin the page was opened on) and a state.
+            const authorize = ctx.mockMastodon.getAuthorizeCalls();
+            assert(authorize.length >= 1, "instance received an authorize request");
+            const lastAuth = authorize[authorize.length - 1];
+            assert(
+                (lastAuth.redirect_uri || "").endsWith("/oauth/mastodon/callback"),
+                `authorize redirect_uri points at the app callback (${lastAuth.redirect_uri})`,
+            );
+            assert(
+                (lastAuth.redirect_uri || "").startsWith(ctx.server.baseUrl),
+                `redirect_uri adapted to the URL the page was opened on (${lastAuth.redirect_uri})`,
+            );
+            assert(lastAuth.response_type === "code", "response_type=code");
+            assert(!!lastAuth.state, "authorize request carried a state");
+
+            // The server exchanged the code server-side (exactly once).
+            const tokens = ctx.mockMastodon.getTokenRequests();
+            assert(tokens.length === 1, `exactly one token exchange (${tokens.length})`);
+            assert(
+                tokens[0].code === "mock-auth-code" && tokens[0].grant_type === "authorization_code",
+                `token exchange carried the code (${JSON.stringify(tokens[0])})`,
+            );
+            assert(
+                tokens[0].redirect_uri === lastAuth.redirect_uri,
+                "token exchange redirect_uri matches the authorize request",
+            );
+
+            // THIS tab polls for the stored token and switches to the client.
+            await assertEventually(
+                async () => page.evaluate(() => !!document.querySelector(".masto-textarea")),
+                { msg: "original tab picked up the OAuth login (composer visible)" },
+            );
+            await popup.close();
+        });
+
+        await ctx.test("test connection in edit mode (token stays server-side)", async () => {
             await page.keyboard.down("Control");
             await page.keyboard.press("KeyE");
             await page.keyboard.up("Control");
@@ -68,11 +139,13 @@ export default {
                 actionInfo.includes('"acct":"tester@masto.example"'),
                 `test_connection returned the account (${actionInfo})`,
             );
-            // The stored token is write-only: the settings panel never echoes it.
-            const tokenValue = await page.evaluate(
-                () => document.querySelector(".masto-settings input[type=password]")?.value || "",
+            // OAuth-only: there is no token field whose value could leak.
+            assert(
+                await page.evaluate(
+                    () => ![...document.querySelectorAll(".masto-settings input")].some((i) => i.type === "password"),
+                ),
+                "no password/token input exists in the settings",
             );
-            assert(tokenValue === "", `token field must stay write-only (got "${tokenValue}")`);
         });
 
         await ctx.test("the logo opens the SAME note on later clicks (singleton)", async () => {
@@ -94,29 +167,48 @@ export default {
             // The mastodon note's own edit-mode select keeps its own type
             // (singleton types stay listed for the note that holds them) —
             // the check must run on a DIFFERENT note's type select.
-            // Ctrl+N can be eaten by the same mid-flight refresh churn the
-            // earlier cases see — retry the draft creation until it opens.
-            let draftOpen = false;
-            for (let attempt = 0; attempt < 6 && !draftOpen; attempt++) {
-                await page.keyboard.down("Control");
-                await page.keyboard.press("KeyN");
-                await page.keyboard.up("Control");
+            // Ctrl+N can be eaten by mid-flight refresh churn (job events
+            // remount the editor and can drop the unsaved draft entirely) —
+            // retry the WHOLE cycle (open draft → wait for the type select)
+            // until one draft survives long enough to read its options.
+            // The poll sentinel is a STRING: assertEventually only stops on
+            // truthy, and "not offered" must not read as "keep polling".
+            let offered = null;
+            for (let attempt = 0; attempt < 4 && offered === null; attempt++) {
+                let draftOpen = false;
+                for (let inner = 0; inner < 6 && !draftOpen; inner++) {
+                    await page.keyboard.down("Control");
+                    await page.keyboard.press("KeyN");
+                    await page.keyboard.up("Control");
+                    try {
+                        await page.waitForSelector("input.title-input", { timeout: 2500 });
+                        draftOpen = true;
+                    } catch {
+                        /* retry */
+                    }
+                }
+                if (!draftOpen) continue;
                 try {
-                    await page.waitForSelector("input.title-input", { timeout: 2500 });
-                    draftOpen = true;
+                    offered = await assertEventually(
+                        async () =>
+                            page.evaluate(() => {
+                                const sel = [...document.querySelectorAll("select")].find((s) =>
+                                    [...s.options].some((o) => o.value === "standard"),
+                                );
+                                if (!sel) return null; // not rendered yet — keep polling
+                                return [...sel.options].some((o) => o.value === "mastodon")
+                                    ? "offered"
+                                    : "absent";
+                            }),
+                        { msg: "draft type select rendered with its options" },
+                        { timeout: 8000 },
+                    );
                 } catch {
-                    /* retry */
+                    offered = null; // draft lost to churn — open a fresh one
                 }
             }
-            assert(draftOpen, "Ctrl+N never opened a draft note");
-            const offered = await page.evaluate(() => {
-                const sel = [...document.querySelectorAll("select")].find((s) =>
-                    [...s.options].some((o) => o.value === "standard"),
-                );
-                if (!sel) return "no-select";
-                return [...sel.options].some((o) => o.value === "mastodon");
-            });
-            assert(offered === false, `mastodon still offered in the picker (${offered})`);
+            assert(offered !== null, "no draft stayed open long enough to read its type select");
+            assert(offered === "absent", `mastodon still offered in the picker (${offered})`);
             await page.keyboard.press("Escape"); // drop the draft, back to notes
         });
 
@@ -156,8 +248,8 @@ export default {
                 `mock instance received the unlisted post (${JSON.stringify(posts)})`,
             );
             assert(
-                ctx.mockMastodon.getAuths().every((a) => a === "Bearer e2e-mastodon-token"),
-                `every mock API call carried the configured bearer token (auths: ${JSON.stringify(ctx.mockMastodon.getAuths())})`,
+                ctx.mockMastodon.getAuths().every((a) => a === "Bearer e2e-oauth-token"),
+                `every mock API call carried the OAuth-issued bearer token (auths: ${JSON.stringify(ctx.mockMastodon.getAuths())})`,
             );
             const cleared = await page.evaluate(() => {
                 const ta = document.querySelector(".masto-textarea");

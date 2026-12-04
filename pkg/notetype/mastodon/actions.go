@@ -38,6 +38,8 @@ func (p *Plugin) HandleAction(ctx context.Context, db *sql.DB, userID int, noteI
 		return p.actionRefreshNotifications(ctx, db, noteID)
 	case "test_connection":
 		return p.actionTestConnection(ctx, db, noteID)
+	case "start_oauth":
+		return p.actionStartOAuth(ctx, db, noteID, params)
 	case "clear_token":
 		return p.actionClearToken(ctx, db, noteID)
 	default:
@@ -56,7 +58,7 @@ func requireConfig(db *sql.DB, noteID int64) (configRow, error) {
 		return configRow{}, err
 	}
 	if !ok || row.Instance == "" || row.Token == "" {
-		return configRow{}, &notetype.BadRequestError{Message: "mastodon: set the instance URL and access token in the note's settings first"}
+		return configRow{}, &notetype.BadRequestError{Message: "mastodon: set the instance URL and log in with Mastodon first"}
 	}
 	return row, nil
 }
@@ -123,7 +125,7 @@ func (p *Plugin) actionTestConnection(ctx context.Context, db *sql.DB, noteID in
 		return nil, err
 	}
 	if !ok || row.Instance == "" || row.Token == "" {
-		return nil, &notetype.BadRequestError{Message: "mastodon: set the instance URL and access token first"}
+		return nil, &notetype.BadRequestError{Message: "mastodon: set the instance URL and log in first"}
 	}
 	acct, err := verifyCredentials(ctx, row.Instance, row.Token)
 	res := TestResult{OK: err == nil, Instance: row.Instance, Account: acct}
@@ -143,7 +145,25 @@ func (p *Plugin) actionTestConnection(ctx context.Context, db *sql.DB, noteID in
 	return res, nil
 }
 
-// actionClearToken wipes the stored access token (the write-only complement).
+// actionStartOAuth begins the OAuth authorization-code login: it registers
+// the app on the instance and returns the /oauth/authorize URL the browser
+// navigates to. redirect_base is the origin the frontend is served on —
+// the instance redirects back to it + /oauth/mastodon/callback.
+func (p *Plugin) actionStartOAuth(ctx context.Context, db *sql.DB, noteID int64, params json.RawMessage) (any, error) {
+	var pr struct {
+		Instance     string `json:"instance"`
+		RedirectBase string `json:"redirect_base"`
+	}
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &pr); err != nil {
+			return nil, &notetype.BadRequestError{Message: fmt.Sprintf("mastodon: invalid params: %v", err)}
+		}
+	}
+	return startOAuth(ctx, db, noteID, pr.Instance, pr.RedirectBase)
+}
+
+// actionClearToken wipes the stored access token ("Disconnect": the only way
+// the OAuth-stored token is ever removed).
 func (p *Plugin) actionClearToken(ctx context.Context, db *sql.DB, noteID int64) (any, error) {
 	if db == nil {
 		return nil, &notetype.BadRequestError{Message: "mastodon: clear_token requires a database"}

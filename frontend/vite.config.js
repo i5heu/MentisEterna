@@ -19,6 +19,7 @@ export default defineConfig({
             "/files": "http://localhost:8080",
             "/file": "http://localhost:8080",
             "/ingest": "http://localhost:8080",
+            "/oauth": "http://localhost:8080",
             "/jobs": "http://localhost:8080",
             "/backup": "http://localhost:8080",
             "/ws": {

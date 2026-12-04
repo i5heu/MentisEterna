@@ -1,10 +1,14 @@
 // Package mastodon implements the "mastodon" note type: a minimal Mastodon
 // client inside a note — post statuses and read notifications, nothing more.
 //
-// The note's config carries the instance URL and an OAuth access token
-// (write-only: stored in the plugin table, never returned to the client — an
-// empty access_token on save keeps the stored one, the clear_token action
-// removes it). Fetched notifications are persisted in
+// Login is OAuth-ONLY (authorization-code flow): the start_oauth action
+// registers the app on the instance and returns the authorize URL, which the
+// frontend opens in a NEW TAB; the instance redirects back to the app origin
+// + /oauth/mastodon/callback, where internal/server finishes the login and
+// renders a completion page in that tab while the original tab polls for the
+// stored token. The token lives only in ct_mastodon_config.access_token — it
+// is never returned to the client — and the clear_token action ("Disconnect")
+// removes it. Fetched notifications are persisted in
 // ct_mastodon_notifications so the note's view never needs the network; a
 // cron job (and the refresh_notifications action) keep them fresh.
 //
@@ -79,6 +83,20 @@ func (p *Plugin) InitSchema(db *sql.DB) error {
 
 		CREATE INDEX IF NOT EXISTS idx_ct_mastodon_notifications_note
 			ON ct_mastodon_notifications(note_id, created_at DESC);
+
+		CREATE TABLE IF NOT EXISTS ct_mastodon_oauth (
+			note_id       INTEGER PRIMARY KEY,
+			instance      TEXT    NOT NULL DEFAULT '',
+			client_id     TEXT    NOT NULL DEFAULT '',
+			client_secret TEXT    NOT NULL DEFAULT '',
+			redirect_uri  TEXT    NOT NULL DEFAULT '',
+			state         TEXT    NOT NULL DEFAULT '',
+			created_at    TEXT    NOT NULL DEFAULT '',
+			FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE
+		);
+
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_ct_mastodon_oauth_state
+			ON ct_mastodon_oauth(state);
 	`); err != nil {
 		return err
 	}
@@ -90,7 +108,7 @@ func (p *Plugin) Manifest() notetype.Manifest {
 	return notetype.Manifest{
 		ID:          PluginID,
 		Label:       "Mastodon",
-		Description: "Minimal Mastodon client: post statuses and read your notifications. The access token is write-only and never shown again. Only ONE Mastodon note can exist",
+		Description: "Minimal Mastodon client: post statuses and read your notifications. Login is OAuth-only — the button opens the instance's authorize page in a new tab; the token is stored automatically and never shown. Only ONE Mastodon note can exist",
 		Category:    "Tools",
 		SortOrder:   530,
 		DefaultConfig: json.RawMessage(`{
@@ -145,9 +163,25 @@ func (p *Plugin) Manifest() notetype.Manifest {
 				SuccessMessage:  "Connected",
 			},
 			{
+				ID:          "start_oauth",
+				Label:       "Login with Mastodon (OAuth)",
+				Description: "Register the app on the instance and return the authorize URL the browser navigates to (authorization-code flow; the callback lands on /oauth/mastodon/callback)",
+				ParamsSchema: json.RawMessage(`{
+					"type": "object",
+					"properties": {
+						"instance": {"type": "string"},
+						"redirect_base": {"type": "string"}
+					},
+					"required": ["redirect_base"]
+				}`),
+				Dangerous:       false,
+				RefreshStrategy: "none",
+				SuccessMessage:  "Redirecting to the instance…",
+			},
+			{
 				ID:          "clear_token",
-				Label:       "Clear Stored Access Token",
-				Description: "Remove the stored access token (write-only field: viewing never shows it)",
+				Label:       "Disconnect",
+				Description: "Remove the stored OAuth access token (disconnect the account)",
 				ParamsSchema: json.RawMessage(`{
 					"type": "object",
 					"properties": {},

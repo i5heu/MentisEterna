@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -29,7 +30,7 @@ func TestMain(m *testing.M) {
 // TestPluginHarness runs the standard plugin battery.
 func TestPluginHarness(t *testing.T) {
 	plugintest.Run(t, &Plugin{}, plugintest.TestData{
-		ValidPayload: `{"instance":"https://mastodon.social","access_token":"tok-123","poll_minutes":15}`,
+		ValidPayload: `{"instance":"https://mastodon.social","poll_minutes":15}`,
 	})
 }
 
@@ -41,20 +42,27 @@ type mockMastodon struct {
 	srv      *httptest.Server
 	instance string
 
-	mu    sync.Mutex // guards auths and posts
+	// validCode is the authorization code the /oauth/token endpoint accepts.
+	validCode string
+
+	mu    sync.Mutex // guards auths, posts and apps
 	auths []string
 	posts []map[string]any
+	apps  []url.Values
 }
 
 func newMockMastodon(t *testing.T) *mockMastodon {
 	t.Helper()
-	m := &mockMastodon{}
+	m := &mockMastodon{validCode: "code-ok"}
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("/api/v1/apps", m.handleOAuthApps)
+	mux.HandleFunc("/oauth/token", m.handleOAuthToken)
 
 	mux.HandleFunc("/api/v1/accounts/verify_credentials", func(w http.ResponseWriter, r *http.Request) {
 		m.recordAuth(r)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"id":"1","username":"alice","acct":"alice@example.org","display_name":"Alice","url":"https://example.org/@alice","avatar":"https://example.org/a.png"}`)
+		_, _ = fmt.Fprint(w, `{"id":"1","username":"alice","acct":"alice@example.org","display_name":"Alice","url":"https://example.org/@alice","avatar":"https://example.org/a.png"}`)
 	})
 
 	mux.HandleFunc("/api/v1/statuses", func(w http.ResponseWriter, r *http.Request) {
@@ -65,13 +73,13 @@ func newMockMastodon(t *testing.T) *mockMastodon {
 		m.posts = append(m.posts, body)
 		m.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"id":"42","url":"https://example.org/@alice/42","content":"<p>Hello <b>world</b>!</p>","visibility":"public","created_at":"2026-06-01T12:00:00.000Z"}`)
+		_, _ = fmt.Fprint(w, `{"id":"42","url":"https://example.org/@alice/42","content":"<p>Hello <b>world</b>!</p>","visibility":"public","created_at":"2026-06-01T12:00:00.000Z"}`)
 	})
 
 	mux.HandleFunc("/api/v1/notifications", func(w http.ResponseWriter, r *http.Request) {
 		m.recordAuth(r)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `[
+		_, _ = fmt.Fprint(w, `[
 			{"id":"n1","type":"mention","created_at":"2026-06-01T11:00:00.000Z",
 			 "account":{"id":"2","username":"bob","acct":"bob@example.org","display_name":"Bob","url":"https://example.org/@bob","avatar":"https://example.org/b.png"},
 			 "status":{"id":"7","url":"https://example.org/@bob/7","content":"<p>Hi <span class=\"h-card\">@alice</span> &amp; welcome!</p>","visibility":"public","created_at":"2026-06-01T11:00:00.000Z"}},
@@ -84,6 +92,68 @@ func newMockMastodon(t *testing.T) *mockMastodon {
 	t.Cleanup(m.srv.Close)
 	m.instance = m.srv.URL
 	return m
+}
+
+// handleOAuthApps serves POST /api/v1/apps: it records the registration and
+// hands out fixed client credentials.
+func (m *mockMastodon) handleOAuthApps(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	m.mu.Lock()
+	m.apps = append(m.apps, r.PostForm)
+	m.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprint(w, `{"id":"999","client_id":"cid-mock","client_secret":"csec-mock","name":"MentisEterna"}`)
+}
+
+// handleOAuthToken serves POST /oauth/token: it validates the
+// authorization-code exchange against the recorded app registration and
+// issues the fixed user token.
+func (m *mockMastodon) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	m.mu.Lock()
+	app := m.lastApp()
+	m.mu.Unlock()
+	if app == nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, `{"error":"invalid_request","error_description":"no app registered"}`)
+		return
+	}
+	for _, k := range []string{"client_id", "client_secret"} {
+		want := "csec-mock"
+		if k == "client_id" {
+			want = "cid-mock"
+		}
+		if r.PostForm.Get(k) != want {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprintf(w, `{"error":"invalid_grant","error_description":"%s mismatch"}`, k)
+			return
+		}
+	}
+	if r.PostForm.Get("redirect_uri") != app.Get("redirect_uris") {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, `{"error":"invalid_grant","error_description":"redirect_uri mismatch"}`)
+		return
+	}
+	if r.PostForm.Get("grant_type") != "authorization_code" {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, `{"error":"unsupported_grant_type"}`)
+		return
+	}
+	if r.PostForm.Get("code") != m.validCode {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, `{"error":"invalid_grant","error_description":"bad code"}`)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprint(w, `{"access_token":"tok-oauth","token_type":"Bearer","scope":"read:accounts read:notifications write:statuses"}`)
+}
+
+// lastApp returns the most recent app registration (caller holds m.mu).
+func (m *mockMastodon) lastApp() url.Values {
+	if len(m.apps) == 0 {
+		return nil
+	}
+	return m.apps[len(m.apps)-1]
 }
 
 func (m *mockMastodon) recordAuth(r *http.Request) {
@@ -124,6 +194,15 @@ func saveConfig(t *testing.T, d *sql.DB, noteID int64, payload string) {
 	}
 }
 
+// setStoredToken plants an access token the way the OAuth completion does
+// (SaveConfig never carries one — login is OAuth-only).
+func setStoredToken(t *testing.T, d *sql.DB, noteID int64, token string) {
+	t.Helper()
+	if _, err := d.Exec(`UPDATE ct_mastodon_config SET access_token = ? WHERE note_id = ?`, token, noteID); err != nil {
+		t.Fatalf("set stored token: %v", err)
+	}
+}
+
 // createNote inserts a mastodon-typed note and returns its id.
 func createNote(t *testing.T, d *sql.DB, title string) int64 {
 	t.Helper()
@@ -145,8 +224,12 @@ func TestValidateConfig(t *testing.T) {
 	}{
 		// Empty payload is a no-op save (defaults apply).
 		"empty payload": {payload: ``, wantErr: false},
-		// A well-formed instance + token + poll is the canonical shape.
-		"valid": {payload: `{"instance":"https://mastodon.social","access_token":"tok","poll_minutes":15}`, wantErr: false},
+		// A well-formed instance + poll is the canonical shape (no token —
+		// login is OAuth-only).
+		"valid": {payload: `{"instance":"https://mastodon.social","poll_minutes":15}`, wantErr: false},
+		// Legacy clients may still send an access_token; it is ignored,
+		// never stored (tokens only ever arrive via the OAuth callback).
+		"legacy token payload": {payload: `{"instance":"https://mastodon.social","access_token":"tok","poll_minutes":15}`, wantErr: false},
 		// Trailing slashes are normalized away, not rejected.
 		"trailing slash": {payload: `{"instance":"https://mastodon.social/","poll_minutes":30}`, wantErr: false},
 		// ftp:// must fail: only http(s) instances exist.
@@ -174,29 +257,35 @@ func TestValidateConfig(t *testing.T) {
 	}
 }
 
-// --- write-only token semantics ---
+// --- server-side-only token semantics ---
 
-func TestConfigWriteOnlyToken(t *testing.T) {
+// TestConfigTokenNeverLeavesServer pins the OAuth-only config contract: the
+// config payload carries NO token field, the stored token survives config
+// saves, LoadConfig only reports access_token_set, and clear_token
+// ("Disconnect") is the one way to remove the token.
+func TestConfigTokenNeverLeavesServer(t *testing.T) {
 	d := newTestDB(t)
 	noteID := createNote(t, d, "Masto")
 	p := &Plugin{}
 
-	saveConfig(t, d, noteID, `{"instance":"https://mastodon.social","access_token":"secret-token","poll_minutes":15}`)
+	// Configured + a token the way the OAuth completion leaves it.
+	saveConfig(t, d, noteID, `{"instance":"https://mastodon.social","poll_minutes":15}`)
+	setStoredToken(t, d, noteID, "oauth-secret-token")
 
-	// LoadConfig never returns the token; access_token_set reports it.
+	// LoadConfig reports the token exists but never includes one.
 	raw, err := p.LoadConfig(context.Background(), d, 0, noteID)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
+	}
+	if strings.Contains(string(raw), `"access_token":`) {
+		t.Errorf("LoadConfig payload carries a token: %s", raw)
 	}
 	var cfg Config
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if cfg.AccessToken != "" {
-		t.Errorf("LoadConfig leaked the access token: %q", cfg.AccessToken)
-	}
 	if !cfg.AccessTokenSet {
-		t.Error("access_token_set = false after saving a token")
+		t.Error("access_token_set = false while a token is stored")
 	}
 
 	// The loaded payload must itself validate (the harness round-trip relies
@@ -205,17 +294,17 @@ func TestConfigWriteOnlyToken(t *testing.T) {
 		t.Errorf("loaded config fails validation: %v", err)
 	}
 
-	// Saving the loaded (masked) payload keeps the stored token.
+	// Re-saving the loaded payload keeps the stored token.
 	saveConfig(t, d, noteID, string(raw))
 	row, ok, err := loadConfigRow(d, noteID)
 	if err != nil || !ok {
 		t.Fatalf("loadConfigRow: %v ok=%v", err, ok)
 	}
-	if row.Token != "secret-token" {
-		t.Errorf("masked save wiped the stored token, got %q", row.Token)
+	if row.Token != "oauth-secret-token" {
+		t.Errorf("config save wiped the stored token, got %q", row.Token)
 	}
 
-	// clear_token removes it.
+	// clear_token ("Disconnect") removes it.
 	if _, err := p.HandleAction(context.Background(), d, 0, noteID, "clear_token", nil); err != nil {
 		t.Fatalf("clear_token: %v", err)
 	}
@@ -234,7 +323,8 @@ func TestActionsPostStatus(t *testing.T) {
 	d := newTestDB(t)
 	mock := newMockMastodon(t)
 	noteID := createNote(t, d, "Masto")
-	saveConfig(t, d, noteID, fmt.Sprintf(`{"instance":%q,"access_token":"tok-1","poll_minutes":15}`, mock.instance))
+	saveConfig(t, d, noteID, fmt.Sprintf(`{"instance":%q,"poll_minutes":15}`, mock.instance))
+	setStoredToken(t, d, noteID, "tok-1")
 	p := &Plugin{}
 
 	res, err := p.HandleAction(context.Background(), d, 0, noteID, "post_status",
@@ -269,7 +359,8 @@ func TestActionsPostStatusErrors(t *testing.T) {
 	d := newTestDB(t)
 	mock := newMockMastodon(t)
 	noteID := createNote(t, d, "Masto")
-	saveConfig(t, d, noteID, fmt.Sprintf(`{"instance":%q,"access_token":"tok-1"}`, mock.instance))
+	saveConfig(t, d, noteID, fmt.Sprintf(`{"instance":%q}`, mock.instance))
+	setStoredToken(t, d, noteID, "tok-1")
 	p := &Plugin{}
 
 	cases := map[string]struct {
@@ -308,7 +399,8 @@ func TestActionsRefreshAndTestConnection(t *testing.T) {
 	d := newTestDB(t)
 	mock := newMockMastodon(t)
 	noteID := createNote(t, d, "Masto")
-	saveConfig(t, d, noteID, fmt.Sprintf(`{"instance":%q,"access_token":"tok-1","poll_minutes":15}`, mock.instance))
+	saveConfig(t, d, noteID, fmt.Sprintf(`{"instance":%q,"poll_minutes":15}`, mock.instance))
+	setStoredToken(t, d, noteID, "tok-1")
 	p := &Plugin{}
 
 	// test_connection caches the account for the view.
@@ -385,11 +477,13 @@ func TestRefreshDueNotes(t *testing.T) {
 
 	// due: last_refresh long past → refresh.
 	due := createNote(t, d, "due")
-	saveConfig(t, d, due, fmt.Sprintf(`{"instance":%q,"access_token":"tok","poll_minutes":15}`, mock.instance))
+	saveConfig(t, d, due, fmt.Sprintf(`{"instance":%q,"poll_minutes":15}`, mock.instance))
+	setStoredToken(t, d, due, "tok")
 
 	// fresh: last_refresh just stamped → skipped by the throttle.
 	fresh := createNote(t, d, "fresh")
-	saveConfig(t, d, fresh, fmt.Sprintf(`{"instance":%q,"access_token":"tok","poll_minutes":15}`, mock.instance))
+	saveConfig(t, d, fresh, fmt.Sprintf(`{"instance":%q,"poll_minutes":15}`, mock.instance))
+	setStoredToken(t, d, fresh, "tok")
 	if _, err := d.Exec(`UPDATE ct_mastodon_config SET last_refresh = ? WHERE note_id = ?`, nowUTC(), fresh); err != nil {
 		t.Fatalf("stamp fresh: %v", err)
 	}

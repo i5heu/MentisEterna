@@ -15,7 +15,6 @@ import (
 
 const (
 	maxInstanceLength = 300
-	maxTokenLength    = 500
 	maxStatusRunes    = 5000 // hard paranoia cap; instances enforce their own (usually 500)
 	minPollMinutes    = 5
 	maxPollMinutes    = 720
@@ -25,13 +24,13 @@ const (
 // Config is the persisted config payload for a mastodon note.
 // ValidateConfig, SaveConfig, and LoadConfig all use this exact JSON shape.
 //
-// The access token is WRITE-ONLY: it is never included in LoadConfig output
-// (access_token is always "" there; access_token_set reports whether one is
-// stored). On save, an empty/absent access_token KEEPS the stored token; a
-// non-empty value replaces it; the clear_token action removes it.
+// Login is OAuth-ONLY (the start_oauth action + /oauth/mastodon/callback
+// route); the config never carries a token. The stored access token lives in
+// ct_mastodon_config.access_token, is never returned (access_token_set
+// reports whether one is stored), and is removed by the clear_token action
+// ("Disconnect").
 type Config struct {
 	Instance       string `json:"instance"`
-	AccessToken    string `json:"access_token"`     // write-only, ignored by LoadConfig
 	AccessTokenSet bool   `json:"access_token_set"` // read-only, computed by LoadConfig
 	PollMinutes    int    `json:"poll_minutes"`
 }
@@ -87,9 +86,6 @@ func validateConfig(cfg Config) error {
 			return err
 		}
 	}
-	if len(cfg.AccessToken) > maxTokenLength {
-		return fmt.Errorf("mastodon: access_token is too long (max %d)", maxTokenLength)
-	}
 	if cfg.PollMinutes != 0 && (cfg.PollMinutes < minPollMinutes || cfg.PollMinutes > maxPollMinutes) {
 		return fmt.Errorf("mastodon: poll_minutes must be between %d and %d, got %d",
 			minPollMinutes, maxPollMinutes, cfg.PollMinutes)
@@ -99,17 +95,15 @@ func validateConfig(cfg Config) error {
 
 // SaveConfig implements notetype.ConfigSaver.
 //
-// Write-only token semantics: the payload's access_token only ever REPLACES
-// the stored token — an empty value keeps the existing one (so config
-// round-trips from the UI never wipe it); removal is done via the clear_token
-// action.
+// The payload never carries a token (OAuth-only login): whatever token a
+// previous OAuth login stored always survives a config save; removal is done
+// via the clear_token action.
 func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID int64, config json.RawMessage) error {
 	cfg := defaultConfig()
 	if len(config) > 0 {
 		if err := json.Unmarshal(config, &cfg); err != nil {
 			return fmt.Errorf("mastodon: unmarshal payload: %w", err)
 		}
-		cfg.AccessToken = strings.TrimSpace(cfg.AccessToken)
 		if err := validateConfig(cfg); err != nil {
 			return err
 		}
@@ -123,7 +117,8 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 		cfg.PollMinutes = 15
 	}
 
-	// Preserve the stored token when the payload sends an empty/masked one.
+	// Preserve the OAuth-stored token across saves (legacy notes with a
+	// manually stored token keep theirs).
 	storedToken := ""
 	var existing sql.NullString
 	err = tx.QueryRow(`SELECT access_token FROM ct_mastodon_config WHERE note_id = ?`, noteID).Scan(&existing)
@@ -131,9 +126,6 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 		return fmt.Errorf("mastodon: load stored token: %w", err)
 	}
 	storedToken = existing.String
-	if cfg.AccessToken != "" {
-		storedToken = cfg.AccessToken
-	}
 
 	if _, err := tx.Exec(`DELETE FROM ct_mastodon_config WHERE note_id = ?`, noteID); err != nil {
 		return fmt.Errorf("mastodon: delete config: %w", err)
@@ -149,8 +141,8 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 
 // LoadConfig implements notetype.ConfigLoader.
 //
-// The access token is WRITE-ONLY: it is never returned. access_token is
-// always "" and access_token_set reports whether a token is stored.
+// The stored access token is never returned; access_token_set reports
+// whether one is stored (set by the OAuth login, removed by clear_token).
 func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID int64) (json.RawMessage, error) {
 	cfg := defaultConfig()
 	var tokenSet bool
@@ -163,7 +155,6 @@ func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID 
 	} else if err != nil {
 		return nil, fmt.Errorf("mastodon: load config: %w", err)
 	}
-	cfg.AccessToken = "" // write-only: never returned
 	cfg.AccessTokenSet = tokenSet
 	out, err := json.Marshal(cfg)
 	if err != nil {

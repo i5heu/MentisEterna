@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"syscall"
@@ -148,6 +149,109 @@ func apiCall(ctx context.Context, instance, token, method, path string, payload 
 		return nil, &apiError{Status: resp.StatusCode, Body: string(data)}
 	}
 	return data, nil
+}
+
+// apiFormPost performs one UNAUTHENTICATED form-encoded POST against the
+// instance (the OAuth endpoints /api/v1/apps and /oauth/token take no bearer
+// token). The same shared client — and therefore the same SSRF dial guard —
+// applies.
+func apiFormPost(ctx context.Context, instance, path string, form url.Values) ([]byte, error) {
+	base := strings.TrimRight(strings.TrimSpace(instance), "/")
+	if base == "" {
+		return nil, fmt.Errorf("mastodon: no instance configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path,
+		strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("mastodon: build request: %w", err)
+	}
+	req.Header.Set("User-Agent", apiUserAgent)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := sharedAPIClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10)) }()
+	defer func() { _ = resp.Body.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, apiBodyLimit))
+	if err != nil {
+		return nil, fmt.Errorf("mastodon: read response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &apiError{Status: resp.StatusCode, Body: string(data)}
+	}
+	return data, nil
+}
+
+// appRegistration is the slice of POST /api/v1/apps this app needs.
+// Mastodon documents client_id as a string; some builds return the numeric
+// id as "id" instead — both shapes are accepted.
+type appRegistration struct {
+	ID     string `json:"client_id"`
+	AltID  string `json:"id"`
+	Secret string `json:"client_secret"`
+}
+
+// createApp registers MentisEterna as an OAuth application on the instance
+// and returns the client credentials for the authorization-code flow.
+func createApp(ctx context.Context, instance, redirectURI string) (clientID, clientSecret string, err error) {
+	form := url.Values{
+		"client_name":   {"MentisEterna"},
+		"redirect_uris": {redirectURI},
+		"scopes":        {OAuthScopes},
+		"website":       {"https://github.com/i5heu/MentisEterna"},
+	}
+	data, err := apiFormPost(ctx, instance, "/api/v1/apps", form)
+	if err != nil {
+		return "", "", err
+	}
+	var app appRegistration
+	if err := json.Unmarshal(data, &app); err != nil {
+		return "", "", fmt.Errorf("mastodon: decode app registration: %w", err)
+	}
+	// Mastodon documents client_id as a string, but some builds return it
+	// as a numeric id field; accept either shape.
+	if app.ID != "" {
+		return app.ID, app.Secret, nil
+	}
+	if app.AltID != "" {
+		return app.AltID, app.Secret, nil
+	}
+	return "", "", fmt.Errorf("mastodon: app registration response carries no client_id")
+}
+
+// tokenResponse is the slice of POST /oauth/token this app needs.
+type tokenResponse struct {
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
+	Scope       string `json:"scope"`
+}
+
+// exchangeCode swaps the authorization code from the /oauth/authorize
+// redirect for a user access token (OAuth 2.0 authorization-code grant).
+func exchangeCode(ctx context.Context, instance, clientID, clientSecret, redirectURI, code string) (string, error) {
+	form := url.Values{
+		"client_id":     {clientID},
+		"client_secret": {clientSecret},
+		"redirect_uri":  {redirectURI},
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"scope":         {OAuthScopes},
+	}
+	data, err := apiFormPost(ctx, instance, "/oauth/token", form)
+	if err != nil {
+		return "", err
+	}
+	var tok tokenResponse
+	if err := json.Unmarshal(data, &tok); err != nil {
+		return "", fmt.Errorf("mastodon: decode token response: %w", err)
+	}
+	if tok.AccessToken == "" {
+		return "", fmt.Errorf("mastodon: token response carries no access_token")
+	}
+	return tok.AccessToken, nil
 }
 
 // Account is the slice of a Mastodon account this app needs.

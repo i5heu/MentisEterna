@@ -464,6 +464,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.Handle("/session", protected(s.handleSession))
 	mux.Handle("/devices", protected(s.handleDevices))
 	mux.HandleFunc("/health", s.handleHealth)
+	mux.Handle("/oauth/mastodon/callback", protected(s.handleMastodonOAuthCallback))
 	mux.Handle("/mcp", http.HandlerFunc(s.handleMCP))
 	mux.Handle("/ws", protected(s.handleWebSocket))
 	mux.Handle("/notes", protected(func(w http.ResponseWriter, r *http.Request) {

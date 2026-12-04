@@ -348,3 +348,33 @@ func TestHandleLoginSetsSecureCookieWhenConfiguredForHTTPS(t *testing.T) {
 	}
 	t.Fatal("expected auth cookie to be set")
 }
+
+// TestHandleLoginSetsLaxCookie pins the SameSite attribute the mastodon OAuth
+// callback depends on: the instance redirects the browser back to the app
+// from ANOTHER site, and a Strict cookie is withheld on that cross-site
+// navigation (first hit 401s, reload works). Lax rides along on top-level GET
+// navigations while still blocking cross-site POSTs.
+func TestHandleLoginSetsLaxCookie(t *testing.T) {
+	s := newTestServer(t)
+	if err := s.db.SetAdminPassword("pass123"); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+
+	r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"admin","password":"pass123"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.handleLogin(w, r)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == authCookieName {
+			if c.SameSite != http.SameSiteLaxMode {
+				t.Fatalf("auth cookie SameSite = %v, want Lax (cross-site OAuth redirect must carry it)", c.SameSite)
+			}
+			return
+		}
+	}
+	t.Fatal("expected auth cookie to be set")
+}
