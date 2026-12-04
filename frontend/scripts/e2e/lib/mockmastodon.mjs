@@ -30,6 +30,7 @@ export async function startMockMastodon({ log = () => {} } = {}) {
                     client_name: form.get("client_name"),
                     redirect_uris: form.get("redirect_uris"),
                     scopes: form.get("scopes"),
+                    website: form.get("website"),
                 };
                 apps.push(app);
                 respondJSON({

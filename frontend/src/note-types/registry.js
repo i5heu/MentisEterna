@@ -550,6 +550,8 @@ const registry = [
             instance: "",
             access_token_set: false,
             poll_minutes: 15,
+            client_name: "",
+            client_website: "",
         }),
         normalizeCustomData(raw, _note) {
             return {
@@ -558,6 +560,9 @@ const registry = [
                 // server never returns it and the config never carries it.
                 access_token_set: !!raw?.access_token_set,
                 poll_minutes: Number(raw?.poll_minutes) || 15,
+                client_name: typeof raw?.client_name === "string" ? raw.client_name : "",
+                client_website:
+                    typeof raw?.client_website === "string" ? raw.client_website : "",
             };
         },
         supportsSchemaFallback: false,

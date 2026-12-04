@@ -151,15 +151,17 @@ func (p *Plugin) actionTestConnection(ctx context.Context, db *sql.DB, noteID in
 // the instance redirects back to it + /oauth/mastodon/callback.
 func (p *Plugin) actionStartOAuth(ctx context.Context, db *sql.DB, noteID int64, params json.RawMessage) (any, error) {
 	var pr struct {
-		Instance     string `json:"instance"`
-		RedirectBase string `json:"redirect_base"`
+		Instance      string `json:"instance"`
+		RedirectBase  string `json:"redirect_base"`
+		ClientName    string `json:"client_name"`
+		ClientWebsite string `json:"client_website"`
 	}
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &pr); err != nil {
 			return nil, &notetype.BadRequestError{Message: fmt.Sprintf("mastodon: invalid params: %v", err)}
 		}
 	}
-	return startOAuth(ctx, db, noteID, pr.Instance, pr.RedirectBase)
+	return startOAuth(ctx, db, noteID, pr.Instance, pr.RedirectBase, pr.ClientName, pr.ClientWebsite)
 }
 
 // actionClearToken wipes the stored access token ("Disconnect": the only way

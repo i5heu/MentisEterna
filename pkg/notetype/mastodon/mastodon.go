@@ -56,12 +56,14 @@ func (p *Plugin) ID() string { return PluginID }
 func (p *Plugin) InitSchema(db *sql.DB) error {
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_mastodon_config (
-			note_id      INTEGER PRIMARY KEY,
-			instance     TEXT    NOT NULL DEFAULT '',
-			access_token TEXT    NOT NULL DEFAULT '',
-			poll_minutes INTEGER NOT NULL DEFAULT 15,
-			account_json TEXT    NOT NULL DEFAULT '',
-			last_refresh TEXT    NOT NULL DEFAULT '',
+			note_id        INTEGER PRIMARY KEY,
+			instance       TEXT    NOT NULL DEFAULT '',
+			access_token   TEXT    NOT NULL DEFAULT '',
+			poll_minutes   INTEGER NOT NULL DEFAULT 15,
+			client_name    TEXT    NOT NULL DEFAULT '',
+			client_website TEXT    NOT NULL DEFAULT '',
+			account_json   TEXT    NOT NULL DEFAULT '',
+			last_refresh   TEXT    NOT NULL DEFAULT '',
 			FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE
 		);
 
@@ -100,6 +102,44 @@ func (p *Plugin) InitSchema(db *sql.DB) error {
 	`); err != nil {
 		return err
 	}
+	// Databases created before the customizable client_name: CREATE TABLE
+	// IF NOT EXISTS never alters an existing table, so add the column
+	// explicitly (idempotent — checked via the pragma first).
+	if err := ensureConfigColumns(db); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ensureConfigColumns migrates an existing ct_mastodon_config table to the
+// current shape. Runs on every startup; each missing column is added only
+// when absent.
+func ensureConfigColumns(db *sql.DB) error {
+	migrations := []struct {
+		column string
+		ddl    string
+	}{
+		{"client_name", `ALTER TABLE ct_mastodon_config ADD COLUMN client_name TEXT NOT NULL DEFAULT ''`},
+		{"client_website", `ALTER TABLE ct_mastodon_config ADD COLUMN client_website TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, m := range migrations {
+		rows, err := db.Query(`SELECT 1 FROM pragma_table_info('ct_mastodon_config') WHERE name = ?`, m.column)
+		if err != nil {
+			return fmt.Errorf("mastodon: schema check %s: %w", m.column, err)
+		}
+		has := rows.Next()
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("mastodon: schema check %s: %w", m.column, err)
+		}
+		rows.Close()
+		if has {
+			continue
+		}
+		if _, err := db.Exec(m.ddl); err != nil {
+			return fmt.Errorf("mastodon: migrate ct_mastodon_config.%s: %w", m.column, err)
+		}
+	}
 	return nil
 }
 
@@ -113,9 +153,10 @@ func (p *Plugin) Manifest() notetype.Manifest {
 		SortOrder:   530,
 		DefaultConfig: json.RawMessage(`{
 			"instance": "",
-			"access_token": "",
 			"access_token_set": false,
-			"poll_minutes": 15
+			"poll_minutes": 15,
+			"client_name": "",
+			"client_website": ""
 		}`),
 		Editor: notetype.EditorMeta{Mode: "custom"},
 		Viewer: notetype.ViewerMeta{Mode: "custom"},

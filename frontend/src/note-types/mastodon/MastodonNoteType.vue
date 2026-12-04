@@ -20,6 +20,30 @@
                 />
             </label>
             <label class="masto-field">
+                <span class="masto-label">APP NAME (SEEN ON POSTS)</span>
+                <input
+                    v-model="draft.client_name"
+                    type="text"
+                    class="masto-input"
+                    maxlength="60"
+                    placeholder="MentisEterna"
+                    @input="emitDraft"
+                />
+            </label>
+            <label class="masto-field">
+                <span class="masto-label">APP WEBSITE</span>
+                <input
+                    v-model="draft.client_website"
+                    type="url"
+                    class="masto-input"
+                    placeholder="https://my-site.example"
+                    @input="emitDraft"
+                />
+            </label>
+            <p v-if="identityHint" class="masto-hint">
+                {{ identityHint }}
+            </p>
+            <label class="masto-field">
                 <span class="masto-label">NOTIFICATION POLL (MIN)</span>
                 <select
                     v-model.number="draft.poll_minutes"
@@ -252,6 +276,8 @@ const draft = reactive({
     instance: "",
     access_token_set: false,
     poll_minutes: 15,
+    client_name: "",
+    client_website: "",
 });
 
 let hydrating = false;
@@ -262,6 +288,9 @@ function hydrate() {
     draft.instance = cd.instance || "";
     draft.access_token_set = !!cd.access_token_set;
     draft.poll_minutes = Number(cd.poll_minutes) || 15;
+    draft.client_name = typeof cd.client_name === "string" ? cd.client_name : "";
+    draft.client_website =
+        typeof cd.client_website === "string" ? cd.client_website : "";
     hydrating = false;
 }
 
@@ -277,8 +306,19 @@ function emitDraft() {
         instance: draft.instance,
         access_token_set: draft.access_token_set,
         poll_minutes: draft.poll_minutes,
+        client_name: draft.client_name,
+        client_website: draft.client_website,
     });
 }
+
+// The app identity (name + website shown under posts as "via <name>") is
+// fixed per app registration: while a token exists, changing the fields
+// alone does nothing until the next OAuth login re-registers the app.
+const identityHint = computed(() => {
+    if (!draft.access_token_set) return "";
+    if (!draft.client_name && !draft.client_website) return "";
+    return "The app name and website are registered at login — log in again (Disconnect → Connect with Mastodon) to apply a change.";
+});
 
 // --- server view data (notifications, account, config state) ---
 // Hydrated from the merged customData prop (view keys) into a local ref so
@@ -406,6 +446,8 @@ async function doOAuthLogin() {
         res = await executeAction(props.note.id, "start_oauth", {
             instance: draft.instance,
             redirect_base: window.location.origin,
+            client_name: draft.client_name,
+            client_website: draft.client_website,
         });
     } catch {
         // surfaced through the shared action error

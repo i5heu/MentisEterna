@@ -36,6 +36,26 @@ export default {
             );
             await page.type(".masto-settings input[type=text]", ctx.mockMastodon.baseUrl);
 
+            // The app identity (name + website shown under posts as
+            // "via <name>") is customizable: set both before connecting.
+            await page.evaluate(() => {
+                const byLabel = (label) =>
+                    [...document.querySelectorAll(".masto-settings .masto-field")]
+                        .find((f) =>
+                            f.querySelector(".masto-label")?.textContent.includes(label),
+                        )
+                        ?.querySelector("input");
+                for (const [label, value] of [
+                    ["APP NAME", "E2E Custom Client"],
+                    ["APP WEBSITE", "https://e2e-client.example"],
+                ]) {
+                    const input = byLabel(label);
+                    if (!input) throw new Error(`missing settings field: ${label}`);
+                    input.value = value;
+                    input.dispatchEvent(new Event("input", { bubbles: true }));
+                }
+            });
+
             // Clicking Connect opens the authorize page in a NEW TAB; the
             // mock instance auto-consents and bounces to the app's callback,
             // which finishes the login and renders the completion page there.
@@ -100,6 +120,19 @@ export default {
             assert(
                 tokens[0].redirect_uri === lastAuth.redirect_uri,
                 "token exchange redirect_uri matches the authorize request",
+            );
+
+            // The instance registered the app with the CUSTOM identity
+            // typed into the settings panel before connecting.
+            const apps = ctx.mockMastodon.getApps();
+            const lastApp = apps[apps.length - 1];
+            assert(
+                lastApp.client_name === "E2E Custom Client",
+                `app registered with the custom name (${lastApp.client_name})`,
+            );
+            assert(
+                lastApp.website === "https://e2e-client.example",
+                `app registered with the custom website (${lastApp.website})`,
             );
 
             // THIS tab polls for the stored token and switches to the client.

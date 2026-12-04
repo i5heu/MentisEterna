@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 )
@@ -19,6 +20,16 @@ const (
 	minPollMinutes    = 5
 	maxPollMinutes    = 720
 	notificationsCap  = 100 // rows kept per note (newest first beyond the cap are trimmed)
+
+	// maxClientNameRunes caps the app name registered on the instance (the
+	// "via <name>" shown under posts). Mastodon's own app form caps at 60.
+	maxClientNameRunes = 60
+	// defaultClientName is used when the note's client_name is unset.
+	defaultClientName = "MentisEterna"
+	// defaultClientWebsite is the app-website link registered on the
+	// instance (where the "via <name>" attribution points) when the note's
+	// client_website is unset.
+	defaultClientWebsite = "https://github.com/i5heu/MentisEterna"
 )
 
 // Config is the persisted config payload for a mastodon note.
@@ -33,6 +44,16 @@ type Config struct {
 	Instance       string `json:"instance"`
 	AccessTokenSet bool   `json:"access_token_set"` // read-only, computed by LoadConfig
 	PollMinutes    int    `json:"poll_minutes"`
+	// ClientName is the app name registered on the instance at the next
+	// OAuth login — what Mastodon shows under posts ("via <name>"). Empty
+	// means the default (MentisEterna). The name is fixed per
+	// registration, so a change takes effect on the next Connect.
+	ClientName string `json:"client_name"`
+	// ClientWebsite is the link registered alongside the app name — where
+	// the "via <name>" attribution on Mastodon points. Empty means the
+	// default (the project's repo). Same as the name: fixed per
+	// registration, applied on the next Connect.
+	ClientWebsite string `json:"client_website"`
 }
 
 func defaultConfig() Config {
@@ -65,6 +86,51 @@ func normalizeInstance(raw string) (string, error) {
 	return strings.TrimRight(u.Scheme+"://"+u.Host, "/"), nil
 }
 
+// normalizeClientName validates the app name registered on the instance
+// (shown under posts as "via <name>"): trimmed, no control characters, at
+// most maxClientNameRunes runes. Empty is valid (means: use the default).
+func normalizeClientName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(name) > maxClientNameRunes {
+		return "", fmt.Errorf("mastodon: client_name is too long (max %d characters)", maxClientNameRunes)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("mastodon: client_name must not contain control characters")
+		}
+	}
+	return name, nil
+}
+
+// normalizeClientWebsite validates the app-website link registered on the
+// instance (the "via <name>" attribution target): an absolute http(s) URL,
+// at most maxURLLength runes, no control characters. Empty is valid (means:
+// use the default). Unlike the instance-supplied URL boundary (safeURL),
+// this is the user's own config input, so it is REJECTED with an error —
+// not silently dropped — to surface the typo immediately.
+func normalizeClientWebsite(raw string) (string, error) {
+	site := strings.TrimSpace(raw)
+	if site == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(site) > maxURLLength {
+		return "", fmt.Errorf("mastodon: client_website is too long (max %d characters)", maxURLLength)
+	}
+	for _, r := range site {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("mastodon: client_website must not contain control characters")
+		}
+	}
+	u, err := url.Parse(site)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", fmt.Errorf("mastodon: client_website must be a valid absolute http(s) URL, got %q", raw)
+	}
+	return site, nil
+}
+
 // ValidateConfig implements notetype.ConfigValidator.
 func (p *Plugin) ValidateConfig(payload json.RawMessage) error {
 	if len(payload) == 0 {
@@ -89,6 +155,12 @@ func validateConfig(cfg Config) error {
 	if cfg.PollMinutes != 0 && (cfg.PollMinutes < minPollMinutes || cfg.PollMinutes > maxPollMinutes) {
 		return fmt.Errorf("mastodon: poll_minutes must be between %d and %d, got %d",
 			minPollMinutes, maxPollMinutes, cfg.PollMinutes)
+	}
+	if _, err := normalizeClientName(cfg.ClientName); err != nil {
+		return err
+	}
+	if _, err := normalizeClientWebsite(cfg.ClientWebsite); err != nil {
+		return err
 	}
 	return nil
 }
@@ -116,6 +188,14 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 	if cfg.PollMinutes == 0 {
 		cfg.PollMinutes = 15
 	}
+	clientName, err := normalizeClientName(cfg.ClientName)
+	if err != nil {
+		return err
+	}
+	clientWebsite, err := normalizeClientWebsite(cfg.ClientWebsite)
+	if err != nil {
+		return err
+	}
 
 	// Preserve the OAuth-stored token across saves (legacy notes with a
 	// manually stored token keep theirs).
@@ -131,8 +211,8 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 		return fmt.Errorf("mastodon: delete config: %w", err)
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO ct_mastodon_config (note_id, instance, access_token, poll_minutes) VALUES (?, ?, ?, ?)`,
-		noteID, instance, storedToken, cfg.PollMinutes,
+		`INSERT INTO ct_mastodon_config (note_id, instance, access_token, poll_minutes, client_name, client_website) VALUES (?, ?, ?, ?, ?, ?)`,
+		noteID, instance, storedToken, cfg.PollMinutes, clientName, clientWebsite,
 	); err != nil {
 		return fmt.Errorf("mastodon: insert config: %w", err)
 	}
@@ -147,9 +227,9 @@ func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID 
 	cfg := defaultConfig()
 	var tokenSet bool
 	err := db.QueryRow(
-		`SELECT instance, poll_minutes, access_token != '' FROM ct_mastodon_config WHERE note_id = ?`,
+		`SELECT instance, poll_minutes, client_name, client_website, access_token != '' FROM ct_mastodon_config WHERE note_id = ?`,
 		noteID,
-	).Scan(&cfg.Instance, &cfg.PollMinutes, &tokenSet)
+	).Scan(&cfg.Instance, &cfg.PollMinutes, &cfg.ClientName, &cfg.ClientWebsite, &tokenSet)
 	if err == sql.ErrNoRows {
 		return defaultConfigJSON(), nil
 	} else if err != nil {
@@ -166,12 +246,14 @@ func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID 
 // configRow is the persisted server-side state of a mastodon note (including
 // the token — this is the one place it feeds into API calls).
 type configRow struct {
-	NoteID      int64
-	Instance    string
-	Token       string
-	PollMinutes int
-	AccountJSON string
-	LastRefresh string
+	NoteID        int64
+	Instance      string
+	Token         string
+	PollMinutes   int
+	ClientName    string
+	ClientWebsite string
+	AccountJSON   string
+	LastRefresh   string
 }
 
 // loadConfigRow returns the persisted state for a note and whether a row
@@ -179,9 +261,9 @@ type configRow struct {
 func loadConfigRow(db *sql.DB, noteID int64) (configRow, bool, error) {
 	var row configRow
 	err := db.QueryRow(
-		`SELECT note_id, instance, access_token, poll_minutes, account_json, last_refresh
+		`SELECT note_id, instance, access_token, poll_minutes, client_name, client_website, account_json, last_refresh
 		 FROM ct_mastodon_config WHERE note_id = ?`, noteID,
-	).Scan(&row.NoteID, &row.Instance, &row.Token, &row.PollMinutes, &row.AccountJSON, &row.LastRefresh)
+	).Scan(&row.NoteID, &row.Instance, &row.Token, &row.PollMinutes, &row.ClientName, &row.ClientWebsite, &row.AccountJSON, &row.LastRefresh)
 	if err == sql.ErrNoRows {
 		return row, false, nil
 	} else if err != nil {

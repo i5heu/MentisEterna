@@ -100,18 +100,29 @@ func configuredRedirectBase() string {
 // random state, and returns the /oauth/authorize URL the browser navigates
 // to. The redirect base is [server] public_base_url when configured (the
 // canonical app URL), else the frontend-supplied origin (window.location
-// origin of the tab that started the flow). instance comes from the params
-// or, when empty, from the saved config.
-func startOAuth(ctx context.Context, db *sql.DB, noteID int64, instance, redirectBase string) (StartOAuthResult, error) {
+// origin of the tab that started the flow). instance, clientName (the app
+// name the instance shows under posts — "via <name>") and clientWebsite
+// (where that attribution links) come from the params or, when empty, from
+// the saved config.
+func startOAuth(ctx context.Context, db *sql.DB, noteID int64, instance, redirectBase, clientName, clientWebsite string) (StartOAuthResult, error) {
 	if db == nil {
 		return StartOAuthResult{}, &notetype.BadRequestError{Message: "mastodon: start_oauth requires a database"}
 	}
 	instance = strings.TrimSpace(instance)
-	if instance == "" {
+	if instance == "" || strings.TrimSpace(clientName) == "" || strings.TrimSpace(clientWebsite) == "" {
+		// Fall back to the saved config for whichever is missing.
 		if row, ok, err := loadConfigRow(db, noteID); err != nil {
 			return StartOAuthResult{}, err
 		} else if ok {
-			instance = row.Instance
+			if instance == "" {
+				instance = row.Instance
+			}
+			if strings.TrimSpace(clientName) == "" {
+				clientName = row.ClientName
+			}
+			if strings.TrimSpace(clientWebsite) == "" {
+				clientWebsite = row.ClientWebsite
+			}
 		}
 	}
 	instance, err := normalizeInstance(instance)
@@ -120,6 +131,14 @@ func startOAuth(ctx context.Context, db *sql.DB, noteID int64, instance, redirec
 	}
 	if instance == "" {
 		return StartOAuthResult{}, &notetype.BadRequestError{Message: "mastodon: set the instance URL first"}
+	}
+	clientName, err = normalizeClientName(clientName)
+	if err != nil {
+		return StartOAuthResult{}, &notetype.BadRequestError{Message: err.Error()}
+	}
+	clientWebsite, err = normalizeClientWebsite(clientWebsite)
+	if err != nil {
+		return StartOAuthResult{}, &notetype.BadRequestError{Message: err.Error()}
 	}
 
 	base := configuredRedirectBase()
@@ -131,7 +150,7 @@ func startOAuth(ctx context.Context, db *sql.DB, noteID int64, instance, redirec
 	}
 	redirectURI := base + OAuthCallbackPath
 
-	clientID, secret, err := createApp(ctx, instance, redirectURI)
+	clientID, secret, err := createApp(ctx, instance, clientName, clientWebsite, redirectURI)
 	if err != nil {
 		return StartOAuthResult{}, &notetype.BadRequestError{Message: err.Error()}
 	}

@@ -232,7 +232,7 @@ Tunnel (client side): `go test ./internal/mcptunnel/` and
 | `pkg/notetype/gridfinity/` | `gridfinity` | Singleton overview dashboard aggregating **all** `want` notes (reads `ct_want_config`/`ct_want_log` directly, like recipe_overview reads recipe tables): per-item urge stats + metrics, summary totals (known values only); search/filter/sort happen client-side (`frontend/src/note-types/gridfinity/dashboard.js`, pure + unit-tested) | ViewBuilder |
 | `pkg/notetype/llminferencer/` | `llm_inferencer` | The app's single LLM inference provider note (singleton: OpenRouter / Mistral / any OpenAI-compatible endpoint) with big/middle/small/tiny tier models and usage mappings (`{tier}`/`{model}`/`{local: true}` pin to config.toml); write-only API key; `ResolveChat(db, usage)` resolves globally, falling back to config.toml (the per-usage system defaults are shown in the view); also owns the app-wide **LLM call statistics ledger** (`ct_llm_inferencer_stats`: per-call tokens/routing/model/latency/errors — 90-day retention cron, `clear_stats` action, aggregates + local↔remote split in the view) — see [docs/LLMInferencer.md](docs/LLMInferencer.md) §6 | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CallStatsRecorder, CronJobs |
 | `pkg/notetype/rss/` | `rss` (+ marker type `rss_prompt`) | RSS reader: fetch + full-content extraction + LLM significance evaluation (significance / negativity / personal relevance / humans affected → **0–10 ranking points**) and a telegraph F/O/Q **summarizer** pass (what changed / why / implications, shown on cards); ban words / penalty points / `min_points` / `weights` rules typed in the reader note's body; points-ranked timeline, rejected bucket, `reclassify_all` / `evaluate_missing` / `summarize_missing`) — see [docs/RSSReader.md](docs/RSSReader.md) | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, JobEnqueuer, ProgressReporter, CronJobs — see [docs/RSSReader.md](docs/RSSReader.md) |
-| `pkg/notetype/mastodon/` | `mastodon` | Minimal Mastodon client (singleton, opened by the app logo): post statuses + read notifications, nothing more. Login is OAuth-ONLY — the authorization-code flow (`start_oauth` action → instance authorize page opened in a **new tab** → `GET /oauth/mastodon/callback` finishes server-side and renders a completion page in that tab while the original tab polls for the token). The stored token never appears in any config payload (the config carries no token field at all); the `clear_token` action ("Disconnect") removes it. Config also holds the notification poll interval. Notifications are persisted in `ct_mastodon_notifications` (pre-flattened to plain text — never rendered as HTML), kept fresh by the `refresh_notifications` cron + action; `post_status` / `test_connection` actions. Outbound calls go through the same SSRF dial guard as RSS (`MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS=1` escape hatch). | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CronJobs |
+| `pkg/notetype/mastodon/` | `mastodon` | Minimal Mastodon client (singleton, opened by the app logo): post statuses + read notifications, nothing more. Login is OAuth-ONLY — the authorization-code flow (`start_oauth` action → instance authorize page opened in a **new tab** → `GET /oauth/mastodon/callback` finishes server-side and renders a completion page in that tab while the original tab polls for the token). The stored token never appears in any config payload (the config carries no token field at all); the `clear_token` action ("Disconnect") removes it. Config also holds the notification poll interval and the customizable app identity (`client_name`/`client_website` — the "via <name>" attribution under posts). Notifications are persisted in `ct_mastodon_notifications` (pre-flattened to plain text — never rendered as HTML), kept fresh by the `refresh_notifications` cron + action; `post_status` / `test_connection` actions. Outbound calls go through the same SSRF dial guard as RSS (`MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS=1` escape hatch). | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CronJobs |
 
 ## RSS Reader
 
@@ -328,16 +328,23 @@ toggle the shortcuts help modal; that entry point moved to **Options →
 NotesView definitions also consume — plus the options-page ones; `Shift+?`
 still works on both views).
 
-- **Config** (`ct_mastodon_config`): instance URL (server root, no path) and
-  a `poll_minutes` throttle (5–720). The config payload carries NO token
+- **Config** (`ct_mastodon_config`): instance URL (server root, no path), a
+  `poll_minutes` throttle (5–720), and the customizable **app identity**
+  registered on the instance at OAuth login: `client_name` (the "via
+  \<name\>" shown under your posts; default "MentisEterna") and
+  `client_website` (where that attribution links; default the project's
+  repo). Both are validated (name ≤ 60 chars, website an absolute http(s)
+  URL), fixed per app registration — a change applies on the next
+  login — and the settings panel hints at that while a token exists. The config payload carries NO token
   field (OAuth-only login): the stored token lives in
   `ct_mastodon_config.access_token`, `LoadConfig` only reports
   `access_token_set`, a config save always preserves it, and the
   `clear_token` action ("Disconnect") removes it.
 - **OAuth login** (the ONLY auth path; `pkg/notetype/mastodon/oauth.go`):
   the settings' "Connect with Mastodon" button calls the `start_oauth`
-  action (`{instance, redirect_base}` — the frontend passes
-  `window.location.origin`), which registers the app on the instance
+  action (`{instance, redirect_base, client_name, client_website}` — the
+  frontend passes `window.location.origin` and the settings draft's app
+  identity), which registers the app on the instance
   (`POST /api/v1/apps`, scopes `read:accounts read:notifications
   write:statuses`), stores client_id/secret + a random single-use `state`
   in `ct_mastodon_oauth` (10-min TTL), and returns the instance's

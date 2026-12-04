@@ -83,6 +83,9 @@ func TestOAuthFlowHappyPath(t *testing.T) {
 	if apps[0].Get("client_name") != "MentisEterna" || apps[0].Get("client_secret") != "" {
 		t.Fatalf("unexpected app registration: %v", apps[0])
 	}
+	if apps[0].Get("website") != defaultClientWebsite {
+		t.Fatalf("registered website %q != default %q", apps[0].Get("website"), defaultClientWebsite)
+	}
 	if apps[0].Get("redirect_uris") != ruri {
 		t.Fatalf("registered redirect_uris %q != stored %q", apps[0].Get("redirect_uris"), ruri)
 	}
@@ -240,6 +243,64 @@ func TestOAuthRedirectBasePrefersConfiguredPublicURL(t *testing.T) {
 	}
 	if res.RedirectBase != "http://192.168.1.5:8080" {
 		t.Fatalf("redirect_base = %q, want the tab origin fallback", res.RedirectBase)
+	}
+}
+
+// TestOAuthClientIdentity pins the customizable app identity: the name
+// shown under posts ("via <name>") and the website it links to. Both come
+// from the action params or the saved config; empty values fall back to the
+// defaults. The identity is fixed per app registration, so the values used
+// are whatever start_oauth resolved at that moment.
+func TestOAuthClientIdentity(t *testing.T) {
+	mock := newMockMastodon(t)
+	db := newTestDB(t)
+	noteID := createNote(t, db, "Masto")
+	p := &Plugin{}
+
+	registeredApps := func() []url.Values {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+		return append([]url.Values(nil), mock.apps...)
+	}
+
+	// Custom name + website straight through the action params.
+	startOAuthViaAction(t, p, db, noteID,
+		`{"instance":"`+mock.instance+`","redirect_base":"https://notes.example.org",`+
+			`"client_name":"My Notes App","client_website":"https://my-site.example"}`)
+	apps := registeredApps()
+	if len(apps) != 1 {
+		t.Fatalf("expected one app registration, got %d", len(apps))
+	}
+	if apps[0].Get("client_name") != "My Notes App" {
+		t.Fatalf("registered client_name = %q, want the custom name", apps[0].Get("client_name"))
+	}
+	if apps[0].Get("website") != "https://my-site.example" {
+		t.Fatalf("registered website = %q, want the custom website", apps[0].Get("website"))
+	}
+
+	// The saved config is the fallback when the params omit the fields.
+	saveConfig(t, db, noteID,
+		`{"instance":"`+mock.instance+`","poll_minutes":15,"client_name":"Configured App","client_website":"https://configured.example"}`)
+	startOAuthViaAction(t, p, db, noteID, `{"redirect_base":"https://notes.example.org"}`)
+	apps = registeredApps()
+	if len(apps) != 2 {
+		t.Fatalf("expected two app registrations, got %d", len(apps))
+	}
+	if apps[1].Get("client_name") != "Configured App" {
+		t.Fatalf("registered client_name = %q, want the configured name", apps[1].Get("client_name"))
+	}
+	if apps[1].Get("website") != "https://configured.example" {
+		t.Fatalf("registered website = %q, want the configured website", apps[1].Get("website"))
+	}
+
+	// An invalid website is rejected before anything is registered.
+	before := len(registeredApps())
+	if _, err := p.HandleAction(context.Background(), db, 0, noteID, "start_oauth", json.RawMessage(
+		`{"instance":"`+mock.instance+`","redirect_base":"https://notes.example.org","client_website":"javascript:alert(1)"}`)); err == nil {
+		t.Fatal("an executable-scheme client_website must be rejected")
+	}
+	if len(registeredApps()) != before {
+		t.Fatal("a rejected start_oauth must not register an app")
 	}
 }
 

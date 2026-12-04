@@ -196,12 +196,22 @@ type appRegistration struct {
 
 // createApp registers MentisEterna as an OAuth application on the instance
 // and returns the client credentials for the authorization-code flow.
-func createApp(ctx context.Context, instance, redirectURI string) (clientID, clientSecret string, err error) {
+// clientName is the app name the instance shows under posts ("via <name>")
+// and clientWebsite is where that attribution links to; empty values fall
+// back to the defaults. Both are fixed per registration — changing the
+// note's settings takes effect on the NEXT start_oauth.
+func createApp(ctx context.Context, instance, clientName, clientWebsite, redirectURI string) (clientID, clientSecret string, err error) {
+	if strings.TrimSpace(clientName) == "" {
+		clientName = defaultClientName
+	}
+	if strings.TrimSpace(clientWebsite) == "" {
+		clientWebsite = defaultClientWebsite
+	}
 	form := url.Values{
-		"client_name":   {"MentisEterna"},
+		"client_name":   {clientName},
 		"redirect_uris": {redirectURI},
 		"scopes":        {OAuthScopes},
-		"website":       {"https://github.com/i5heu/MentisEterna"},
+		"website":       {clientWebsite},
 	}
 	data, err := apiFormPost(ctx, instance, "/api/v1/apps", form)
 	if err != nil {

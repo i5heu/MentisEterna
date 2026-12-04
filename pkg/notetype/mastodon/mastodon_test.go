@@ -30,7 +30,8 @@ func TestMain(m *testing.M) {
 // TestPluginHarness runs the standard plugin battery.
 func TestPluginHarness(t *testing.T) {
 	plugintest.Run(t, &Plugin{}, plugintest.TestData{
-		ValidPayload: `{"instance":"https://mastodon.social","poll_minutes":15}`,
+		ValidPayload:   `{"instance":"https://mastodon.social","poll_minutes":15,"client_name":"My Custom App","client_website":"https://my-site.example"}`,
+		InvalidPayload: `{"instance":"https://mastodon.social","client_website":"javascript:alert(1)"}`,
 	})
 }
 
@@ -243,6 +244,24 @@ func TestValidateConfig(t *testing.T) {
 		"poll too small": {payload: `{"instance":"https://mastodon.social","poll_minutes":1}`, wantErr: true},
 		// Poll above the ceiling is a misconfiguration.
 		"poll too large": {payload: `{"instance":"https://mastodon.social","poll_minutes":10000}`, wantErr: true},
+		// client_name (the "via <name>" under posts) is optional…
+		"valid client name": {payload: `{"instance":"https://mastodon.social","client_name":"My Notes App"}`, wantErr: false},
+		// …may be empty (default app name)…
+		"empty client name": {payload: `{"instance":"https://mastodon.social","client_name":""}`, wantErr: false},
+		// …but is capped at Mastodon's own app-name limit of 60 chars…
+		"client name too long": {payload: `{"instance":"https://mastodon.social","client_name":"` + strings.Repeat("x", 61) + `"}`, wantErr: true},
+		// …and must be a string, not a number.
+		"client name not a string": {payload: `{"instance":"https://mastodon.social","client_name":42}`, wantErr: true},
+		// Control characters in a name shown on every post are a no.
+		"client name control char": {payload: `{"instance":"https://mastodon.social","client_name":"bad\u0001name"}`, wantErr: true},
+		// The website link (where the "via <name>" attribution points) is
+		// optional and must be an absolute http(s) URL…
+		"valid client website":    {payload: `{"instance":"https://mastodon.social","client_website":"https://my-site.example/about"}`, wantErr: false},
+		"empty client website":    {payload: `{"instance":"https://mastodon.social","client_website":""}`, wantErr: false},
+		"client website ftp":      {payload: `{"instance":"https://mastodon.social","client_website":"ftp://my-site.example"}`, wantErr: true},
+		"client website relative": {payload: `{"instance":"https://mastodon.social","client_website":"/about"}`, wantErr: true},
+		// …and never a script URL: the link is rendered on the instance.
+		"client website javascript": {payload: `{"instance":"https://mastodon.social","client_website":"javascript:alert(1)"}`, wantErr: true},
 		// A malformed JSON payload must fail loudly, not corrupt the row.
 		"invalid json": {payload: `{instance}`, wantErr: true},
 	}
@@ -624,5 +643,96 @@ func TestPollDue(t *testing.T) {
 				t.Fatalf("pollDue(%q, %d) = %v, want %v", tc.last, tc.mins, got, tc.want)
 			}
 		})
+	}
+}
+
+// --- customizable client (app) name ---
+
+// TestConfigClientNameRoundTrip pins the client_name/client_website config
+// contract: both save/load with the same shape, trim to a canonical form,
+// and survive re-saving the loaded payload.
+func TestConfigClientNameRoundTrip(t *testing.T) {
+	d := newTestDB(t)
+	noteID := createNote(t, d, "Masto")
+	p := &Plugin{}
+
+	saveConfig(t, d, noteID, `{"instance":"https://mastodon.social","poll_minutes":15,"client_name":"  My Notes App  ","client_website":" https://my-site.example/app "}`)
+	raw, err := p.LoadConfig(context.Background(), d, 0, noteID)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	var cfg Config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if cfg.ClientName != "My Notes App" {
+		t.Fatalf("client_name = %q, want the trimmed name", cfg.ClientName)
+	}
+	if cfg.ClientWebsite != "https://my-site.example/app" {
+		t.Fatalf("client_website = %q, want the trimmed URL", cfg.ClientWebsite)
+	}
+	if err := p.ValidateConfig(raw); err != nil {
+		t.Errorf("loaded config fails validation: %v", err)
+	}
+
+	// Re-saving the loaded payload keeps both.
+	saveConfig(t, d, noteID, string(raw))
+	row, _, err := loadConfigRow(d, noteID)
+	if err != nil {
+		t.Fatalf("loadConfigRow: %v", err)
+	}
+	if row.ClientName != "My Notes App" || row.ClientWebsite != "https://my-site.example/app" {
+		t.Fatalf("row = %+v, want name and website preserved", row)
+	}
+
+	// Empty values mean "use the defaults" and stay empty.
+	saveConfig(t, d, noteID, `{"instance":"https://mastodon.social","poll_minutes":15,"client_name":"","client_website":""}`)
+	row, _, err = loadConfigRow(d, noteID)
+	if err != nil {
+		t.Fatalf("loadConfigRow: %v", err)
+	}
+	if row.ClientName != "" || row.ClientWebsite != "" {
+		t.Fatalf("row = %+v, want empty identity fields (defaults)", row)
+	}
+}
+
+// TestInitSchemaMigratesOldConfigTable pins the startup migration: a
+// database created before the client_name/client_website columns must gain
+// them, and the plugin must keep working on it (CREATE TABLE IF NOT EXISTS
+// never alters an existing table).
+func TestInitSchemaMigratesOldConfigTable(t *testing.T) {
+	d := plugintest.DB(t, &Plugin{}).DB
+	// Recreate the pre-client_name table shape.
+	if _, err := d.Exec(`DROP TABLE ct_mastodon_config`); err != nil {
+		t.Fatalf("drop: %v", err)
+	}
+	if _, err := d.Exec(`
+		CREATE TABLE ct_mastodon_config (
+			note_id      INTEGER PRIMARY KEY,
+			instance     TEXT    NOT NULL DEFAULT '',
+			access_token TEXT    NOT NULL DEFAULT '',
+			poll_minutes INTEGER NOT NULL DEFAULT 15,
+			account_json TEXT    NOT NULL DEFAULT '',
+			last_refresh TEXT    NOT NULL DEFAULT '',
+			FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE
+		)`); err != nil {
+		t.Fatalf("create old table: %v", err)
+	}
+
+	// InitSchema must add the missing column — twice (idempotent).
+	for i := 0; i < 2; i++ {
+		if err := (&Plugin{}).InitSchema(d); err != nil {
+			t.Fatalf("InitSchema pass %d: %v", i+1, err)
+		}
+	}
+
+	noteID := createNote(t, d, "Masto")
+	saveConfig(t, d, noteID, `{"instance":"https://mastodon.social","poll_minutes":15,"client_name":"Legacy Migrated","client_website":"https://legacy.example"}`)
+	row, _, err := loadConfigRow(d, noteID)
+	if err != nil {
+		t.Fatalf("loadConfigRow: %v", err)
+	}
+	if row.ClientName != "Legacy Migrated" || row.ClientWebsite != "https://legacy.example" {
+		t.Fatalf("row = %+v, want the migrated columns in use", row)
 	}
 }
