@@ -20,7 +20,14 @@ export async function bootServer({ serverDir, env = {}, configExtra = "", log = 
     const configPath = path.join(buildDir, "config.toml");
     fs.writeFileSync(
         configPath,
-        `[database]\npath = "${dbPath}"\n\n[server]\naddr = "127.0.0.1:${port}"\n${configExtra}`,
+        // The harness serves 127.0.0.1, but go-webauthn v0.18+ requires a
+        // domain-string RP ID (an IP literal is refused): pin one so the
+        // server boots with passkeys ENABLED — the same shape the suite
+        // tested before the upgrade. Chromium still refuses the ceremonies
+        // client-side (RP ID "localhost" is not registrable to the
+        // 127.0.0.1 origin), so the auth spec's inline-rejection behavior
+        // is unchanged.
+        `[database]\npath = "${dbPath}"\n\n[server]\naddr = "127.0.0.1:${port}"\n\n[auth]\nwebauthn_rpid = "localhost"\n${configExtra}`,
     );
 
     const server = spawn(binPath, ["-config", configPath, "-create-db"], {

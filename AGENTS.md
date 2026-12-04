@@ -787,12 +787,16 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
   `GET /jobs` as a fallback; note the two shapes: ws `RunEvent.run_id`
   vs the `/jobs` list's `Run.id`.
 - **WebAuthn is untestable from an IP origin**: Chromium rejects
-  `credentials.create/get` when the RP ID is an IP literal (the harness
-  serves 127.0.0.1, and the server derives its RP ID from
-  public_base_url) — the passkey case asserts the inline rejection
-  instead; if the harness ever gets a hostname, replace it with real
-  register+login cases via a CDP virtual authenticator (params must be
-  NESTED: `WebAuthn.addVirtualAuthenticator`, `{options: {...}}`).
+  `credentials.create/get` when the RP ID is not registrable to the
+  origin. The harness serves 127.0.0.1 while `lib/server.mjs` pins
+  `[auth] webauthn_rpid = "localhost"` in the base config (go-webauthn
+  v0.18+ refuses IP-literal RP IDs, and without the pin the server would
+  boot with passkeys disabled) — so the server runs webauthn-enabled but
+  the ceremonies still fail client-side; the passkey case asserts the
+  inline rejection instead; if the harness ever gets a hostname, replace
+  it with real register+login cases via a CDP virtual authenticator
+  (params must be NESTED: `WebAuthn.addVirtualAuthenticator`,
+  `{options: {...}}`).
 - **Type-label chips have two legitimate labels**: the static registry
   label vs the server manifest's (fetchAndMergeManifests overwrites
   registry labels from GET /note-types at startup) — which one a surface
@@ -1123,7 +1127,7 @@ DELETE FROM vss_notes WHERE rowid = ?;
 INSERT INTO vss_notes(rowid, body_embedding) VALUES (?, ?);
 ```
 
-**WebAuthn**: RPID is derived from `[server] public_base_url`, with origins locked to the public origin (plus any `[auth] webauthn_rp_origins`). By default this is `localhost` on `http://localhost:8080` and `https://localhost:8080`. Changing the host/port is done via `config.toml`.
+**WebAuthn**: RPID is derived from `[server] public_base_url`, with origins locked to the public origin (plus any `[auth] webauthn_rp_origins`). By default this is `localhost` on `http://localhost:8080` and `https://localhost:8080`. Changing the host/port is done via `config.toml`. go-webauthn v0.18+ validates the RP ID as a domain string: when the derived/configured RP ID is invalid (e.g. the `public_base_url` host is an IP literal), the server disables passkeys at boot (loud log line; all four `/webauthn/*` endpoints answer 503 with an explanatory error) instead of exiting — password auth is unaffected. Pinned by `TestWebAuthnDisabledServerKeepsServing` + the two `TestNewWebAuthn*RPID*` rapid properties in `internal/server/webauthn_test.go`.
 
 **DATETIME columns arrive as `time.Time`**: the SQLite driver (mattn) converts columns declared `DATETIME`/`TIMESTAMP` to `time.Time` on scan. Scan them into `*time.Time`, never into a string — a string scan round-trips through `RFC3339Nano`, which trims trailing-zero milliseconds (`".860Z"` → `".86Z"`), so strict-layout parses or string equality flake on ~1 run in 10. The stored text is always the writer's exact fixed `.000Z` format; SQL-side comparisons (`next_retry_at <= ?`) are unaffected.
 

@@ -83,10 +83,32 @@ func (s *webAuthnSessionStore) Get(token string) (webauthn.SessionData, bool) {
 	return entry.Data, true
 }
 
+// errPasskeysDisabled is the in-band answer every WebAuthn endpoint gives
+// when the server booted without a usable WebAuthn config — go-webauthn
+// v0.18+ requires the RP ID to be a valid domain, so an IP-literal
+// public_base_url (or a malformed [auth] webauthn_rpid) disables passkeys
+// at boot instead of crashing the server.
+var errPasskeysDisabled = errors.New("passkeys are disabled on this server: the WebAuthn relying-party ID must be a valid domain (check public_base_url or set [auth] webauthn_rpid in config.toml)")
+
+// passkeysEnabled reports whether WebAuthn could be initialized at boot.
+func (s *Server) passkeysEnabled() bool { return s.webauthn != nil }
+
+// writePasskeysDisabled answers a WebAuthn endpoint request with a 503 and
+// the human-readable reason passkeys are off (password auth is unaffected).
+func (s *Server) writePasskeysDisabled(w http.ResponseWriter) {
+	log.Printf("webauthn: %v", errPasskeysDisabled)
+	http.Error(w, errPasskeysDisabled.Error(), http.StatusServiceUnavailable)
+}
+
 // handleWebAuthnRegisterBegin generates a creation challenge and sends it to the client.
 // GET /webauthn/register/begin
 func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
+
+	if !s.passkeysEnabled() {
+		s.writePasskeysDisabled(w)
 		return
 	}
 
@@ -122,6 +144,11 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 // POST /webauthn/register/finish
 func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+
+	if !s.passkeysEnabled() {
+		s.writePasskeysDisabled(w)
 		return
 	}
 
@@ -177,6 +204,11 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if !s.passkeysEnabled() {
+		s.writePasskeysDisabled(w)
+		return
+	}
+
 	assertion, sessionData, err := s.webauthn.BeginDiscoverableLogin()
 	if err != nil {
 		log.Printf("webauthn: begin discoverable login: %v", err)
@@ -195,6 +227,11 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 // POST /webauthn/login/finish
 func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+
+	if !s.passkeysEnabled() {
+		s.writePasskeysDisabled(w)
 		return
 	}
 

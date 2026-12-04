@@ -56,9 +56,11 @@ type Server struct {
 	chunkDoneMu sync.Mutex
 }
 
-func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generator, autoTagger llm.AutoTagger, subtaskGen llm.SubTaskGenerator, ocrClient llm.OCRer, sttClient llm.STTer) *Server {
-	cfg := loadServerConfig(addr)
-	wconfig := &webauthn.Config{
+// newWebAuthn builds the WebAuthn relying-party instance from the derived
+// server config. Extracted from New so tests can pin the RP-ID validation
+// boundary (domain hosts succeed, IP literals fail) without a full boot.
+func newWebAuthn(cfg serverConfig) (*webauthn.WebAuthn, error) {
+	return webauthn.New(&webauthn.Config{
 		RPID:                  cfg.WebAuthnRPID,
 		RPDisplayName:         "MentisEterna",
 		RPOrigins:             cfg.WebAuthnOrigins,
@@ -80,10 +82,20 @@ func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generato
 				TimeoutUVD: 120000 * time.Millisecond,
 			},
 		},
-	}
-	w, err := webauthn.New(wconfig)
+	})
+}
+
+func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generator, autoTagger llm.AutoTagger, subtaskGen llm.SubTaskGenerator, ocrClient llm.OCRer, sttClient llm.STTer) *Server {
+	cfg := loadServerConfig(addr)
+	// go-webauthn v0.18+ validates the RP ID as a domain string (WebAuthn
+	// L3), so an IP-literal public_base_url (or a malformed [auth]
+	// webauthn_rpid) cannot produce a usable config. Passkeys never worked
+	// from an IP origin anyway (browsers refuse IP RP IDs) — degrade to
+	// passkeys-disabled and keep the server bootable instead of fatal-ing
+	// the whole app for IP-hosted self-hosters.
+	w, err := newWebAuthn(cfg)
 	if err != nil {
-		log.Fatalf("webauthn: %v", err)
+		log.Printf("webauthn: passkeys disabled: %v", err)
 	}
 
 	jobMgr := jobs.NewManager(d.DB, config.Get().Jobs.Workers, config.Get().Jobs.FastWorkers)
