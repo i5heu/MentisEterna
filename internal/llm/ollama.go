@@ -263,9 +263,17 @@ type chatStreamOptions struct {
 
 type chatCompletionResponse struct {
 	Choices []struct {
-		Message chatMessage `json:"message"`
+		Message chatResponseMessage `json:"message"`
 	} `json:"choices"`
 	Usage *chatUsage `json:"usage"`
+}
+
+// chatResponseMessage is the assistant message of a non-streaming chat
+// completion. Its content arrives as a plain string or as an array of
+// content parts depending on the provider — see flexString.
+type chatResponseMessage struct {
+	Role    string     `json:"role"`
+	Content flexString `json:"content"`
 }
 
 // chatUsage is the OpenAI-compatible token accounting block of a chat
@@ -344,7 +352,7 @@ func (c *ChatClient) doComplete(messages []chatMessage) (string, *chatUsage, err
 		return "", nil, fmt.Errorf("llm returned no choices")
 	}
 
-	return cr.Choices[0].Message.Content, cr.Usage, nil
+	return string(cr.Choices[0].Message.Content), cr.Usage, nil
 }
 
 // promptTokens/completionTokens/totalTokens read the optional usage block

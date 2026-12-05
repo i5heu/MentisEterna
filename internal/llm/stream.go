@@ -126,9 +126,13 @@ func partialTagLen(buf, tag string) int {
 }
 
 type chatStreamChoiceDelta struct {
-	Content          string `json:"content"`
-	ReasoningContent string `json:"reasoning_content"`
-	Reasoning        string `json:"reasoning"`
+	// Content is a flexString: providers that answer non-streaming content
+	// as a parts array (see flexString) may stream deltas the same way,
+	// and a non-flexible decode would silently drop those chunks (the
+	// stream reader tolerates unmarshal errors).
+	Content          flexString `json:"content"`
+	ReasoningContent string     `json:"reasoning_content"`
+	Reasoning        string     `json:"reasoning"`
 }
 
 type chatStreamChunk struct {
@@ -256,7 +260,7 @@ func (c *ChatClient) doCompleteStream(messages []chatMessage, onDelta func(ChatD
 				}
 			}
 			if ch.Delta.Content != "" {
-				t, a := splitter.feed(ch.Delta.Content)
+				t, a := splitter.feed(string(ch.Delta.Content))
 				if t != "" {
 					thinking.WriteString(t)
 					if err := emit(ChatDelta{Thinking: t}); err != nil {
