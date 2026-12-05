@@ -46,6 +46,12 @@ type Config struct {
 	MaxItemsPerFeed  int     `json:"max_items_per_feed"`
 	RetentionDays    int     `json:"retention_days"`
 	RejectThreshold  float64 `json:"reject_threshold"`
+	// UseBatch routes the two LLM passes through the Mistral Batch API
+	// (50 % discount, ~15 min latency) whenever the usage is bound to the
+	// Mistral provider; other providers always use direct calls. The
+	// toggle only gates SUBMITTING — results of an already-paid job are
+	// applied whenever a Mistral client can be built.
+	UseBatch bool `json:"use_batch"`
 }
 
 func defaultConfig() Config {
@@ -57,6 +63,7 @@ func defaultConfig() Config {
 		MaxItemsPerFeed:  defaultMaxItems,
 		RetentionDays:    defaultRetention,
 		RejectThreshold:  defaultThreshold,
+		UseBatch:         true,
 	}
 }
 
@@ -173,11 +180,15 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 	if cfg.FetchFullContent {
 		fetchFull = 1
 	}
+	useBatch := 0
+	if cfg.UseBatch {
+		useBatch = 1
+	}
 	if _, err := tx.Exec(
 		`INSERT INTO ct_rss_config
-		 (note_id, interval_minutes, auto_classify, fetch_full_content, max_items_per_feed, retention_days, reject_threshold)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		noteID, cfg.IntervalMinutes, autoClassify, fetchFull, cfg.MaxItemsPerFeed, cfg.RetentionDays, cfg.RejectThreshold,
+		 (note_id, interval_minutes, auto_classify, fetch_full_content, max_items_per_feed, retention_days, reject_threshold, use_batch)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		noteID, cfg.IntervalMinutes, autoClassify, fetchFull, cfg.MaxItemsPerFeed, cfg.RetentionDays, cfg.RejectThreshold, useBatch,
 	); err != nil {
 		return fmt.Errorf("rss: insert config: %w", err)
 	}
@@ -227,11 +238,11 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID int64) (json.RawMessage, error) {
 	cfg := defaultConfig()
 	err := db.QueryRow(
-		`SELECT interval_minutes, auto_classify, fetch_full_content, max_items_per_feed, retention_days, reject_threshold
+		`SELECT interval_minutes, auto_classify, fetch_full_content, max_items_per_feed, retention_days, reject_threshold, use_batch
 		 FROM ct_rss_config WHERE note_id = ?`, noteID,
 	).Scan(
 		&cfg.IntervalMinutes, &cfg.AutoClassify, &cfg.FetchFullContent,
-		&cfg.MaxItemsPerFeed, &cfg.RetentionDays, &cfg.RejectThreshold,
+		&cfg.MaxItemsPerFeed, &cfg.RetentionDays, &cfg.RejectThreshold, &cfg.UseBatch,
 	)
 	if err == sql.ErrNoRows {
 		return defaultConfigJSON(), nil
@@ -275,11 +286,11 @@ func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID 
 func loadConfigRow(db *sql.DB, noteID int64) (Config, error) {
 	cfg := defaultConfig()
 	err := db.QueryRow(
-		`SELECT interval_minutes, auto_classify, fetch_full_content, max_items_per_feed, retention_days, reject_threshold
+		`SELECT interval_minutes, auto_classify, fetch_full_content, max_items_per_feed, retention_days, reject_threshold, use_batch
 		 FROM ct_rss_config WHERE note_id = ?`, noteID,
 	).Scan(
 		&cfg.IntervalMinutes, &cfg.AutoClassify, &cfg.FetchFullContent,
-		&cfg.MaxItemsPerFeed, &cfg.RetentionDays, &cfg.RejectThreshold,
+		&cfg.MaxItemsPerFeed, &cfg.RetentionDays, &cfg.RejectThreshold, &cfg.UseBatch,
 	)
 	if err == sql.ErrNoRows {
 		return cfg, nil

@@ -70,22 +70,34 @@ type ViewCounts struct {
 	Starred          int `json:"starred"`
 	Rejected         int `json:"rejected"`
 	PendingClassify  int `json:"pending_classify"`
+	QueuedClassify   int `json:"queued_classify"`   // submitted to a Mistral batch job, awaiting results
 	Evaluated        int `json:"evaluated"`         // classification carried an evaluation
 	Unevaluated      int `json:"unevaluated"`       // done/pending/error rows without evaluation
 	PendingSummarize int `json:"pending_summarize"` // awaiting the summarizer drain
+	QueuedSummarize  int `json:"queued_summarize"`  // submitted to a Mistral batch job, awaiting results
 	Summarized       int `json:"summarized"`        // summary_json landed (status done)
 	Unsummarized     int `json:"unsummarized"`      // missing a summary (legacy ''/pending/error rows)
 }
 
+// ViewBatchJob is one in-flight Mistral batch job of the reader.
+type ViewBatchJob struct {
+	Kind      string `json:"kind"`   // classify | summarize
+	Status    string `json:"status"` // last polled remote status ("submitted" until the first poll)
+	Model     string `json:"model"`
+	CreatedAt string `json:"created_at"` // submission time, "YYYY-MM-DD HH:MM:SS" UTC
+	Queued    int    `json:"queued"`     // items awaiting this job's results
+}
+
 // View is the BuildView response for an rss note.
 type View struct {
-	Settings     Config       `json:"settings"`
-	Feeds        []FeedStatus `json:"feeds"`
-	Prompt       *PromptRef   `json:"prompt"`
-	RulesWarning string       `json:"rules_warning"`
-	Items        []ItemView   `json:"items"`
-	Rejected     []ItemView   `json:"rejected"`
-	Counts       ViewCounts   `json:"counts"`
+	Settings     Config         `json:"settings"`
+	Feeds        []FeedStatus   `json:"feeds"`
+	Prompt       *PromptRef     `json:"prompt"`
+	RulesWarning string         `json:"rules_warning"`
+	Batch        []ViewBatchJob `json:"batch"` // in-flight Mistral batch jobs (empty outside batch mode)
+	Items        []ItemView     `json:"items"`
+	Rejected     []ItemView     `json:"rejected"`
+	Counts       ViewCounts     `json:"counts"`
 }
 
 // BuildView implements notetype.ViewBuilder.
@@ -127,6 +139,11 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 		return nil, err
 	}
 
+	batch, err := loadViewBatch(db, noteID)
+	if err != nil {
+		return nil, err
+	}
+
 	prompt, err := resolvePromptNote(db, noteID)
 	if err != nil {
 		prompt = PromptRef{Default: true, Title: "Built-in default prompt", Warning: "scope resolution failed"}
@@ -137,10 +154,40 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 		Feeds:        feeds,
 		Prompt:       &prompt,
 		RulesWarning: rulesWarning,
+		Batch:        batch,
 		Items:        items,
 		Rejected:     rejected,
 		Counts:       counts,
 	}, nil
+}
+
+// loadViewBatch renders the reader's in-flight batch jobs with their queued
+// item counts for the reader UI.
+func loadViewBatch(db *sql.DB, noteID int64) ([]ViewBatchJob, error) {
+	rows, err := loadBatchJobs(db, noteID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	queuedClassify, queuedSummarize := batchQueuedCounts(db, noteID)
+	out := make([]ViewBatchJob, 0, len(rows))
+	for _, r := range rows {
+		v := ViewBatchJob{
+			Kind:      r.Kind,
+			Status:    r.Status,
+			Model:     r.Model,
+			CreatedAt: r.CreatedAt.UTC().Format(timeFormat),
+		}
+		if r.Kind == batchKindClassify {
+			v.Queued = queuedClassify
+		} else {
+			v.Queued = queuedSummarize
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // loadFeedStatuses loads the reader's feeds with fetch status and new counts.
@@ -242,6 +289,9 @@ func loadItems(db *sql.DB, noteID int64, threshold, minPoints float64, feeds []F
 		if it.ClassifyStatus == "pending" {
 			counts.PendingClassify++
 		}
+		if it.ClassifyStatus == "queued" {
+			counts.QueuedClassify++
+		}
 		if it.Evaluated {
 			counts.Evaluated++
 		} else if it.ClassifyStatus != "disabled" {
@@ -256,6 +306,8 @@ func loadItems(db *sql.DB, noteID int64, threshold, minPoints float64, feeds []F
 		case "pending":
 			counts.PendingSummarize++
 			counts.Unsummarized++
+		case "queued":
+			counts.QueuedSummarize++
 		case "disabled":
 			// auto_classify is off: summarization opted out entirely
 		default:

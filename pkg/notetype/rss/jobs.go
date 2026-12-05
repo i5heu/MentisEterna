@@ -57,6 +57,12 @@ func (p *Plugin) refreshFeedsTask(ctx context.Context, rt *jobs.RunContext) (str
 	}
 	_ = rows.Close()
 
+	// Poll every reader's active batch jobs on EVERY tick, independently of
+	// the per-reader fetch intervals: a finished Mistral batch job must be
+	// applied within one cron period (~15 min), not within the reader's
+	// own interval (60+ min by default). Cheap when nothing is in flight.
+	batchApplied := applyDueBatchJobs(db, 0)
+
 	summaries := make([]string, 0, len(noteIDs))
 	done := 0
 	for _, id := range noteIDs {
@@ -79,6 +85,9 @@ func (p *Plugin) refreshFeedsTask(ctx context.Context, rt *jobs.RunContext) (str
 		done++
 	}
 	rt.Progress(len(noteIDs), len(noteIDs), "")
+	if batchApplied > 0 {
+		summaries = append(summaries, fmt.Sprintf("batch: %d result(s) applied", batchApplied))
+	}
 	if len(summaries) == 0 {
 		return "no readers due", nil
 	}

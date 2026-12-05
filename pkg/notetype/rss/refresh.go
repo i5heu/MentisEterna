@@ -104,14 +104,26 @@ func refreshNote(db *sql.DB, noteID int64, force bool) (string, error) {
 		}
 	}
 
-	classified := 0
+	// LLM passes. Batch mode (Mistral provider + use_batch): first apply
+	// any finished batch jobs of this reader, then submit the pending
+	// backlog as new jobs; the direct drains run otherwise. Stage errors
+	// land in the summary (the feeds were already fetched — the run must
+	// not fail over a batch hiccup, and items always stay pending).
+	batchApplied := 0
+	classified, summarized := 0, 0
+	var stageErrs []string
 	if cfg.AutoClassify {
-		classified = classifyPendingItems(db, noteID, cfg)
-	}
+		batchApplied = applyDueBatchJobs(db, noteID)
 
-	summarized := 0
-	if cfg.AutoClassify {
-		summarized = summarizePendingItems(db, noteID, cfg)
+		var err error
+		classified, err = classifyStage(db, noteID, cfg)
+		if err != nil {
+			stageErrs = append(stageErrs, "classify: "+err.Error())
+		}
+		summarized, err = summarizeStage(db, noteID, cfg)
+		if err != nil {
+			stageErrs = append(stageErrs, "summarize: "+err.Error())
+		}
 	}
 
 	swept, err := runRetention(db, noteID, cfg)
@@ -123,8 +135,14 @@ func refreshNote(db *sql.DB, noteID int64, force bool) (string, error) {
 		"%d ok, %d unchanged, %d fresh-skipped, %d error(s); +%d new (%d full-text), %d classified, %d summarized, %d rejected",
 		feedsOK, feedsUnchanged, feedsFresh, feedsError, newItems, fullFetched, classified, summarized, rejectedCount,
 	)
+	if batchApplied > 0 {
+		summary += fmt.Sprintf(", %d batch-applied", batchApplied)
+	}
 	if swept > 0 {
 		summary += fmt.Sprintf(", %d swept", swept)
+	}
+	if len(stageErrs) > 0 {
+		summary += "; batch submit failed: " + strings.Join(stageErrs, "; ")
 	}
 	return summary, nil
 }

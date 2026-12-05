@@ -229,18 +229,33 @@ func parseSummary(raw string) (StructuredSummary, error) {
 // storeSummary persists a successful summary. A summary_json of "" (empty
 // struct — items without article text) is a valid "done" state.
 func storeSummary(db *sql.DB, itemID int64, s StructuredSummary) error {
+	_, err := storeSummaryGuarded(db, itemID, s, "")
+	return err
+}
+
+// storeSummaryGuarded stores a summary only while the item is in
+// expectStatus ("" disables the guard — the direct path). The batch apply
+// passes "queued" so a stale in-flight result cannot overwrite an item that
+// was re-pended or re-summarized meanwhile. Returns whether the row updated.
+func storeSummaryGuarded(db *sql.DB, itemID int64, s StructuredSummary, expectStatus string) (bool, error) {
 	js, err := json.Marshal(s)
 	if err != nil {
-		return fmt.Errorf("rss: summarize: encode item %d: %w", itemID, err)
+		return false, fmt.Errorf("rss: summarize: encode item %d: %w", itemID, err)
 	}
-	if _, err := db.Exec(
-		`UPDATE ct_rss_items
+	q := `UPDATE ct_rss_items
 		 SET summary_json = ?, summary_status = 'done', summary_error = ''
-		 WHERE id = ?`, string(js), itemID,
-	); err != nil {
-		return fmt.Errorf("rss: summarize: store item %d: %w", itemID, err)
+		 WHERE id = ?`
+	args := []any{string(js), itemID}
+	if expectStatus != "" {
+		q += ` AND summary_status = ?`
+		args = append(args, expectStatus)
 	}
-	return nil
+	res, err := db.Exec(q, args...)
+	if err != nil {
+		return false, fmt.Errorf("rss: summarize: store item %d: %w", itemID, err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // parseSummaryJSON decodes a stored summary_json column into a
@@ -290,13 +305,19 @@ type itemForSummarize struct {
 // loadPendingSummaries selects up to classifyBatchSize items awaiting
 // summarization for a note, oldest first.
 func loadPendingSummaries(db *sql.DB, noteID int64) ([]itemForSummarize, error) {
+	return loadPendingSummariesLimit(db, noteID, classifyBatchSize)
+}
+
+// loadPendingSummariesLimit is loadPendingSummaries with a caller-supplied
+// row cap (the batch submit queues the whole backlog).
+func loadPendingSummariesLimit(db *sql.DB, noteID int64, limit int) ([]itemForSummarize, error) {
 	rows, err := db.Query(`
 		SELECT i.id, i.title, i.url, COALESCE(NULLIF(i.full_content,''), i.feed_content, '')
 		FROM ct_rss_items i
 		JOIN ct_rss_feeds f ON f.id = i.feed_id
 		WHERE f.note_id = ? AND i.summary_status = 'pending'
 		ORDER BY i.id
-		LIMIT ?`, noteID, classifyBatchSize,
+		LIMIT ?`, noteID, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("rss: summarize: load pending: %w", err)

@@ -156,7 +156,9 @@ func (p *Plugin) actionReclassifyAll(db *sql.DB, noteID int64) (any, error) {
 func (p *Plugin) actionEvaluateMissing(db *sql.DB, noteID int64) (any, error) {
 	res, err := db.Exec(`
 		UPDATE ct_rss_items SET classify_status = 'pending', classify_error = ''
-		WHERE feed_id IN (SELECT id FROM ct_rss_feeds WHERE note_id = ?) AND evaluated = 0`, noteID,
+		WHERE feed_id IN (SELECT id FROM ct_rss_feeds WHERE note_id = ?)
+		  AND evaluated = 0
+		  AND classify_status != 'queued'`, noteID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("rss: queue missing evaluation: %w", err)
@@ -234,7 +236,8 @@ func (p *Plugin) actionSummarizeItem(ctx context.Context, db *sql.DB, noteID int
 func (p *Plugin) actionSummarizeMissing(db *sql.DB, noteID int64) (any, error) {
 	res, err := db.Exec(`
 		UPDATE ct_rss_items SET summary_status = 'pending', summary_error = ''
-		WHERE feed_id IN (SELECT id FROM ct_rss_feeds WHERE note_id = ?) AND summary_status != 'done'`, noteID,
+		WHERE feed_id IN (SELECT id FROM ct_rss_feeds WHERE note_id = ?)
+		  AND summary_status NOT IN ('done', 'queued')`, noteID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("rss: queue missing summaries: %w", err)

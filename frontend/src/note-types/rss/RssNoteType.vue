@@ -22,6 +22,19 @@
             >
         </div>
 
+        <!-- Mistral batch state: replaces the live progress bar in batch
+             mode (results arrive with the next refresh, not per item). -->
+        <p
+            v-for="b in batchJobs"
+            :key="b.kind"
+            class="rss-info rss-batchline"
+            :title="`${b.model} · submitted ${b.created_at} UTC · Mistral Batch API (50 % discount, results with the next refresh)`"
+        >
+            ⏳ Mistral batch · {{ batchKindLabel(b.kind) }}:
+            {{ batchStatusLabel(b.status) }} · {{ b.queued }} article(s)
+            queued
+        </p>
+
         <!-- ==================== Viewer ==================== -->
         <template v-if="!editing">
             <div class="rss-toolbar">
@@ -116,10 +129,12 @@
                 <span
                     v-if="view.counts"
                     class="rss-chip"
-                    :title="`${view.counts.total} fetched · ${view.counts.pending_classify} awaiting evaluation · ${view.counts.pending_summarize} awaiting summary`"
+                    :title="`${view.counts.total} fetched · ${view.counts.pending_classify} awaiting evaluation · ${view.counts.queued_classify ?? 0} in batch · ${view.counts.pending_summarize} awaiting summary`"
                 >
                     {{ view.counts.total }} articles ·
-                    {{ view.counts.pending_classify }} evaluating<template v-if="view.counts.pending_summarize"
+                    {{ view.counts.pending_classify }} evaluating<template v-if="view.counts.queued_classify"
+                        > · {{ view.counts.queued_classify }} in batch</template
+                    ><template v-if="view.counts.pending_summarize"
                         > · {{ view.counts.pending_summarize }} summarizing</template
                     >
                 </span>
@@ -549,6 +564,19 @@ weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10</pre>
                         </label>
                         <label class="rss-check">
                             <input
+                                v-model="localConfig.use_batch"
+                                type="checkbox"
+                            />
+                            Mistral Batch API (50&nbsp;% cheaper — results in
+                            ~15–45&nbsp;min)
+                        </label>
+                        <p class="rss-hint">
+                            Batch runs when the evaluation/summary usages are
+                            bound to the Mistral provider (LLM Inferencer
+                            note); other providers always call directly.
+                        </p>
+                        <label class="rss-check">
+                            <input
                                 v-model="localConfig.fetch_full_content"
                                 type="checkbox"
                             />
@@ -651,6 +679,17 @@ const feedFilter = ref(0);
 const sortMode = ref("unread"); // unread | score | new | old
 const showRejected = ref(false);
 const view = ref(null);
+
+// In-flight Mistral batch jobs (view.batch) — the batch-mode stand-in for
+// the per-article progress bar, which cannot exist there.
+const batchJobs = computed(() => view.value?.batch ?? []);
+const batchKindLabel = (kind) => (kind === "summarize" ? "summarize" : "evaluate");
+const batchStatusLabel = (status) =>
+    status === "SUCCESS"
+        ? "finished — applying with next refresh"
+        : status && status !== "submitted"
+          ? status.toLowerCase()
+          : "submitted";
 
 // Hydrate the view from the uiSchema prop (the parent routes plugin.view
 // into it) — re-sync whenever it changes after a note re-fetch.
@@ -772,6 +811,7 @@ const defaultConfig = () => ({
     max_items_per_feed: 100,
     retention_days: 90,
     reject_threshold: 5,
+    use_batch: true,
 });
 
 const localConfig = ref(defaultConfig());
@@ -791,6 +831,7 @@ function hydrateConfig() {
         interval_minutes: Number(raw?.interval_minutes) || 60,
         auto_classify: raw ? !!raw.auto_classify : true,
         fetch_full_content: raw ? !!raw.fetch_full_content : true,
+        use_batch: raw ? raw.use_batch !== false : true,
         max_items_per_feed: Number(raw?.max_items_per_feed) || 100,
         retention_days: Number(raw?.retention_days) || 90,
         reject_threshold: Number(raw?.reject_threshold) || 5,

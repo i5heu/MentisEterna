@@ -295,6 +295,23 @@ The `rss` note type puts the whole subsystem in one note (see
   the reader shows a live "⚡ Evaluating x/y" progress bar. Feed fetches are parallel
   (bounded), classification sequential in ≤25-item batches, retention +
   per-feed trim each run.
+- **Mistral Batch API mode** (docs/RSSReader.md §8a): when `rss_classify` /
+  `rss_summarize` are bound to the **Mistral provider** and the reader's
+  `use_batch` setting is on (default), the two LLM passes run as
+  asynchronous Mistral batch jobs (50 % discount, ~15 min turnaround)
+  instead of per-article calls — one job per pass over the whole pending
+  backlog (`internal/llm/batch.go` client; `pkg/notetype/rss/batch.go`
+  pipeline; `ct_rss_batch_jobs` rows; items marked `classify_status` /
+  `summary_status = 'queued'` while in flight). Every cron tick polls ALL
+  readers' active jobs and applies finished results through the same
+  guarded stores as the direct path (a re-pended item is never overwritten
+  by a stale result); failures/expiry (25 h) requeue to `pending`. The bulk
+  actions ride the same machinery (`evaluate_missing`/`summarize_missing`
+  skip in-flight items; `reclassify_all` intentionally re-pends them); the
+  per-article modal Summarize button stays direct. Non-Mistral providers
+  and local routing always use the direct path. Tests:
+  `go test ./internal/llm/ -run TestBatch` and
+  `go test ./pkg/notetype/rss/ -run 'Batch|ClassifyStage|SummarizeStage|BulkActions|ViewExposes'`.
 - Outbound fetches go through an SSRF dial guard (private/loopback/
   link-local refused; `MENTIS_RSS_ALLOW_PRIVATE_HOSTS=1` escape hatch for
   self-hosters pointing feeds at internal servers).
@@ -311,7 +328,8 @@ The `rss` note type puts the whole subsystem in one note (see
   also warns about plain-`http://` feed URLs (no transport integrity).
   Tests: `sanitize_test.go` + `__tests__/url.test.js`.
 - Tests: `go test ./pkg/notetype/rss/` — all LLM/fetch seams are stubbed;
-  hermetic.
+  hermetic (batch pipeline included: the Mistral wire shapes are pinned by
+  an httptest stub).
 
 ## Mastodon Client
 

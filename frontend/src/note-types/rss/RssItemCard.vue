@@ -46,6 +46,12 @@
                 >★ {{ pointsLabel }}/10</span
             >
             <span
+                v-else-if="item.classify_status === 'queued'"
+                class="rss-badge"
+                title="Queued in a Mistral batch job — results arrive with the next refresh"
+                >⏳ in batch…</span
+            >
+            <span
                 v-else-if="item.classify_status === 'pending'"
                 class="rss-badge"
                 title="Waiting for the LLM significance evaluation"
@@ -102,6 +108,12 @@
                 </p>
             </div>
         </div>
+        <p
+            v-else-if="item.summary_status === 'queued'"
+            class="rss-item-summary rss-summary-pending"
+        >
+            ⏳ summary queued in a Mistral batch job…
+        </p>
         <p
             v-else-if="item.summary_status === 'pending'"
             class="rss-item-summary rss-summary-pending"

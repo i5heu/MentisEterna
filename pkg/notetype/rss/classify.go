@@ -417,13 +417,19 @@ type itemForClassify struct {
 // loadPendingItems selects up to classifyBatchSize pending items for a note,
 // oldest first.
 func loadPendingItems(db *sql.DB, noteID int64) ([]itemForClassify, error) {
+	return loadPendingItemsLimit(db, noteID, classifyBatchSize)
+}
+
+// loadPendingItemsLimit is loadPendingItems with a caller-supplied row cap
+// (the batch submit queues the whole backlog, not one drain batch).
+func loadPendingItemsLimit(db *sql.DB, noteID int64, limit int) ([]itemForClassify, error) {
 	rows, err := db.Query(`
 		SELECT i.id, i.title, i.url, COALESCE(NULLIF(i.full_content,''), i.feed_content, ''), i.penalty_score
 		FROM ct_rss_items i
 		JOIN ct_rss_feeds f ON f.id = i.feed_id
 		WHERE f.note_id = ? AND i.classify_status = 'pending'
 		ORDER BY i.id
-		LIMIT ?`, noteID, classifyBatchSize,
+		LIMIT ?`, noteID, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("rss: classify: load pending: %w", err)
@@ -449,30 +455,46 @@ func loadPendingItems(db *sql.DB, noteID int64) ([]itemForClassify, error) {
 // prompt's optional "error" diagnostics land in classify_error while the
 // status stays done.
 func storeClassification(db *sql.DB, itemID, promptNoteID int64, c Classification, w ScoreWeights, penalty float64) error {
+	_, err := storeClassificationGuarded(db, itemID, promptNoteID, c, w, penalty, "")
+	return err
+}
+
+// storeClassificationGuarded stores an evaluation only while the item is in
+// expectStatus ("" disables the guard — the direct path). The batch apply
+// passes "queued": an item that was re-pended (reclassify_all) or deleted
+// while its batch job was in flight must not be overwritten by the stale
+// result. Returns whether the row was actually updated.
+func storeClassificationGuarded(db *sql.DB, itemID, promptNoteID int64, c Classification, w ScoreWeights, penalty float64, expectStatus string) (bool, error) {
 	tagsJSON, err := json.Marshal(c.Tags)
 	if err != nil || len(tagsJSON) == 0 {
 		tagsJSON = []byte("[]")
 	}
 	points := computePoints(c.metrics(), w, penalty)
-	_, err = db.Exec(
-		`UPDATE ct_rss_items
+	q := `UPDATE ct_rss_items
 		 SET category = ?, summary = '', tags_json = ?, quality = ?,
 		     significance = ?, negativity = ?, personal_relevance = ?,
 		     affected_now_direct = ?, affected_now_indirect = ?,
 		     affected_future_direct = ?, affected_future_indirect = ?,
 		     reflection = ?, points = ?, evaluated = ?,
 		     classify_status = 'done', classify_error = ?, prompt_note_id = ?
-		 WHERE id = ?`,
+		 WHERE id = ?`
+	args := []any{
 		c.Category, string(tagsJSON), c.Quality,
 		c.Significance, c.Negativity, c.PersonalRelevance,
 		c.AlreadyDirectlyAffectedHumansInMillions, c.AlreadyIndirectlyAffectedHumansInMillions,
 		c.PotentialFutureDirectlyAffectedHumansInMillions, c.PotentialFutureIndirectlyAffectedHumansInMillions,
 		c.EvaluationReflectionParagraph, points, boolToInt(c.hasEvaluation()), c.Error, promptNoteID, itemID,
-	)
-	if err != nil {
-		return fmt.Errorf("rss: classify: store item %d: %w", itemID, err)
 	}
-	return nil
+	if expectStatus != "" {
+		q += ` AND classify_status = ?`
+		args = append(args, expectStatus)
+	}
+	res, err := db.Exec(q, args...)
+	if err != nil {
+		return false, fmt.Errorf("rss: classify: store item %d: %w", itemID, err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // classificationWeights resolves the score weights for a reader: the body's

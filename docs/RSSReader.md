@@ -185,6 +185,26 @@ upgrade); the explicit **Summarize missing** action queues exactly those.
 **Rejected** is computed: `banned=1 OR penalty_score >= threshold (0=off) OR
 state='rejected' OR (evaluated=1 AND min_points > 0 AND points < min_points)`.
 
+### 3a. Batch jobs table (Mistral Batch API mode — see §8a)
+
+```sql
+CREATE TABLE IF NOT EXISTS ct_rss_batch_jobs (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id         TEXT    NOT NULL UNIQUE,       -- remote /v1/batch/jobs id
+    note_id        INTEGER NOT NULL,              -- the reader note
+    kind           TEXT    NOT NULL,              -- 'classify' | 'summarize'
+    model          TEXT    NOT NULL DEFAULT '',   -- display only
+    status         TEXT    NOT NULL DEFAULT 'submitted', -- last polled remote status
+    prompt_note_id INTEGER NOT NULL DEFAULT 0,    -- prompt note stamped through to the apply
+    created_at     TEXT    NOT NULL,              -- submission time; age limit 25 h
+    FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE
+);
+```
+
+Row presence = in flight; applied/failed jobs delete their row. Items in
+flight carry `classify_status`/`summary_status` = `'queued'` (new status
+values, invisible to the pending selectors).
+
 ## 4. Config contract (round-trips Validate/Save/Load)
 
 ```json
@@ -210,6 +230,12 @@ Validation (`config.go`):
   convention: never `INSERT OR REPLACE` under FKs)
 
 `rss_prompt` has `HasConfig=false` — nothing to persist.
+
+The settings carry one more field: `use_batch` (bool, default **true**) —
+routes the two LLM passes through the Mistral Batch API when the usage is
+bound to the Mistral provider (§8a). The column is backfilled onto existing
+`ct_rss_config` rows by `ensureConfigColumns` (ALTER TABLE ADD COLUMN,
+default 1 = on).
 
 ## 5. Prompt convention (LLM evaluation)
 
@@ -428,6 +454,74 @@ oldest-beyond-cap.
   job; `save_as_note` enqueues `_system/vss_index` (precedent: task plugin
   enqueues `_system/generate_subtasks`).
 
+## 8a. Mistral Batch API mode (classify + summarize through `/v1/batch/jobs`)
+
+When `rss_classify` / `rss_summarize` are bound to the **Mistral provider**
+(remote binding on the llm_inferencer note) and the reader's `use_batch`
+setting is on (default), the two LLM passes do not call per article — they
+run as asynchronous **Mistral batch jobs** (50 % discount, ~15 min typical
+turnaround, SLA 24 h). Other providers and local routing always use the
+direct path unchanged.
+
+- **Client** (`internal/llm/batch.go`): upload the requests as one JSONL
+  file (`{"custom_id","body"}` rows, body WITHOUT the model — one model per
+  job, so classify and summarize are separate jobs), create the job over it
+  (`POST /v1/batch/jobs`, endpoint `/v1/chat/completions`), poll
+  (`GET /v1/batch/jobs/{id}`), download the output file (`GET
+  /v1/files/{id}/content` — one JSONL result row per request, carrying the
+  full chat completion including usage), and delete the input/output files
+  afterwards. Single-shot HTTP (no retry transport — a retried create could
+  double-charge); per-request token usage is reported to the call-stats
+  ledger exactly like a direct call, so batch traffic is fully accounted.
+  The content-parts-array quirk is handled there too (flexString).
+- **Submit** (`pkg/notetype/rss/batch.go`): the classify stage resolves the
+  reader's currently scoped prompt and queues **the whole pending backlog**
+  (≤ 2000 rows) as ONE job; `custom_id` = item id; items flip to
+  `classify_status/summary_status = 'queued'` (invisible to the pending
+  selectors, so nothing is ever submitted twice) and the job row lands in
+  `ct_rss_batch_jobs` (job_id, note_id, kind, model, last polled status,
+  prompt_note_id, created_at). Submit is remote-first: a crash between the
+  remote job and the local row orphans one paid job (rare, cost-only) but
+  never strands items. Empty-content items never enter a summarize job —
+  they are stored done-empty instantly, same as the direct drain.
+- **Eligibility seams** (tests replace them): `newBatchClassifyClient`
+  resolves through the **privacy-guarded** path (a high_private reader or
+  prompt note downgrades to local and never reaches the batch API);
+  `newPollBatchClient`/`newBatchSummarizeClient` resolve unguarded — polling
+  and applying send no note content, and results of an already-paid job are
+  applied even if the binding or privacy flags changed after submission. A
+  binding that moved away from Mistral leaves the job unpollable until the
+  age limit requeues its items.
+- **Poll & apply**: every cron tick polls **all readers'** active jobs
+  (independent of per-reader fetch intervals), and each `refreshNote`
+  applies its own note's jobs before submitting new ones. A job with an
+  output file applies its rows through the same parsers and guarded stores
+  as the direct path (`storeClassificationGuarded` /
+  `storeSummaryGuarded` expect `status='queued'`: an item re-pended by
+  `reclassify_all` mid-flight is never overwritten by the stale result);
+  row errors and malformed replies become per-item `error` statuses (no
+  corrective retry exists in batch mode); items whose result rows are
+  missing fall back to `pending`. Terminal failures (FAILED /
+  TIMEOUT_EXCEEDED / CANCELLED) and jobs past the 25 h age limit requeue
+  everything to `pending` and delete their rows. Per-note mutexes serialize
+  submit/apply (refresh tasks run with MaxParallel 2).
+- **Actions**: the bulk maintenance actions ride the same machinery —
+  `evaluate_missing` / `summarize_missing` exclude `queued` items (never
+  double-bill in-flight work); `reclassify_all` intentionally re-pends them
+  (explicit overwrite; the guard keeps the stale result out). The
+  per-article modal Summarize button stays **direct** — one item, instant
+  feedback, no batch round-trip.
+- **View / UI**: `view.batch` lists the in-flight jobs (kind, last polled
+  status, model, submitted-at, queued count) and `counts.queued_classify` /
+  `counts.queued_summarize` count the items in flight; the reader shows a
+  "⏳ Mistral batch · evaluate: running · N queued" line instead of the live
+  per-article progress bar (which cannot exist in batch mode), item cards
+  show an "in batch" chip, and Settings carries the `use_batch` toggle.
+- **Tests**: `go test ./internal/llm/ -run TestBatch` (wire shapes against a
+  Mistral-shaped stub), `go test ./pkg/notetype/rss/ -run
+  'Batch|ClassifyStage|SummarizeStage|BulkActions|ViewExposes'` (submit,
+  apply, guard, requeue, age cap, fallbacks, view).
+
 ## 9. Actions (manifest dispatch)
 
 | ID | Params | Behavior |
@@ -438,9 +532,9 @@ oldest-beyond-cap.
 | `get_item` | `{item_id}` | Return one article with its stored content for inline reading — `full_content` preferred (`content_source:"extracted"`), `feed_content` fallback (`"feed"`), empty when neither stored — plus the full metadata the view omits, including the evaluation (significance, negativity, relevance, humans ×4, reflection, points, evaluated) and the summary fields (`structured_summary` parsed, `summary_status`, `summary_error`). Content is kept out of the view payload (size) and loaded on demand by the reader modal; `RefreshStrategy: none` (pure read, no ws notify); rejected items stay viewable |
 | `reclassify` | `{item_id}` | Re-run the LLM evaluation synchronously (60 s bound) with the currently-scoped prompt; recomputes points; returns `{points, significance, negativity, personal_relevance, reflection, tags}` (no summary — the digest is the summarizer's) |
 | `reclassify_all` | `{}` | Queue **every** article for a fresh evaluation (`classify_status` → `pending`, errors cleared — existing scores are overwritten by the drain) and schedule a force refresh whose classify stage drains the queue; returns `{reset, run_id}`. Exposed in the reader's **Settings → LLM evaluation** behind a warning confirmation (one LLM call per article) |
-| `evaluate_missing` | `{}` | Queue **only articles with no evaluation** (`evaluated = 0`: legacy keyword-classified rows, errored runs, still-pending ones; already-evaluated scores are kept) and schedule the same drain refresh; returns `{reset, run_id}`. Settings button carries the live unevaluated count |
+| `evaluate_missing` | `{}` | Queue **only articles with no evaluation** (`evaluated = 0` minus items already queued in a batch job: legacy keyword-classified rows, errored runs, still-pending ones; already-evaluated scores are kept) and schedule the same drain refresh; returns `{reset, run_id}`. Settings button carries the live unevaluated count |
 | `summarize_item` | `{item_id}` | Run the built-in summarizer on one article synchronously and store the F/O/Q digest; returns `{item_id, structured_summary}`. Article-modal "Summarize" button (also refreshes an existing digest); errors (no stored content, LLM failure) are recorded on the item |
-| `summarize_missing` | `{}` | Queue **only articles without a stored summary** (`summary_status != 'done'`: `''` rows predating the summarizer, errored runs, pending ones; existing summaries are kept) and schedule the drain refresh; returns `{reset, run_id}`. Settings button carries the live unsummarized count, behind a confirmation (one LLM call per article) |
+| `summarize_missing` | `{}` | Queue **only articles without a stored summary** (`summary_status NOT IN ('done','queued')` — in-flight batch items are never double-billed: `''` rows predating the summarizer, errored runs, pending ones; existing summaries are kept) and schedule the drain refresh; returns `{reset, run_id}`. Settings button carries the live unsummarized count, behind a confirmation (one LLM call per article) |
 | `reapply_rules` | `{}` | Re-read body rules, recompute penalty/banned AND points for all items (no LLM); returns counts incl. `min_points` |
 
 ## 10. View + frontend

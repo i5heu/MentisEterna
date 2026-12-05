@@ -62,6 +62,7 @@ func (p *Plugin) InitSchema(db *sql.DB) error {
 			max_items_per_feed INTEGER NOT NULL DEFAULT 100,
 			retention_days     INTEGER NOT NULL DEFAULT 90,
 			reject_threshold   REAL    NOT NULL DEFAULT 5,
+			use_batch          INTEGER NOT NULL DEFAULT 1,
 			FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE
 		);
 
@@ -123,10 +124,59 @@ func (p *Plugin) InitSchema(db *sql.DB) error {
 
 		CREATE INDEX IF NOT EXISTS idx_ct_rss_items_feed  ON ct_rss_items(feed_id, published_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_ct_rss_items_state ON ct_rss_items(state, fetched_at DESC);
+
+		CREATE TABLE IF NOT EXISTS ct_rss_batch_jobs (
+			id             INTEGER PRIMARY KEY AUTOINCREMENT,
+			job_id         TEXT    NOT NULL UNIQUE,
+			note_id        INTEGER NOT NULL,
+			kind           TEXT    NOT NULL,              -- 'classify' | 'summarize'
+			model          TEXT    NOT NULL DEFAULT '',
+			status         TEXT    NOT NULL DEFAULT 'submitted', -- last polled remote status
+			prompt_note_id INTEGER NOT NULL DEFAULT 0,
+			created_at     TEXT    NOT NULL,
+			FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS idx_ct_rss_batch_jobs_note ON ct_rss_batch_jobs(note_id, kind);
 	`); err != nil {
 		return err
 	}
-	return ensureItemColumns(db)
+	if err := ensureItemColumns(db); err != nil {
+		return err
+	}
+	return ensureConfigColumns(db)
+}
+
+// ensureConfigColumns upgrades databases whose ct_rss_config predates the
+// use_batch column (ALTER TABLE ADD COLUMN per gap; idempotent).
+func ensureConfigColumns(db *sql.DB) error {
+	wanted := [][2]string{
+		{"use_batch", "use_batch INTEGER NOT NULL DEFAULT 1"},
+	}
+	rows, err := db.Query(`PRAGMA table_info(ct_rss_config)`)
+	if err != nil {
+		return fmt.Errorf("rss: config schema check: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	existing := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(new(int), &name, new(string), new(int), new(sql.NullString), new(int)); err != nil {
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, w := range wanted {
+		if existing[w[0]] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ct_rss_config ADD COLUMN ` + w[1]); err != nil {
+			return fmt.Errorf("rss: add config column %s: %w", w[0], err)
+		}
+	}
+	return nil
 }
 
 // ensureItemColumns upgrades databases whose ct_rss_items table predates the
@@ -196,7 +246,8 @@ func (p *Plugin) Manifest() notetype.Manifest {
 			"fetch_full_content": true,
 			"max_items_per_feed": 100,
 			"retention_days": 90,
-			"reject_threshold": 5
+			"reject_threshold": 5,
+			"use_batch": true
 		}`),
 		Editor: notetype.EditorMeta{Mode: "custom"},
 		Viewer: notetype.ViewerMeta{Mode: "custom"},

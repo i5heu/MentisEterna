@@ -70,7 +70,7 @@ func TestFlexStringUnmarshalJSON(t *testing.T) {
 		"escaped unicode in part": {raw: `[{"type":"text","text":"a\"b\u00e9\n"}]`, want: "a\"bé\n"},
 		// Unknown top-level shapes must fail loudly: silently coercing them
 		// to "" would mask provider contract breaks as empty answers.
-		"number is an error": {raw: `42`, wantErr: true},
+		"number is an error":  {raw: `42`, wantErr: true},
 		"boolean is an error": {raw: `true`, wantErr: true},
 		// Message content is never an object on the OpenAI wire; treating
 		// one as text-by-decimal or similar would be a silent data loss.

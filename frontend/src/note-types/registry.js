@@ -493,6 +493,7 @@ const registry = [
             max_items_per_feed: 100,
             retention_days: 90,
             reject_threshold: 5,
+            use_batch: true,
         }),
         normalizeCustomData(raw, _note) {
             if (!raw || typeof raw !== "object") {
@@ -504,6 +505,7 @@ const registry = [
                     max_items_per_feed: 100,
                     retention_days: 90,
                     reject_threshold: 5,
+                    use_batch: true,
                 };
             }
             return {
@@ -520,6 +522,7 @@ const registry = [
                 max_items_per_feed: Number(raw.max_items_per_feed) || 100,
                 retention_days: Number(raw.retention_days) || 90,
                 reject_threshold: Number(raw.reject_threshold) || 5,
+                use_batch: raw.use_batch !== false,
             };
         },
         supportsSchemaFallback: false,
