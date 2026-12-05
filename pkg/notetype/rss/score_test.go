@@ -36,6 +36,33 @@ func TestParsePointRules(t *testing.T) {
 		t.Errorf("default weights = %+v", got)
 	}
 
+	// The summarize relevance gate: explicit rule wins, 0 disables, default
+	// otherwise — and an invalid value warns instead of poisoning the gate.
+	doc = parseRules("summarize_min_points: 6.5\n")
+	if doc.SummarizeMinPoints == nil || *doc.SummarizeMinPoints != 6.5 {
+		t.Errorf("summarize_min_points = %v, want 6.5", doc.SummarizeMinPoints)
+	}
+	if got := doc.effectiveSummarizeMinPoints(); got != 6.5 {
+		t.Errorf("effectiveSummarizeMinPoints = %v, want 6.5", got)
+	}
+	doc = parseRules("summarize_min_points: 0\n")
+	if got := doc.effectiveSummarizeMinPoints(); got != 0 {
+		t.Errorf("disabled summarize gate = %v, want 0", got)
+	}
+	doc = parseRules("just prose\n")
+	if got := doc.effectiveSummarizeMinPoints(); got != defaultSummarizeMinPoints {
+		t.Errorf("default summarize gate = %v, want %v", got, defaultSummarizeMinPoints)
+	}
+	doc = parseRules("summarize_min_points: notanumber\n")
+	if doc.SummarizeMinPoints != nil || len(doc.Warnings) == 0 {
+		t.Errorf("invalid summarize_min_points must warn and not set the gate: %+v", doc)
+	}
+	// A summarize_min_points line must never double as a penalty rule.
+	doc = parseRules("summarize_min_points: 12\n")
+	if doc.SummarizeMinPoints != nil || len(doc.Penalties) != 0 {
+		t.Errorf("out-of-range gate (12 > maxPoints) must warn, not become a penalty: %+v", doc)
+	}
+
 	// Partial weights line: only named components change.
 	doc = parseRules("weights: relevance=1\n")
 	w := doc.effectiveWeights()

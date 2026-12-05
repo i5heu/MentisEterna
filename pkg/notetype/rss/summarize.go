@@ -33,7 +33,11 @@ const defaultSummarizerPrompt = `Please summarize the provided article in no mor
 
 Instructions:
 
-- Use very short, telegraph-style language.
+- First, write a factual headline for the article: one plain, complete declarative sentence that states the article's single most important concrete fact (who did what, with names, places, and numbers as the article reports them).
+- The headline must be verifiably grounded in the article — never invent or extrapolate.
+- Anti-clickbait rules for the headline (binding): no teasing, no withheld information, no curiosity gaps, no questions, no "you won't believe", no ALL-CAPS words, no exclamation marks. A reader must learn the core fact from the headline alone.
+- Keep the headline under 100 characters when possible; no trailing period.
+- Use very short, telegraph-style language for the summary.
 - Label each line with:
 - F: for facts.
 - O: for opinions, followed by a dash and the source.
@@ -51,6 +55,7 @@ Output Format:
 Provide the response in plain text JSON (no markdown), following this schema:
 
 {
+"title": "<factual anti-clickbait headline>",
 "content": {
 "What has changed in reality?": [ "string", "string", "..."],
 "Why has reality changed?": [ "string", "string", "..."],
@@ -63,12 +68,15 @@ Provide the response in plain text JSON (no markdown), following this schema:
 const summarizeContract = `
 
 Output contract (binding): Reply with exactly ONE JSON object in the shape below — plain text, no markdown fence, nothing before or after it:
-{"content": {"What has changed in reality?": ["..."], "Why has reality changed?": ["..."], "What are the new implications?": ["..."]}}`
+{"title": "<factual anti-clickbait headline string>", "content": {"What has changed in reality?": ["..."], "Why has reality changed?": ["..."], "What are the new implications?": ["..."]}}`
 
-// StructuredSummary is the summarizer's parsed output: telegraph-style
-// F/O/Q lines grouped under the prompt's three questions. Stored as
-// summary_json (canonical keys, never the raw question strings).
+// StructuredSummary is the summarizer's parsed output: a factual anti-clickbait
+// headline plus telegraph-style F/O/Q lines grouped under the prompt's three
+// questions. Stored as summary_json (canonical keys, never the raw question
+// strings). The title is "" on summaries predating headline generation — the
+// UI falls back to the feed's original title.
 type StructuredSummary struct {
+	Title        string   `json:"title"`
 	WhatChanged  []string `json:"what_changed"`
 	Why          []string `json:"why"`
 	Implications []string `json:"implications"`
@@ -178,30 +186,67 @@ func clipSummaryLines(in []string) []string {
 	return out
 }
 
-// parseSummary decodes the summarizer reply into the three canonical
-// sections. Tolerant of markdown fences and prose around the object (loose
-// unmarshal), of a missing "content" wrapper (top-level question keys), and
-// of rephrased question keys — unknown keys are dropped, never fatal.
-func parseSummary(raw string) (StructuredSummary, error) {
-	var wrapped struct {
-		Content map[string][]string `json:"content"`
+// summaryMaxTitleRunes caps the generated headline (the prompt asks for
+// ≤100 characters; the cap only guards against prompt-ignoring output).
+const summaryMaxTitleRunes = 160
+
+// clipTitle normalizes a generated headline: trim, strip one symmetric
+// wrapping quote pair (models quote headlines — a single layer only, so the
+// clip stays idempotent: stored → re-parsed is stable), collapse inner
+// whitespace/newlines, cap the length.
+func clipTitle(t string) string {
+	t = strings.TrimSpace(t)
+	if r := []rune(t); len(r) >= 2 && r[0] == r[len(r)-1] && strings.ContainsRune(`"'“”‘’`, r[0]) {
+		t = strings.TrimSpace(string(r[1 : len(r)-1]))
 	}
-	err := llm.UnmarshalLooseJSONObject(raw, &wrapped)
-	if err != nil || len(wrapped.Content) == 0 {
+	t = strings.Join(strings.Fields(t), " ")
+	if utf8.RuneCountInString(t) > summaryMaxTitleRunes {
+		t = strings.TrimSpace(string([]rune(t)[:summaryMaxTitleRunes])) + "…"
+	}
+	return t
+}
+
+// parseSummary decodes the summarizer reply into the generated headline plus
+// the three canonical sections. Tolerant of markdown fences and prose around
+// the object (loose unmarshal), of a missing "content" wrapper (top-level
+// question keys, with an optional top-level "title"), and of rephrased
+// question keys — unknown keys are dropped, never fatal. A missing/empty
+// title is tolerated (not a parse failure): the stored summary then carries
+// no headline and the UI falls back to the feed title.
+func parseSummary(raw string) (StructuredSummary, error) {
+	var topLevel struct {
+		Title   string                     `json:"title"`
+		Content map[string]json.RawMessage `json:"content"`
+	}
+	if err := llm.UnmarshalLooseJSONObject(raw, &topLevel); err != nil {
+		return StructuredSummary{}, fmt.Errorf("rss: summarize: parse: %w", err)
+	}
+	if len(topLevel.Content) == 0 {
 		// Defensive: reply without the "content" wrapper — treat the whole
-		// object as the question map.
-		var direct map[string][]string
-		if err2 := llm.UnmarshalLooseJSONObject(raw, &direct); err2 != nil {
-			if err == nil {
-				err = err2
-			}
+		// object as the question map (a top-level "title" included).
+		var direct map[string]json.RawMessage
+		if err := llm.UnmarshalLooseJSONObject(raw, &direct); err != nil {
 			return StructuredSummary{}, fmt.Errorf("rss: summarize: parse: %w", err)
 		}
-		wrapped.Content = direct
+		topLevel.Content = direct
 	}
 
 	var out StructuredSummary
-	for k, lines := range wrapped.Content {
+	out.Title = clipTitle(topLevel.Title)
+	for k, v := range topLevel.Content {
+		var lines []string
+		if json.Unmarshal(v, &lines) != nil {
+			// Not a line array. The only non-array value worth recovering
+			// is a headline the model nested inside "content" — unknown
+			// shapes are dropped, never fatal.
+			if out.Title == "" && strings.EqualFold(k, "title") {
+				var t string
+				if json.Unmarshal(v, &t) == nil {
+					out.Title = clipTitle(t)
+				}
+			}
+			continue
+		}
 		switch bucketSummaryKey(k) {
 		case "what_changed":
 			out.WhatChanged = clipSummaryLines(lines)
@@ -302,22 +347,69 @@ type itemForSummarize struct {
 	Content string
 }
 
+// emptySummaryJSON is the stored shape for items without article text:
+// a valid "done" state carrying no lines (and no headline).
+const emptySummaryJSON = `{"title":"","what_changed":[],"why":[],"implications":[]}`
+
+// completeContentlessPending finishes every pending item of the reader that
+// has no stored article text — instantly, without an LLM call and REGARDLESS
+// of the relevance gate (its digest would be empty at any relevance, so
+// letting it linger would only pollute the queue). Returns how many.
+func completeContentlessPending(db *sql.DB, noteID int64) int {
+	res, err := db.Exec(`
+		UPDATE ct_rss_items
+		SET summary_json = ?, summary_status = 'done', summary_error = ''
+		WHERE feed_id IN (SELECT id FROM ct_rss_feeds WHERE note_id = ?)
+		  AND summary_status = 'pending'
+		  AND COALESCE(NULLIF(full_content, ''), feed_content, '') = ''`,
+		emptySummaryJSON, noteID,
+	)
+	if err != nil {
+		return 0
+	}
+	n, _ := res.RowsAffected()
+	return int(n)
+}
+
+// summarizeGate resolves the reader's summarize relevance bar from the note
+// body (`summarize_min_points:` rule; default defaultSummarizeMinPoints).
+// Body read failure → the default, never a blocked drain.
+func summarizeGate(db *sql.DB, noteID int64) float64 {
+	body, err := noteBody(db, noteID)
+	if err != nil {
+		return defaultSummarizeMinPoints
+	}
+	return parseRules(body).effectiveSummarizeMinPoints()
+}
+
+// summarizeEligibleSQL is the relevance-gate WHERE fragment for summarize
+// selectors (the same predicate as summarizeEligible in view.go): gate 0
+// disables it (every article, the pre-gate behavior); otherwise an article
+// must have a finished classification (its relevance is KNOWN) and be either
+// a legacy non-evaluated row (exempt, mirroring the min_points rejection
+// exemption) or score at/above the gate. A still-pending/errored/queued
+// classification means no decision yet — the article waits for its
+// evaluation and is summarized after it lands. Deliberately alias-free so
+// it fits the aliased SELECTs and the plain UPDATE alike.
+const summarizeEligibleSQL = ` AND (? = 0 OR (classify_status = 'done'
+	     AND (evaluated = 0 OR (points IS NOT NULL AND points >= ?))))`
+
 // loadPendingSummaries selects up to classifyBatchSize items awaiting
 // summarization for a note, oldest first.
-func loadPendingSummaries(db *sql.DB, noteID int64) ([]itemForSummarize, error) {
-	return loadPendingSummariesLimit(db, noteID, classifyBatchSize)
+func loadPendingSummaries(db *sql.DB, noteID int64, gate float64) ([]itemForSummarize, error) {
+	return loadPendingSummariesLimit(db, noteID, gate, classifyBatchSize)
 }
 
 // loadPendingSummariesLimit is loadPendingSummaries with a caller-supplied
 // row cap (the batch submit queues the whole backlog).
-func loadPendingSummariesLimit(db *sql.DB, noteID int64, limit int) ([]itemForSummarize, error) {
+func loadPendingSummariesLimit(db *sql.DB, noteID int64, gate float64, limit int) ([]itemForSummarize, error) {
 	rows, err := db.Query(`
 		SELECT i.id, i.title, i.url, COALESCE(NULLIF(i.full_content,''), i.feed_content, '')
 		FROM ct_rss_items i
 		JOIN ct_rss_feeds f ON f.id = i.feed_id
-		WHERE f.note_id = ? AND i.summary_status = 'pending'
+		WHERE f.note_id = ? AND i.summary_status = 'pending'`+summarizeEligibleSQL+`
 		ORDER BY i.id
-		LIMIT ?`, noteID, limit,
+		LIMIT ?`, noteID, gate, gate, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("rss: summarize: load pending: %w", err)
@@ -335,30 +427,38 @@ func loadPendingSummariesLimit(db *sql.DB, noteID int64, limit int) ([]itemForSu
 	return items, rows.Err()
 }
 
-// summarizeProgressCount returns how many items are pending summarization
-// (the progress total at drain start).
-func summarizeProgressCount(db *sql.DB, noteID int64) int {
+// summarizeProgressCount returns how many items are pending AND
+// summarize-eligible for a reader (the progress total at drain start —
+// it must match what the gated loaders can actually drain).
+func summarizeProgressCount(db *sql.DB, noteID int64, gate float64) int {
 	var n int
 	_ = db.QueryRow(`
 		SELECT COUNT(*) FROM ct_rss_items i
 		JOIN ct_rss_feeds f ON f.id = i.feed_id
-		WHERE f.note_id = ? AND i.summary_status = 'pending'`, noteID,
+		WHERE f.note_id = ? AND i.summary_status = 'pending'`+summarizeEligibleSQL, noteID, gate, gate,
 	).Scan(&n)
 	return n
 }
 
 // summarizePendingItems drains the pending-summary queue for a reader, one
-// LLM call per article, in batches with its own time budget. Items without
-// any stored content complete instantly with an empty summary (status done)
-// so they cannot block the queue. Per-item progress streams to the UI under
-// the "summarize" stage. Returns the number processed.
+// LLM call per article, in batches with its own time budget. Only articles
+// above the reader's summarize relevance bar (`summarize_min_points:` body
+// rule, default 5.0) are summarized — below-bar articles keep waiting
+// invisibly until their points change (re-evaluation / weights edit).
+// Items without any stored content complete instantly with an empty summary
+// (status done) so they cannot block the queue. Per-item progress streams to
+// the UI under the "summarize" stage. Returns the number processed.
 func summarizePendingItems(db *sql.DB, noteID int64, cfg Config) int {
 	if !cfg.AutoClassify {
 		return 0
 	}
-	total := summarizeProgressCount(db, noteID)
+	// Contentless items complete instantly at any relevance — get them out
+	// of the queue before counting so the progress total matches the work.
+	contentless := completeContentlessPending(db, noteID)
+	gate := summarizeGate(db, noteID)
+	total := summarizeProgressCount(db, noteID, gate)
 	if total == 0 {
-		return 0
+		return contentless
 	}
 
 	sum := newSummarizer(db, noteID)
@@ -372,7 +472,7 @@ func summarizePendingItems(db *sql.DB, noteID int64, cfg Config) int {
 	drained := false
 	deadline := time.Now().Add(summarizeTimeBudget)
 	for {
-		items, err := loadPendingSummaries(db, noteID)
+		items, err := loadPendingSummaries(db, noteID, gate)
 		if err != nil || len(items) == 0 {
 			drained = err == nil
 			break
@@ -412,5 +512,5 @@ func summarizePendingItems(db *sql.DB, noteID int64, cfg Config) int {
 		}
 	}
 	reportEvaluationProgress(noteID, progressStageSummarize, processed, total, drained)
-	return processed
+	return processed + contentless
 }

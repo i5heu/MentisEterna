@@ -268,12 +268,48 @@ export default {
                     ),
                 { msg: "summary digest did not appear", timeout: 60000, interval: 1000 },
             );
+            // The modal headline is the summarizer's factual rewrite; the
+            // feed's original clickbait title survives underneath it.
+            const modalHead = await page.evaluate(() => ({
+                headline: document.querySelector(".rss-modal-title")?.textContent.trim() || "",
+                original: document.querySelector(".rss-modal-original-title")?.textContent.trim() || "",
+            }));
+            assert(
+                modalHead.headline.includes("Mock factual headline"),
+                `modal headline is not the factual rewrite: ${JSON.stringify(modalHead)}`,
+            );
+            assert(
+                modalHead.original.includes(mockFeed.itemTitles[0]),
+                `original title line missing: ${JSON.stringify(modalHead)}`,
+            );
             await page.evaluate(() => {
                 const b = [...document.querySelectorAll(".rss-modal button")].find(
                     (x) => x.textContent.trim() === "Close",
                 );
                 b?.click();
             });
+        });
+
+        await ctx.test("cards show the LLM factual headline, original preserved", async () => {
+            // The summarize pass rewrites clickbait titles: the card headline
+            // is the generated one, and it embeds the original feed title so
+            // provenance is never lost (the tooltip carries the original).
+            await assertEventually(
+                async () =>
+                    (await timelineCards(page)).some(
+                        (c) =>
+                            c.title.includes("Mock factual headline") &&
+                            c.title.includes(mockFeed.itemTitles[0]),
+                    ),
+                { msg: "no card shows the generated factual headline", timeout: 60000, interval: 1000 },
+            );
+            const tooltip = await page.evaluate(
+                () => document.querySelector(".rss-item-title")?.getAttribute("title") || "",
+            );
+            assert(
+                tooltip.includes("LLM-generated factual headline"),
+                `headline tooltip lost the original-title note: ${tooltip}`,
+            );
         });
 
         await ctx.test("Mark read toggles per-card state", async () => {
@@ -392,6 +428,7 @@ export default {
                         [...document.querySelectorAll("details.rss-rejected .rss-items > .rss-item")].map(
                             (el) => ({
                                 title: (el.querySelector(".rss-item-title")?.textContent || "").trim(),
+                                digest: !!el.querySelector(".rss-item-digest"),
                                 badges: [...el.querySelectorAll(".rss-item-badges .rss-badge")].map((b) =>
                                     b.textContent.replace(/\s+/g, " ").trim(),
                                 ),
@@ -423,6 +460,17 @@ export default {
             assert(
                 banned.badges.includes("banned"),
                 `banned article carries no banned badge: ${JSON.stringify(banned.badges)}`,
+            );
+            // The summarize relevance gate (default 5.0 points): the
+            // penalized article sits at 0 points — it must NOT have been
+            // summarized (no digest, no fake headline, no stuck spinner).
+            assert(
+                !penalized.digest,
+                `below-bar article was summarized despite the relevance gate: ${JSON.stringify(penalized)}`,
+            );
+            assert(
+                !penalized.title.includes("Mock factual headline"),
+                `below-bar article got a generated headline: ${penalized.title}`,
             );
 
             // the stage-aware live progress bar ran for both drains (⚡

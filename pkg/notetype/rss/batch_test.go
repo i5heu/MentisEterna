@@ -536,6 +536,9 @@ func TestSubmitSummarizeBatchSkipsEmptyContent(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	// The summarize relevance gate applies to batch submits exactly like to
+	// the direct drain: the fixture item must be classified above the bar.
+	markEvaluated(t, d, "k-0", 7.0)
 
 	submitted, err := summarizeStage(d.DB, noteID, Config{AutoClassify: true, UseBatch: true})
 	if err != nil {
@@ -550,6 +553,50 @@ func TestSubmitSummarizeBatchSkipsEmptyContent(t *testing.T) {
 	}
 	if emptyStatus != "done" {
 		t.Errorf("empty-content item summary_status = %q, want done without an LLM call", emptyStatus)
+	}
+}
+
+// TestSubmitSummarizeBatchGatesLowPoints: a below-bar article must never be
+// submitted to the batch API — it would cost money for a digest the reader
+// deliberately does not want.
+func TestSubmitSummarizeBatchGatesLowPoints(t *testing.T) {
+	st := newRSSMistralStub(t)
+	d, noteID, feedID, _ := batchFixture(t, 0)
+	stubBatchSeams(t, st.client(), st.client(), st.client())
+
+	seed := func(key string, points float64, classifyStatus string, evaluated bool) {
+		t.Helper()
+		res, err := d.Exec(
+			`INSERT INTO ct_rss_items (feed_id, item_key, title, fetched_at, feed_content, summary_status,
+			 classify_status, evaluated, points)
+			 VALUES (?, ?, ?, ?, 'body', 'pending', ?, ?, ?)`,
+			feedID, key, key, nowStr(), classifyStatus, boolToInt(evaluated), points,
+		)
+		if err != nil {
+			t.Fatalf("seed %s: %v", key, err)
+		}
+		_ = res
+	}
+	seed("b-high", 6.0, "done", true)
+	seed("b-low", 3.0, "done", true)
+	seed("b-fresh", 0, "pending", false) // classification still pending → no relevance decision
+
+	submitted, err := submitSummarizeBatch(d.DB, noteID, st.client())
+	if err != nil {
+		t.Fatalf("submitSummarizeBatch: %v", err)
+	}
+	if submitted != 1 {
+		t.Fatalf("submitted = %d, want 1 (only the above-bar item)", submitted)
+	}
+	var queued, pending int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM ct_rss_items WHERE summary_status = 'queued'`).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT COUNT(*) FROM ct_rss_items WHERE summary_status = 'pending'`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 1 || pending != 2 {
+		t.Errorf("queue = (%d queued, %d pending), want (1, 2) — below-bar stays pending uncharged", queued, pending)
 	}
 }
 

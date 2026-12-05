@@ -257,17 +257,25 @@ The `rss` note type puts the whole subsystem in one note (see
   and only summary). Output is structured JSON
   bound to the `[llm.features] rss_classify` feature (medium tier by
   default).
-- **Summarizer** is a second LLM pass: telegraph-style `F:`/`O:`/`Q:` lines
-  grouped under *What has changed in reality? / Why has reality changed? /
-  What are the new implications?*, stored per item in
-  `ct_rss_items.summary_json` (canonical keys what_changed/why/implications)
-  and shown right on the cards and in the article modal. Its prompt is
-  **built-in** (`pkg/notetype/rss/summarize.go`), not note-resolvable;
-  bound to the `[llm.features] rss_summarize` feature (small tier by
-  default). The drain runs after the evaluation drain in the same refresh
-  job; rows predating the feature (`summary_status: ''`) are never
+- **Summarizer** is a second LLM pass that produces, per article, a
+  **factual anti-clickbait headline** (one grounded declarative sentence;
+  the card/modal/saved-note title, original feed title kept as tooltip /
+  modal "original" line / meta line) plus telegraph-style `F:`/`O:`/`Q:`
+  lines grouped under *What has changed in reality? / Why has reality
+  changed? / What are the new implications?*, stored per item in
+  `ct_rss_items.summary_json` (canonical keys title/what_changed/why/
+  implications) and shown right on the cards and in the article modal. Its
+  prompt is **built-in** (`pkg/notetype/rss/summarize.go`), not
+  note-resolvable; bound to the `[llm.features] rss_summarize` feature
+  (small tier by default). The drain runs after the evaluation drain in the
+  same refresh job and is **relevance-gated**: only articles at/above the
+  body rule `summarize_min_points:` (default 5.0, 0 = off) are summarized
+  (classification must be finished; legacy-unevaluated rows are exempt;
+  contentless items complete ungated) — the batch submit applies the same
+  gate. Rows predating the feature (`summary_status: ''`) are never
   auto-summarized — the settings' **Summarize missing** action (or, per
-  article, the modal's Summarize button) queues exactly those.
+  article, the modal's Summarize button, which ignores the gate) queues
+  exactly the eligible ones and reports `skipped_below_gate`.
 - **Points**: each evaluated article gets **0–10 ranking points** =
   `10 × (wSig·significance + wRel·relevance + wPos·(1−negativity) +
   wHum·humansTerm) − rule penalties` (weights + `min_points:` floor are body

@@ -96,3 +96,24 @@ export function digestSections(structuredSummary) {
         { title: "What are the new implications?", lines: structuredSummary.implications || [] },
     ].filter((sec) => sec.lines.length > 0);
 }
+
+// The card/modal headline: the summarizer's generated factual anti-clickbait
+// title when one is stored, else the feed's original title. Mirrors the
+// backend's savedNoteTitle.
+export function headline(item) {
+    const generated = item?.structured_summary?.title;
+    return generated || item?.title || "";
+}
+
+// The Go summarizeEligible mirror (view.go): which articles the summarize
+// drains consider work. gate <= 0 disables the gate; otherwise the article
+// needs a finished classification and must be legacy-unevaluated (exempt) or
+// score at/above the gate. Drives the pending spinner on cards — a below-bar
+// article must not claim "summarizing…" forever.
+export function summaryEligible(item, gate) {
+    const g = Number(gate) || 0;
+    if (g <= 0) return true;
+    if (item?.classify_status !== "done") return false;
+    if (!item?.evaluated) return true;
+    return Number(item?.points ?? 0) >= g;
+}

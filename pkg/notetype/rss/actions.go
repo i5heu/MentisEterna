@@ -232,19 +232,41 @@ func (p *Plugin) actionSummarizeItem(ctx context.Context, db *sql.DB, noteID int
 // actionSummarizeMissing queues every article that has no stored summary
 // (summary_status != 'done' — status ” are the rows predating the
 // summarizer, plus pending/errored ones) for LLM summarization and
-// schedules the drain refresh. Existing summaries are kept.
+// schedules the drain refresh. The reader's relevance gate applies
+// (`summarize_min_points:` body rule, default 5.0): below-bar articles are
+// not queued (and reported as skipped) — the per-article Summarize button
+// in the modal remains the explicit, unconditional escape hatch. Existing
+// summaries are kept.
 func (p *Plugin) actionSummarizeMissing(db *sql.DB, noteID int64) (any, error) {
+	gate := summarizeGate(db, noteID)
 	res, err := db.Exec(`
 		UPDATE ct_rss_items SET summary_status = 'pending', summary_error = ''
 		WHERE feed_id IN (SELECT id FROM ct_rss_feeds WHERE note_id = ?)
-		  AND summary_status NOT IN ('done', 'queued')`, noteID,
+		  AND summary_status NOT IN ('done', 'queued')`+summarizeEligibleSQL, noteID, gate, gate,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("rss: queue missing summaries: %w", err)
 	}
 	reset, _ := res.RowsAffected()
 
-	out := map[string]any{"reset": reset, "note_id": noteID}
+	// How many were skipped by the relevance gate (informational — the
+	// user sees why not everything without a summary will get one).
+	var skipped int64
+	_ = db.QueryRow(`
+		SELECT COUNT(*) FROM ct_rss_items i
+		JOIN ct_rss_feeds f ON f.id = i.feed_id
+		WHERE f.note_id = ? AND i.summary_status NOT IN ('done', 'queued')
+		  AND NOT (? = 0 OR (i.classify_status = 'done'
+		           AND (i.evaluated = 0 OR (i.points IS NOT NULL AND i.points >= ?))))`,
+		noteID, gate, gate,
+	).Scan(&skipped)
+
+	out := map[string]any{
+		"reset":                  reset,
+		"skipped_below_gate":     skipped,
+		"summarize_min_points":   gate,
+		"note_id":                noteID,
+	}
 	p.queueEvaluationRun(noteID, out)
 	return out, nil
 }
@@ -469,7 +491,19 @@ func summarySection(raw string) string {
 	return strings.TrimRight(b.String(), "\n") + "\n\n"
 }
 
-// saveAsNoteBody renders the article as markdown for the created note.
+// savedNoteTitle resolves the title for a saved article note: the
+// summarizer's generated factual headline when one is stored, else the
+// feed's original title.
+func savedNoteTitle(it *itemForSave) string {
+	if s := parseSummaryJSON(it.SummaryJSON); s != nil && s.Title != "" {
+		return s.Title
+	}
+	return it.Title
+}
+
+// saveAsNoteBody renders the article as markdown for the created note. The
+// heading is the generated factual headline when present (the original feed
+// title is kept as a meta line so provenance is never lost).
 func saveAsNoteBody(it *itemForSave) string {
 	var b strings.Builder
 	content := it.FullContent
@@ -480,11 +514,15 @@ func saveAsNoteBody(it *itemForSave) string {
 		content = "_(no content available — open the original article)_"
 	}
 
-	fmt.Fprintf(&b, "# %s\n\n", it.Title)
+	title := savedNoteTitle(it)
+	fmt.Fprintf(&b, "# %s\n\n", title)
 	if it.URL != "" {
 		fmt.Fprintf(&b, "[Open original](%s)\n\n", it.URL)
 	}
 	meta := make([]string, 0, 5)
+	if title != it.Title && it.Title != "" {
+		meta = append(meta, fmt.Sprintf("**Original title:** %s", it.Title))
+	}
 	if it.FeedName != "" {
 		meta = append(meta, fmt.Sprintf("**Feed:** %s", it.FeedName))
 	}
@@ -569,7 +607,10 @@ func (p *Plugin) actionSaveAsNote(db *sql.DB, noteID int64, params json.RawMessa
 	if len(body) > defaultFeedLength {
 		body = body[:defaultFeedLength]
 	}
-	title := it.Title
+	// The note's title is the summarizer's factual headline when one is
+	// stored (the anti-clickbait rewrite travels with the saved article);
+	// the original feed title survives in the body's meta lines.
+	title := savedNoteTitle(it)
 	if title == "" {
 		title = "RSS article"
 	}

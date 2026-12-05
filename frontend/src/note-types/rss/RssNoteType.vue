@@ -168,6 +168,7 @@
                     :key="item.id"
                     :item="item"
                     :busy="busy"
+                    :gate="summarizeGate"
                     @open="openArticle(item)"
                     @mark="set_item_state(item, $event)"
                     @reclassify="reclassify(item)"
@@ -186,6 +187,7 @@
                         :key="item.id"
                         :item="item"
                         :busy="busy"
+                        :gate="summarizeGate"
                         dimmed
                         @open="openArticle(item)"
                         @mark="set_item_state(item, $event)"
@@ -204,10 +206,7 @@
                 <div class="rss-modal" role="dialog" aria-modal="true">
                     <div class="rss-modal-head">
                         <h3 class="rss-modal-title">
-                            {{
-                                modalMeta?.title ||
-                                "(untitled)"
-                            }}
+                            {{ modalHeadline || "(untitled)" }}
                         </h3>
                         <a
                             v-if="activeHref"
@@ -224,6 +223,13 @@
                             Close
                         </button>
                     </div>
+                    <p
+                        v-if="modalHeadline && modalHeadline !== modalMeta?.title"
+                        class="rss-modal-original-title"
+                        title="The feed's original clickbait title — the headline above is the LLM's factual rewrite"
+                    >
+                        original: {{ modalMeta?.title }}
+                    </p>
 
                     <div v-if="modalMeta" class="rss-modal-meta">
                         <span class="rss-chip">{{
@@ -638,6 +644,13 @@ weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10</pre>
                         summary (also one LLM call per article — they do not
                         touch each other's results).
                     </p>
+                    <p class="rss-hint">
+                        Summaries only run on relevant articles: an article
+                        needs {{ summarizeGate }} ranking points or more
+                        (tune with a <code>summarize_min_points:</code> line
+                        in this note's body; 0 summarizes everything). The
+                        per-article “Summarize” button ignores the bar.
+                    </p>
                 </div>
             </div>
         </template>
@@ -652,6 +665,7 @@ import {
     evaluationHumansLine,
     formatEval,
     formatPoints,
+    headline as itemHeadline,
     publishedLabel as formatPublished,
     filterItems,
     sortItems,
@@ -742,6 +756,14 @@ const activeHref = computed(() => itemHref(activeItem.value));
 // Article detail once loaded; falls back to the live list item while loading,
 // so the modal can render its header immediately.
 const modalMeta = computed(() => article.value ?? activeItem.value);
+
+// The modal headline: the summarizer's factual rewrite when stored, else the
+// feed's original title (timeline.js headline — same resolution as the card).
+const modalHeadline = computed(() => itemHeadline(modalMeta.value));
+
+// The reader's effective summarize relevance bar (`summarize_min_points:`
+// body rule; 0 = gate off). Drives the card's pending-summary spinner.
+const summarizeGate = computed(() => Number(view.value?.summarize_min_points ?? 0));
 
 const publishedLabel = computed(() => formatPublished(modalMeta.value?.published_at));
 
@@ -1111,7 +1133,11 @@ async function summarizeMissing() {
         info: "Queuing summarization…",
     });
     if (!res) return;
-    startPolling(`Summarizing ${res.reset ?? 0} article(s)…`);
+    const skipped = Number(res.skipped_below_gate ?? 0);
+    startPolling(
+        `Summarizing ${res.reset ?? 0} article(s)…` +
+            (skipped ? ` ${skipped} below the ${res.summarize_min_points ?? "?"}-point summarize bar skipped.` : ""),
+    );
 }
 
 // Per-article summarization (from the article modal): synchronous, updates
@@ -1456,6 +1482,15 @@ function feedChipTitle(f) {
     margin: 0;
     font-size: 1.12rem;
     flex: 1;
+}
+
+/* The feed's original (clickbait) title under the LLM's factual headline. */
+.rss-modal-original-title {
+    margin: 0;
+    padding: 0 1rem 0.2rem;
+    font-size: 0.8rem;
+    color: var(--font-color-secondary);
+    overflow-wrap: anywhere;
 }
 
 .rss-modal-meta {

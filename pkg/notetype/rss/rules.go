@@ -26,12 +26,13 @@ type RulePenalty struct {
 
 // RulesDoc is the parsed point rules body of a reader note.
 type RulesDoc struct {
-	Bans      []string
-	Penalties []RulePenalty
-	Threshold *float64      // explicit `threshold: N` override (nil when absent)
-	MinPoints *float64      // explicit `min_points: N` override (nil when absent)
-	Weights   *ScoreWeights // explicit `weights:` overrides (nil when absent)
-	Warnings  []string      // rule-shaped lines that failed to parse
+	Bans               []string
+	Penalties          []RulePenalty
+	Threshold          *float64      // explicit `threshold: N` override (nil when absent)
+	MinPoints          *float64      // explicit `min_points: N` override (nil when absent)
+	SummarizeMinPoints *float64      // explicit `summarize_min_points: N` override (nil when absent)
+	Weights            *ScoreWeights // explicit `weights:` overrides (nil when absent)
+	Warnings           []string      // rule-shaped lines that failed to parse
 }
 
 // parseRules parses rule lines from a reader note's body. The body is user
@@ -73,6 +74,15 @@ func parseRules(body string) RulesDoc {
 				continue
 			}
 			doc.MinPoints = &v
+
+		case strings.HasPrefix(lower, "summarize_min_points:"):
+			raw := strings.TrimSpace(line[len("summarize_min_points:"):])
+			v, err := strconv.ParseFloat(raw, 64)
+			if err != nil || v < 0 || v > maxPoints {
+				doc.Warnings = append(doc.Warnings, fmt.Sprintf("line %d: invalid summarize_min_points %q", lineNo+1, raw))
+				continue
+			}
+			doc.SummarizeMinPoints = &v
 
 		case strings.HasPrefix(lower, "weights:"):
 			doc.parseWeightsRule(lineNo+1, line[len("weights:"):])
@@ -153,6 +163,17 @@ func (doc RulesDoc) effectiveMinPoints() float64 {
 		return *doc.MinPoints
 	}
 	return defaultMinPoints
+}
+
+// effectiveSummarizeMinPoints resolves the relevance bar for the summarizer
+// pass: an explicit rules-body `summarize_min_points:` wins; otherwise the
+// built-in default. 0 disables the gate (every article is summarized, the
+// pre-gate behavior).
+func (doc RulesDoc) effectiveSummarizeMinPoints() float64 {
+	if doc.SummarizeMinPoints != nil {
+		return *doc.SummarizeMinPoints
+	}
+	return defaultSummarizeMinPoints
 }
 
 // effectiveWeights resolves the points formula weights: rules-body

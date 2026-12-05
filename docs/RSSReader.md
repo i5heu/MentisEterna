@@ -277,40 +277,62 @@ object in this shape):
   stays in its own `reflection` column (API-visible via `get_item`), and
   the **only summary is the telegraph digest** (`summary_json`, §5a).
 
-## 5a. Summarizer prompt (telegraph F/O/Q digest)
+## 5a. Summarizer prompt (factual headline + telegraph F/O/Q digest)
 
 A second, independent LLM pass condenses every article into a structured
-summary — the digest rendered on each card and in the article modal. Unlike
-the evaluation prompt it is **built-in** (`defaultSummarizerPrompt` in
-`pkg/notetype/rss/summarize.go`, not nota-resolvable yet); editing it is a
-code change + restart. A fixed binding tail (`summarizeContract`) is
+summary — the digest rendered on each card and in the article modal — and
+rewrites the article's title into a **factual, anti-clickbait headline**.
+Unlike the evaluation prompt it is **built-in** (`defaultSummarizerPrompt`
+in `pkg/notetype/rss/summarize.go`, not nota-resolvable yet); editing it is
+a code change + restart. A fixed binding tail (`summarizeContract`) is
 appended so the reply is machine-readable.
 
 - **What it asks for** (verbatim design): ≤200 words, telegraph-style,
   each line labeled `F:` (fact), `O:` opinion + source, `Q:` quote +
   source, grouped under three questions — *What has changed in reality?* /
   *Why has reality changed?* / *What are the new implications?* — all
-  translated to English except German text, no source links.
-- **Output contract**: `{"content": {"What has changed in reality?": [...],
-  "Why has reality changed?": [...], "What are the new implications?": [...]}}`.
-  Parsed tolerantly: fences/prose around the object, missing `content`
-  wrapper, rephrased question keys (fuzzy bucketing) all recover; unknown
-  keys are dropped; lines are trimmed and clipped (≤300 runes, ≤15 per
-  section). A reply carrying no lines at all is an error (one corrective
-  retry, then `summary_status='error'`).
-- **Storage**: the three sections land in `ct_rss_items.summary_json` under
-  canonical keys `what_changed` / `why` / `implications` with a
-  `summary_status` machine (`''` legacy / `pending` / `done` / `error` /
-  `disabled`) — separate from the evaluation's `classify_status`.
+  translated to English except German text, no source links. Plus a
+  **headline**: one plain, complete declarative sentence stating the
+  article's single most important concrete fact (names, places, numbers),
+  verifiably grounded in the article, no teasing/curiosity gaps/questions/
+  ALL-CAPS/exclamation marks, ≤100 characters.
+- **Output contract**: `{"title": "<headline>", "content": {"What has
+  changed in reality?": [...], "Why has reality changed?": [...], "What
+  are the new implications?": [...]}}`. Parsed tolerantly: fences/prose
+  around the object, missing `content` wrapper, rephrased question keys
+  (fuzzy bucketing), a top-level or content-nested `title` all recover;
+  unknown keys are dropped; lines are trimmed and clipped (≤300 runes,
+  ≤15 per section); the headline is unquoted, whitespace-collapsed and
+  clipped (≤160 runes). A missing headline is tolerated (the UI falls
+  back to the feed's original title); a reply carrying no lines at all is
+  an error (one corrective retry, then `summary_status='error'`).
+- **Storage**: the headline plus the three sections land in
+  `ct_rss_items.summary_json` under canonical keys `title` /
+  `what_changed` / `why` / `implications` with a `summary_status` machine
+  (`''` legacy / `pending` / `done` / `error` / `disabled`) — separate
+  from the evaluation's `classify_status`. Summaries predating headline
+  generation carry no `title` key; every headline consumer (card, modal,
+  saved note) falls back to the original feed title.
 - **Client**: `llm.NewRSSSummarizerClient()` bound to feature
   `rss_summarize` (usage `rss_summarize` in the llm_inferencer catalog;
   default tier `small` — cheaper than the evaluation's `medium`, overridable
   via `[llm.features.rss_summarize]` or an inferencer note usage mapping).
+- **Relevance gate**: only articles at/above the reader's summarize bar are
+  ever summarized (the `summarize_min_points:` body rule, default 5.0;
+  0 = off = summarize everything). Eligibility = classification finished
+  (`classify_status='done'`) AND (legacy-unevaluated OR `points >= bar`).
+  Items still awaiting/failed classification wait for their evaluation;
+  below-bar items wait invisibly (no spinner) until a re-evaluation or
+  `weights:` edit raises their points. The per-article `summarize_item`
+  action (the modal's "Summarize" button) is the explicit, unconditional
+  escape hatch. The batch submit applies the same gate — below-bar
+  articles are never charged.
 - **Drain**: `summarizePendingItems` runs right after the evaluation drain
   inside the same refresh job, own ≤25-item batches, 6-minute budget, gated
   on `auto_classify`. Items without stored content complete instantly with
   an empty done summary instead of burning an LLM call (and blocking the
-  queue). Per-item progress streams with `stage:"summarize"`.
+  queue) — regardless of the relevance gate, at any points value.
+  Per-item progress streams with `stage:"summarize"`.
 
 - User message = article title + feed name + URL + content (full_content
   preferred, feed_content fallback), capped at ~10k chars.
@@ -344,6 +366,7 @@ webinar: 2
 wonderful deep dive: -3          ← negative = bonus
 threshold: 8                     ← overrides config reject_threshold (0 = off)
 min_points: 2                   ← points floor for evaluated items (0 = off)
+summarize_min_points: 5         ← relevance bar for the summarizer (0 = off)
 weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10
 ```
 
@@ -355,6 +378,12 @@ weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10
 - `min_points: <n>` — rejects LLM-evaluated articles whose computed points
   fall below the floor (default 2.0, 0 = disabled). Items classified by
   legacy prompts without evaluation data never fall below the floor.
+- `summarize_min_points: <n>` — the **relevance bar for the summarizer
+  pass**: only evaluated articles at/above it get an LLM digest (default
+  5.0, 0 = disabled = summarize everything). Articles whose classification
+  is still pending/failed wait for their evaluation first; legacy
+  unevaluated rows are exempt (like `min_points`). The per-article
+  "Summarize" button ignores the bar.
 - `weights: <key>=<value>…` — overrides the points-formula component
   weights (aliases sig/rel/pos/hum; unspecified components keep defaults;
   values clamped to 0–1; unknown keys/malformed values warn).
@@ -483,7 +512,11 @@ direct path unchanged.
   prompt_note_id, created_at). Submit is remote-first: a crash between the
   remote job and the local row orphans one paid job (rare, cost-only) but
   never strands items. Empty-content items never enter a summarize job —
-  they are stored done-empty instantly, same as the direct drain.
+  they are stored done-empty instantly, same as the direct drain (and
+  ungated, at any points value). The summarize submit applies the reader's
+  relevance gate (`summarize_min_points:`): below-bar articles are never
+  submitted — never charged — and stay `pending` for a direct path or a
+  later raise of the bar.
 - **Eligibility seams** (tests replace them): `newBatchClassifyClient`
   resolves through the **privacy-guarded** path (a high_private reader or
   prompt note downgrades to local and never reaches the batch API);
@@ -527,14 +560,14 @@ direct path unchanged.
 | ID | Params | Behavior |
 |---|---|---|
 | `refresh` | `{}` | Enqueue `rss/refresh_feeds` `{note_id, force}`; returns `{run_id}` |
-| `save_as_note` | `{item_id}` | Create child note (type `standard`) under the reader note: INSERT `notes` (title, type, parent) + `updates` (markdown: link/author/date, **Summary section** from `summary_json` only — the discarded old summary never renders, evaluation line, content); enqueue `_system/vss_index` `{note_id}`; set `saved_note_id`, state→`read`; returns `{note_id}` for navigation |
+| `save_as_note` | `{item_id}` | Create child note (type `standard`) under the reader note: INSERT `notes` (title, type, parent) + `updates` (markdown: link/author/date, **Summary section** from `summary_json` only — the discarded old summary never renders, evaluation line, content). The note's **title is the generated factual headline** when one is stored (fallback: the feed title), and the original feed title rides along as an "Original title" meta line; enqueue `_system/vss_index` `{note_id}`; set `saved_note_id`, state→`read`; returns `{note_id}` for navigation |
 | `set_item_state` | `{item_id, state}` | `read` / `new` / `starred` / `rejected` (manual reject) |
 | `get_item` | `{item_id}` | Return one article with its stored content for inline reading — `full_content` preferred (`content_source:"extracted"`), `feed_content` fallback (`"feed"`), empty when neither stored — plus the full metadata the view omits, including the evaluation (significance, negativity, relevance, humans ×4, reflection, points, evaluated) and the summary fields (`structured_summary` parsed, `summary_status`, `summary_error`). Content is kept out of the view payload (size) and loaded on demand by the reader modal; `RefreshStrategy: none` (pure read, no ws notify); rejected items stay viewable |
 | `reclassify` | `{item_id}` | Re-run the LLM evaluation synchronously (60 s bound) with the currently-scoped prompt; recomputes points; returns `{points, significance, negativity, personal_relevance, reflection, tags}` (no summary — the digest is the summarizer's) |
 | `reclassify_all` | `{}` | Queue **every** article for a fresh evaluation (`classify_status` → `pending`, errors cleared — existing scores are overwritten by the drain) and schedule a force refresh whose classify stage drains the queue; returns `{reset, run_id}`. Exposed in the reader's **Settings → LLM evaluation** behind a warning confirmation (one LLM call per article) |
 | `evaluate_missing` | `{}` | Queue **only articles with no evaluation** (`evaluated = 0` minus items already queued in a batch job: legacy keyword-classified rows, errored runs, still-pending ones; already-evaluated scores are kept) and schedule the same drain refresh; returns `{reset, run_id}`. Settings button carries the live unevaluated count |
-| `summarize_item` | `{item_id}` | Run the built-in summarizer on one article synchronously and store the F/O/Q digest; returns `{item_id, structured_summary}`. Article-modal "Summarize" button (also refreshes an existing digest); errors (no stored content, LLM failure) are recorded on the item |
-| `summarize_missing` | `{}` | Queue **only articles without a stored summary** (`summary_status NOT IN ('done','queued')` — in-flight batch items are never double-billed: `''` rows predating the summarizer, errored runs, pending ones; existing summaries are kept) and schedule the drain refresh; returns `{reset, run_id}`. Settings button carries the live unsummarized count, behind a confirmation (one LLM call per article) |
+| `summarize_item` | `{item_id}` | Run the built-in summarizer on one article synchronously and store the factual headline + F/O/Q digest; returns `{item_id, structured_summary}`. Article-modal "Summarize" button (also refreshes an existing digest); **ignores the relevance gate** (explicit per-article intent); errors (no stored content, LLM failure) are recorded on the item |
+| `summarize_missing` | `{}` | Queue **only articles without a stored summary** (`summary_status NOT IN ('done','queued')` — in-flight batch items are never double-billed: `''` rows predating the summarizer, errored runs, pending ones; existing summaries are kept) **and above the relevance gate** (see `summarize_min_points`; below-bar articles are skipped, not requeued) and schedule the drain refresh; returns `{reset, skipped_below_gate, summarize_min_points, run_id}`. Settings button carries the live gated unsummarized count, behind a confirmation (one LLM call per article) |
 | `reapply_rules` | `{}` | Re-read body rules, recompute penalty/banned AND points for all items (no LLM); returns counts incl. `min_points` |
 
 ## 10. View + frontend
@@ -547,6 +580,7 @@ direct path unchanged.
   "feeds":     [ {"id","name","url","enabled","last_fetch_at","last_status","last_error","new_count"} ],
   "prompt":    { "note_id": 12, "title": "My prompt", "default": false } | { "default": true },
   "rules_warning": "line 4 ignored: 'foo: abc'",
+  "summarize_min_points": 5.0,
   "items":     [ /* ≤200, not rejected: id, feed_id, feed_name, title, url, author, published_at,
                      structured_summary, summary_status, category, tags, quality, significance,
                      negativity, personal_relevance,
@@ -555,7 +589,8 @@ direct path unchanged.
                      penalty_score, penalty, banned, state, saved_note_id, full_status */ ],
   "rejected":  [ /* ≤50 computed-rejected, same shape */ ],
   "counts":    { "total", "new", "read", "starred", "rejected", "pending_classify",
-                 "evaluated", "unevaluated", "pending_summarize", "summarized", "unsummarized" }
+                 "queued_classify", "evaluated", "unevaluated", "pending_summarize",
+                 "queued_summarize", "summarized", "unsummarized" }
 }
 ```
 
@@ -565,7 +600,11 @@ floats) **and the parsed F/O/Q digest** (`structured_summary`; the card
 renders it directly so articles are skimmable from the list). The old
 `summary` column ships nowhere: it is not in the view payload and the UI
 never renders it. The reflection paragraph rides only in `get_item` (the
-evaluation's own rationale, not a summary).
+evaluation's own rationale, not a summary). `pending_summarize` /
+`unsummarized` count only articles the relevance gate would actually
+summarize (they match the drains and the Summarize missing action); the
+card's "⏳ summarizing…" spinner applies the same eligibility so below-bar
+articles never look stuck.
 
 Frontend (`frontend/src/note-types/rss/`):
 
@@ -589,7 +628,9 @@ Frontend (`frontend/src/note-types/rss/`):
   Settings).
   Sort picker (default **unread first ·
   ★ points**; also best-points / newest / oldest), filter
-  chips (feed / state), item cards: ★ points badge (green/amber/red tint by
+  chips (feed / state), item cards: the **headline** (the summarizer's
+  factual anti-clickbait title when stored, original feed title otherwise;
+  the tooltip carries the original), ★ points badge (green/amber/red tint by
   negativity; tooltip = significance/negativity/relevance/humans/penalty
   breakdown), legacy category + Q badges, penalty badges (tooltip from
   `penalty_json`), the **telegraph digest** (F/O/Q lines under

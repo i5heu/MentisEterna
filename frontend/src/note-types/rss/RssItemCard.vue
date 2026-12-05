@@ -3,10 +3,10 @@
         <div class="rss-item-head">
             <button
                 class="rss-item-title"
-                title="Read the stored article content"
+                :title="headlineTooltip"
                 @click="$emit('open')"
             >
-                {{ item.title || "(untitled)" }}
+                {{ headline || "(untitled)" }}
             </button>
             <!-- The external link is feed-supplied: only an absolute http(s)
                  URL may become a href (url.js safeHref) — a javascript:
@@ -115,7 +115,7 @@
             ⏳ summary queued in a Mistral batch job…
         </p>
         <p
-            v-else-if="item.summary_status === 'pending'"
+            v-else-if="item.summary_status === 'pending' && pendingSummary"
             class="rss-item-summary rss-summary-pending"
         >
             ⏳ summarizing…
@@ -169,18 +169,37 @@
 
 <script setup>
 import { computed } from "vue";
+import { headline as itemHeadline, summaryEligible } from "./timeline.js";
 import { itemHref } from "./url.js";
 
 const props = defineProps({
     item: { type: Object, required: true },
     busy: { type: Boolean, default: false },
     dimmed: { type: Boolean, default: false },
+    // The reader's effective summarize relevance bar (view.summarize_min_points).
+    gate: { type: Number, default: 0 },
 });
 
 defineEmits(["open", "mark", "reclassify", "save"]);
 
 // --- External link (feed-supplied URL; http(s)-only at the render boundary)
 const extHref = computed(() => itemHref(props.item));
+
+// --- Headline: the summarizer's factual anti-clickbait rewrite when stored,
+// with the original feed title preserved for provenance.
+const headline = computed(() => itemHeadline(props.item));
+
+const headlineTooltip = computed(() => {
+    const generated = props.item?.structured_summary?.title;
+    if (generated && generated !== props.item?.title) {
+        return `LLM-generated factual headline (original: ${props.item?.title || "(untitled)"}) — read the stored article content`;
+    }
+    return "Read the stored article content";
+});
+
+// --- Summarize relevance gate: a below-bar pending article is NOT waiting
+// for a summary (it will not get one) — no spinner for it.
+const pendingSummary = computed(() => summaryEligible(props.item, props.gate));
 
 // --- Evaluation points ---
 

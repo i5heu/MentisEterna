@@ -20,8 +20,8 @@ import (
 )
 
 // stubSummaryJSON is a canned summarizer reply in the contract's exact shape:
-// F/O/Q telegraph lines under the three question keys.
-const stubSummaryJSON = `{"content":{"What has changed in reality?":["F: EU parliament approved the AI Act","Q: \"a landmark piece of legislation\" — Commission"],"Why has reality changed?":["F: Trilogue negotiations concluded in December"],"What are the new implications?":["O: enforcement burden falls on deployers — analyst note"]}}`
+// a factual headline plus F/O/Q telegraph lines under the three question keys.
+const stubSummaryJSON = `{"title":"EU parliament approved the AI Act","content":{"What has changed in reality?":["F: EU parliament approved the AI Act","Q: \"a landmark piece of legislation\" — Commission"],"Why has reality changed?":["F: Trilogue negotiations concluded in December"],"What are the new implications?":["O: enforcement burden falls on deployers — analyst note"]}}`
 
 // stubSummarizerClient returns a canned reply per call (retry-aware: every
 // Classify/Summarize call consumes one reply).
@@ -84,6 +84,19 @@ func summarizeFixture(t *testing.T) (*Plugin, *db.DB, int64, int64) {
 		t.Fatalf("load feed: %v", err)
 	}
 	return p, d, noteID, feedID
+}
+
+// markEvaluated stamps a finished, evaluated classification on an item —
+// the real pipeline shape before the summarize drain becomes interested
+// (classification lands first; only then does the relevance gate decide).
+func markEvaluated(t *testing.T, d *db.DB, itemKey string, points float64) {
+	t.Helper()
+	if _, err := d.Exec(
+		`UPDATE ct_rss_items SET classify_status = 'done', evaluated = 1, points = ? WHERE item_key = ?`,
+		points, itemKey,
+	); err != nil {
+		t.Fatalf("markEvaluated %s: %v", itemKey, err)
+	}
 }
 
 // clampedWhatChanged is the exact expectation of the "clamps" case: one
@@ -178,6 +191,41 @@ func TestParseSummary(t *testing.T) {
 			raw:     `{"content":{}}`,
 			wantErr: true,
 		},
+		// The headline: present at the top level next to "content".
+		"title_present": {
+			raw:  `{"title":"Munich bans cars downtown","content":{"What has changed in reality?":["F: a"]}}`,
+			want: StructuredSummary{Title: "Munich bans cars downtown", WhatChanged: []string{"F: a"}, Why: []string{}, Implications: []string{}},
+		},
+		// The headline: models love quoting it and padding it with
+		// whitespace — both must be normalized away.
+		"title_normalized": {
+			raw:  `{"title":"  \"Munich  bans\ncars downtown\t\"   ","content":{"What has changed in reality?":["F: a"]}}`,
+			want: StructuredSummary{Title: "Munich bans cars downtown", WhatChanged: []string{"F: a"}, Why: []string{}, Implications: []string{}},
+		},
+		// The headline: a model nesting it inside "content" (where the
+		// strict array decode fails) must be recovered by the raw-value
+		// fallback, not lost.
+		"title_inside_content": {
+			raw:  `{"content":{"title":"Munich bans cars downtown","What has changed in reality?":["F: a"]}}`,
+			want: StructuredSummary{Title: "Munich bans cars downtown", WhatChanged: []string{"F: a"}, Why: []string{}, Implications: []string{}},
+		},
+		// The headline: a wrapper-less reply may carry it top-level.
+		"missing_wrapper_with_title": {
+			raw:  `{"title":"Munich bans cars downtown","What has changed in reality?":["F: a"]}`,
+			want: StructuredSummary{Title: "Munich bans cars downtown", WhatChanged: []string{"F: a"}, Why: []string{}, Implications: []string{}},
+		},
+		// The headline: oversized output from a rogue prompt is clamped.
+		"title_clamped": {
+			raw:  fmt.Sprintf(`{"title":"%s","content":{"What has changed in reality?":["F: a"]}}`, strings.Repeat("t", summaryMaxTitleRunes+30)),
+			want: StructuredSummary{Title: strings.Repeat("t", summaryMaxTitleRunes) + "…", WhatChanged: []string{"F: a"}, Why: []string{}, Implications: []string{}},
+		},
+		// The headline is demanded by the prompt but a reply without one
+		// must not lose its digest lines (the UI falls back to the feed
+		// title) — tolerated, never fatal.
+		"title_missing_tolerated": {
+			raw:  `{"content":{"What has changed in reality?":["F: a"]}}`,
+			want: StructuredSummary{WhatChanged: []string{"F: a"}, Why: []string{}, Implications: []string{}},
+		},
 		// Failure mode prevented: non-JSON garbage must error, not zero.
 		"not_json": {
 			raw:     `the article is about goats`,
@@ -218,6 +266,7 @@ func TestParseSummary(t *testing.T) {
 func TestParseSummaryRoundtrip(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		lineGen := rapid.StringMatching(`^[FfOoQq]:[A-Za-z0-9 ,.;"'—-]{1,80}\.?$`)
+		titleGen := rapid.StringMatching(`^[A-Z][A-Za-z0-9 ,.;"'—-]{4,80}$`)
 		what := rapid.SliceOf(lineGen).Draw(t, "what")
 		why := rapid.SliceOf(lineGen).Draw(t, "why")
 		imp := rapid.SliceOf(lineGen).Draw(t, "implications")
@@ -225,6 +274,7 @@ func TestParseSummaryRoundtrip(t *testing.T) {
 		// In-clamp inputs, normalized the way the parser will: the invariant
 		// is about STORED data (post-trim) surviving re-serialization.
 		s := StructuredSummary{
+			Title:        clipTitle(titleGen.Draw(t, "title")),
 			WhatChanged:  clipSummaryLines(what),
 			Why:          clipSummaryLines(why),
 			Implications: clipSummaryLines(imp),
@@ -234,11 +284,14 @@ func TestParseSummaryRoundtrip(t *testing.T) {
 			// legal only as the stored-no-content marker, not as a reply.
 			return
 		}
-		raw, err := json.Marshal(map[string]any{"content": map[string]any{
-			"What has changed in reality?":   s.WhatChanged,
-			"Why has reality changed?":       s.Why,
-			"What are the new implications?": s.Implications,
-		}})
+		raw, err := json.Marshal(map[string]any{
+			"title": s.Title,
+			"content": map[string]any{
+				"What has changed in reality?":   s.WhatChanged,
+				"Why has reality changed?":       s.Why,
+				"What are the new implications?": s.Implications,
+			},
+		})
 		if err != nil {
 			t.Fatalf("marshal reply: %v", err)
 		}
@@ -302,6 +355,7 @@ func TestSummarizePendingItemsDrain(t *testing.T) {
 			); err != nil {
 				t.Fatalf("insert %s: %v", key, err)
 			}
+			markEvaluated(t, d, key, 7.5)
 		}
 		if done := summarizePendingItems(d.DB, noteID, Config{AutoClassify: true}); done != 2 {
 			t.Fatalf("summarized = %d, want 2", done)
@@ -323,10 +377,66 @@ func TestSummarizePendingItemsDrain(t *testing.T) {
 			if s == nil || len(s.WhatChanged) != 2 || len(s.Why) != 1 || len(s.Implications) != 1 {
 				t.Errorf("%s summary_json = %q, want canned stub content", key, js)
 			}
+			if s == nil || s.Title != "EU parliament approved the AI Act" {
+				t.Errorf("%s headline = %+v, want the factual title stored", key, s)
+			}
 		}
 		// Second run: queue empty.
 		if done := summarizePendingItems(d.DB, noteID, Config{AutoClassify: true}); done != 0 {
 			t.Errorf("second drain processed %d, want 0", done)
+		}
+	})
+
+	t.Run("relevance gate skips below-bar and unclassified items", func(t *testing.T) {
+		calls := stubSummarizer(t, nil, nil)
+		_, d, noteID, feedID := summarizeFixture(t)
+		seed := func(key string) {
+			t.Helper()
+			if _, err := d.Exec(
+				`INSERT INTO ct_rss_items (feed_id, item_key, title, fetched_at, feed_content, summary_status)
+				 VALUES (?, ?, ?, ?, 'body', 'pending')`, feedID, key, key, nowStr(),
+			); err != nil {
+				t.Fatalf("insert %s: %v", key, err)
+			}
+		}
+		seed("g-high")   // evaluated, above the default gate (5.0)
+		seed("g-low")    // evaluated, below the gate → not summarized
+		seed("g-fresh")  // classification still pending → no relevance decision yet
+		seed("g-legacy") // classified without evaluation data → exempt (legacy)
+		markEvaluated(t, d, "g-high", 6.0)
+		markEvaluated(t, d, "g-low", 3.0)
+		if _, err := d.Exec(
+			`UPDATE ct_rss_items SET classify_status = 'done', evaluated = 0 WHERE item_key = 'g-legacy'`,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		if done := summarizePendingItems(d.DB, noteID, Config{AutoClassify: true}); done != 2 {
+			t.Fatalf("gated drain = %d, want 2 (above-bar + legacy-exempt only)", done)
+		}
+		if *calls != 2 {
+			t.Errorf("LLM calls = %d, want 2 — below-bar/unclassified must not cost a call", *calls)
+		}
+		for key, want := range map[string]string{
+			"g-high":   "done",
+			"g-low":    "pending", // waits invisibly; a re-evaluation raising its points re-opens it
+			"g-fresh":  "pending", // summarized after its evaluation lands
+			"g-legacy": "done",
+		} {
+			var status string
+			if err := d.QueryRow(`SELECT summary_status FROM ct_rss_items WHERE item_key = ?`, key).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status != want {
+				t.Errorf("%s status = %q, want %q", key, status, want)
+			}
+		}
+
+		// The gate is a body rule: `summarize_min_points: 0` disables it —
+		// everything pending (incl. the below-bar item) is summarized again.
+		setNoteBody(t, d, noteID, "summarize_min_points: 0")
+		if done := summarizePendingItems(d.DB, noteID, Config{AutoClassify: true}); done != 2 {
+			t.Fatalf("gate-off drain = %d, want 2 (low-bar + unclassified)", done)
 		}
 	})
 
@@ -339,6 +449,7 @@ func TestSummarizePendingItemsDrain(t *testing.T) {
 		); err != nil {
 			t.Fatalf("insert: %v", err)
 		}
+		markEvaluated(t, d, "s-off", 7.5)
 		if done := summarizePendingItems(d.DB, noteID, Config{AutoClassify: false}); done != 0 {
 			t.Errorf("disabled drain processed %d, want 0", done)
 		}
@@ -361,6 +472,7 @@ func TestSummarizePendingItemsDrain(t *testing.T) {
 		); err != nil {
 			t.Fatalf("insert: %v", err)
 		}
+		markEvaluated(t, d, "s-empty", 7.5)
 		if done := summarizePendingItems(d.DB, noteID, Config{AutoClassify: true}); done != 1 {
 			t.Fatalf("contentless drain = %d, want 1 processed", done)
 		}
@@ -391,6 +503,7 @@ func TestSummarizePendingItemsDrain(t *testing.T) {
 		); err != nil {
 			t.Fatalf("insert: %v", err)
 		}
+		markEvaluated(t, d, "s-bad", 7.5)
 		if done := summarizePendingItems(d.DB, noteID, Config{AutoClassify: true}); done != 1 {
 			t.Fatalf("drain = %d, want 1", done)
 		}
@@ -448,6 +561,7 @@ func TestSummarizeProgressStages(t *testing.T) {
 		); err != nil {
 			t.Fatalf("insert: %v", err)
 		}
+		markEvaluated(t, d, fmt.Sprintf("s-p%d", i), 6.0)
 	}
 
 	var mu sync.Mutex
@@ -599,6 +713,25 @@ func TestSummarizeMissingAction(t *testing.T) {
 	seed("errored", "error", "")
 	// Freshly pending → idempotent requeue.
 	seed("pending-row", "pending", "")
+	// Evaluated but below the default relevance gate (5.0) → skipped, the
+	// user is told how many and why.
+	seed("low-bar", "error", "")
+	// Classification still pending → no relevance decision yet → skipped.
+	seed("unclassified", "error", "")
+	// The action's targets carry the real pipeline shape: classification
+	// finished (legacy without evaluation → exempt; the others evaluated).
+	for _, key := range []string{"legacy", "done-row", "errored", "pending-row", "low-bar"} {
+		if key == "legacy" {
+			if _, err := d.Exec(
+				`UPDATE ct_rss_items SET classify_status = 'done', evaluated = 0 WHERE item_key = ?`, key,
+			); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		markEvaluated(t, d, key, 7.0)
+	}
+	markEvaluated(t, d, "low-bar", 3.0)
 
 	res, err := p.HandleAction(context.Background(), d.DB, 0, noteID, "summarize_missing", jsonRaw(`{}`))
 	if err != nil {
@@ -606,7 +739,13 @@ func TestSummarizeMissingAction(t *testing.T) {
 	}
 	m, ok := res.(map[string]any)
 	if !ok || m["reset"] != int64(3) {
-		t.Fatalf("result = %#v, want reset=3 (legacy, errored, pending — not done-row)", res)
+		t.Fatalf("result = %#v, want reset=3 (legacy, errored, pending — not done-row, not below-bar)", res)
+	}
+	if m["skipped_below_gate"] != int64(2) {
+		t.Errorf("skipped_below_gate = %#v, want 2 (low-bar + unclassified)", m["skipped_below_gate"])
+	}
+	if m["summarize_min_points"] != 5.0 {
+		t.Errorf("summarize_min_points = %#v, want the effective default 5.0", m["summarize_min_points"])
 	}
 
 	var pending, done int
@@ -618,6 +757,17 @@ func TestSummarizeMissingAction(t *testing.T) {
 	}
 	if pending != 3 || done != 1 {
 		t.Errorf("queue = (%d pending, %d done), want (3, 1)", pending, done)
+	}
+	// The gate-skipped rows keep their (non-pending) status: nothing was
+	// queued that the drain would never process.
+	for _, key := range []string{"low-bar", "unclassified"} {
+		var status string
+		if err := d.QueryRow(`SELECT summary_status FROM ct_rss_items WHERE item_key = ?`, key).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status != "error" {
+			t.Errorf("%s status = %q, want untouched error (gate-skipped)", key, status)
+		}
 	}
 
 	// Existing summary kept verbatim: no overwrite by the queue action.
@@ -654,6 +804,18 @@ func TestViewSummaryCountsAndDigest(t *testing.T) {
 	seed("v-pending", "pending", "")
 	seed("v-errored", "error", "")
 	seed("v-disabled", "disabled", "")
+	// Relevance-gate cases: an evaluated below-bar pending item and an
+	// unclassified pending item are NOT summarize work — they must not
+	// show up as pending/unsummarized (the Settings hint would promise
+	// summaries the drains never produce).
+	seed("v-lowbar", "pending", "")
+	markEvaluated(t, d, "v-lowbar", 3.0)
+	if _, err := d.Exec(
+		`INSERT INTO ct_rss_items (feed_id, item_key, title, fetched_at, feed_content, classify_status, summary_status)
+		 VALUES (?, 'v-fresh', 'v-fresh', ?, 'body', 'pending', 'pending')`, feedID, nowStr(),
+	); err != nil {
+		t.Fatalf("seed v-fresh: %v", err)
+	}
 
 	view, err := p.BuildView(context.Background(), d.DB, 0, noteID)
 	if err != nil {
@@ -663,8 +825,12 @@ func TestViewSummaryCountsAndDigest(t *testing.T) {
 	if !ok {
 		t.Fatalf("view type = %T", view)
 	}
-	// Invariants: summarized+unsummarized partition the non-disabled rows;
-	// pending_summarize counts only the queued ones.
+	if v.SummarizeMinPoints != defaultSummarizeMinPoints {
+		t.Errorf("view.summarize_min_points = %v, want the default %v", v.SummarizeMinPoints, defaultSummarizeMinPoints)
+	}
+	// Invariants: summarized+unsummarized partition the eligible
+	// non-disabled rows; pending_summarize counts only the eligible queued
+	// ones (v-lowbar and v-fresh are excluded by the gate).
 	if v.Counts.Summarized != 1 {
 		t.Errorf("counts.summarized = %d, want 1", v.Counts.Summarized)
 	}
@@ -681,6 +847,8 @@ func TestViewSummaryCountsAndDigest(t *testing.T) {
 	}
 	if it := byKey["v-done"]; it == nil || it.StructuredSummary == nil || len(it.StructuredSummary.WhatChanged) != 2 {
 		t.Errorf("v-done digest = %+v, want parsed stub summary", it)
+	} else if it.StructuredSummary.Title != "EU parliament approved the AI Act" {
+		t.Errorf("v-done headline = %q, want the factual title exposed for the card", it.StructuredSummary.Title)
 	}
 	if it := byKey["v-legacy"]; it == nil || it.StructuredSummary != nil || it.SummaryStatus != "" {
 		t.Errorf("v-legacy digest = %+v, want nil digest and legacy status", it)
@@ -696,7 +864,7 @@ func TestGetItemReturnsSummaryFields(t *testing.T) {
 		`INSERT INTO ct_rss_items (feed_id, item_key, title, fetched_at, feed_content,
 		 classify_status, summary_status, summary_json)
 		 VALUES (?, 'g1', 'Title', ?, 'Body.', 'done', 'done', ?)`, feedID, nowStr(),
-		`{"what_changed":["F: a"],"why":["F: b"],"implications":[]}`,
+		`{"title":"Commission fines three airlines for data breaches","what_changed":["F: a"],"why":["F: b"],"implications":[]}`,
 	)
 	if err != nil {
 		t.Fatalf("insert: %v", err)
@@ -715,19 +883,25 @@ func TestGetItemReturnsSummaryFields(t *testing.T) {
 		len(it.StructuredSummary.WhatChanged) != 1 || len(it.StructuredSummary.Why) != 1 {
 		t.Errorf("get_item summary fields = (%q, %+v)", it.SummaryStatus, it.StructuredSummary)
 	}
+	if it.StructuredSummary.Title != "Commission fines three airlines for data breaches" {
+		t.Errorf("get_item headline = %q, want the stored factual title", it.StructuredSummary.Title)
+	}
 }
 
 // TestSaveAsNoteBodyContainsDigest: saved notes embed the telegraph
-// summary as markdown (searchable + visible in the note body).
+// summary as markdown (searchable + visible in the note body). The heading
+// is the generated factual headline; the original feed title survives as a
+// meta line (provenance is never lost).
 func TestSaveAsNoteBodyContainsDigest(t *testing.T) {
-	js := `{"what_changed":["F: EU approved the AI Act"],"why":["Q: \"landmark\" — Parliament"],"implications":["F: fines up to 7% of turnover"]}`
-	body := saveAsNoteBody(&itemForSave{
-		Title:       "AI Act passes",
+	js := `{"title":"Commission fines three airlines over data breaches","what_changed":["F: EU approved the AI Act"],"why":["Q: \"landmark\" — Parliament"],"implications":["F: fines up to 7% of turnover"]}`
+	it := &itemForSave{
+		Title:       "You won't BELIEVE what the Commission just did!!!",
 		URL:         "https://example.com/ai-act",
 		FeedName:    "EU Wire",
 		SummaryJSON: js,
 		FullContent: "The full text.",
-	})
+	}
+	body := saveAsNoteBody(it)
 	for _, want := range []string{
 		"**Summary**", "*What has changed in reality?*", "F: EU approved the AI Act",
 		"Why has reality changed?", "F: fines up to 7% of turnover", "The full text.",
@@ -735,5 +909,24 @@ func TestSaveAsNoteBodyContainsDigest(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("note body missing %q:\n%s", want, body)
 		}
+	}
+	if !strings.HasPrefix(body, "# Commission fines three airlines over data breaches") {
+		t.Errorf("heading must be the factual headline, got:\n%s", body)
+	}
+	if !strings.Contains(body, "**Original title:** You won't BELIEVE what the Commission just did!!!") {
+		t.Errorf("original feed title must survive as a meta line:\n%s", body)
+	}
+	if savedNoteTitle(it) != "Commission fines three airlines over data breaches" {
+		t.Errorf("savedNoteTitle = %q, want the headline", savedNoteTitle(it))
+	}
+
+	// No headline stored (legacy summary) → the feed title stays the heading.
+	legacy := *it
+	legacy.SummaryJSON = `{"what_changed":["F: EU approved the AI Act"],"why":[],"implications":[]}`
+	if savedNoteTitle(&legacy) != legacy.Title {
+		t.Errorf("savedNoteTitle without a headline = %q, want the feed title", savedNoteTitle(&legacy))
+	}
+	if strings.Contains(saveAsNoteBody(&legacy), "Original title:") {
+		t.Errorf("no Original-title meta line without a headline:\n%s", saveAsNoteBody(&legacy))
 	}
 }

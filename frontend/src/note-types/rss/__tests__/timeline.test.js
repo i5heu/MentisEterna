@@ -5,8 +5,10 @@ import {
     formatEval,
     formatMillions,
     formatPoints,
+    headline,
     publishedLabel,
     sortItems,
+    summaryEligible,
 } from "../timeline.js";
 
 const item = (over = {}) => ({
@@ -210,5 +212,56 @@ describe("digestSections", () => {
             "Why has reality changed?",
             "What are the new implications?",
         ]);
+    });
+});
+
+describe("headline", () => {
+    test("generated factual title wins", () => {
+        expect(
+            headline({
+                title: "You won't BELIEVE this!!!",
+                structured_summary: { title: "Commission fines three airlines" },
+            }),
+        ).toBe("Commission fines three airlines");
+    });
+
+    test("falls back to the feed title without one", () => {
+        expect(headline({ title: "Feed title", structured_summary: { what_changed: ["F: a"] } })).toBe("Feed title");
+        expect(headline({ title: "Feed title", structured_summary: null })).toBe("Feed title");
+        expect(headline({})).toBe("");
+    });
+});
+
+describe("summaryEligible", () => {
+    const it = (over = {}) => ({
+        classify_status: "done",
+        evaluated: true,
+        points: 6,
+        ...over,
+    });
+
+    test("gate 0 or absent disables the gate", () => {
+        expect(summaryEligible(it({ classify_status: "pending" }), 0)).toBe(true);
+        expect(summaryEligible({ classify_status: "pending" }, undefined)).toBe(true);
+    });
+
+    test("classified above the bar is eligible", () => {
+        expect(summaryEligible(it({ points: 5 }), 5)).toBe(true);
+        expect(summaryEligible(it({ points: 6.2 }), 5)).toBe(true);
+    });
+
+    test("below the bar is not", () => {
+        expect(summaryEligible(it({ points: 4.9 }), 5)).toBe(false);
+        expect(summaryEligible(it({ points: 0 }), 5)).toBe(false);
+    });
+
+    test("unfinished classification has no relevance decision yet", () => {
+        expect(summaryEligible(it({ classify_status: "pending" }), 5)).toBe(false);
+        expect(summaryEligible(it({ classify_status: "queued" }), 5)).toBe(false);
+        expect(summaryEligible(it({ classify_status: "error" }), 5)).toBe(false);
+    });
+
+    test("legacy unevaluated rows are exempt (mirrors min_points)", () => {
+        expect(summaryEligible(it({ evaluated: false, points: 0 }), 5)).toBe(true);
     });
 });

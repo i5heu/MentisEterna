@@ -21,6 +21,12 @@ const (
 	// the body defines no `min_points:` rule. 0 disables points rejection.
 	defaultMinPoints = 2.0
 
+	// defaultSummarizeMinPoints is the relevance bar for the summarizer
+	// pass when the body defines no `summarize_min_points:` rule: only
+	// evaluated articles at/above it get an LLM digest (the upper half of
+	// the scale). 0 disables the gate — every article is summarized.
+	defaultSummarizeMinPoints = 5.0
+
 	// humansTermScale is the humans-affected total (in millions) that maps
 	// to humansTerm = 1.0 — roughly the living world population.
 	humansTermScale = 8000

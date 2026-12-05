@@ -94,7 +94,8 @@ type View struct {
 	Feeds        []FeedStatus   `json:"feeds"`
 	Prompt       *PromptRef     `json:"prompt"`
 	RulesWarning string         `json:"rules_warning"`
-	Batch        []ViewBatchJob `json:"batch"` // in-flight Mistral batch jobs (empty outside batch mode)
+	SummarizeMinPoints float64  `json:"summarize_min_points"` // effective relevance bar for the summarizer (0 = gate off)
+	Batch        []ViewBatchJob `json:"batch"`                 // in-flight Mistral batch jobs (empty outside batch mode)
 	Items        []ItemView     `json:"items"`
 	Rejected     []ItemView     `json:"rejected"`
 	Counts       ViewCounts     `json:"counts"`
@@ -124,17 +125,19 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 	rulesWarning := ""
 	threshold := cfg.RejectThreshold
 	minPoints := defaultMinPoints
+	summarizeMinPoints := defaultSummarizeMinPoints
 	rulesBody, err := noteBody(db, noteID)
 	if err == nil {
 		rules := parseRules(rulesBody)
 		threshold = rules.effectiveThreshold(cfg.RejectThreshold)
 		minPoints = rules.effectiveMinPoints()
+		summarizeMinPoints = rules.effectiveSummarizeMinPoints()
 		if len(rules.Warnings) > 0 {
 			rulesWarning = strings.Join(rules.Warnings, "; ")
 		}
 	}
 
-	items, rejected, counts, err := loadItems(db, noteID, threshold, minPoints, feeds, byID)
+	items, rejected, counts, err := loadItems(db, noteID, threshold, minPoints, summarizeMinPoints, feeds, byID)
 	if err != nil {
 		return nil, err
 	}
@@ -150,14 +153,15 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 	}
 
 	return &View{
-		Settings:     cfg,
-		Feeds:        feeds,
-		Prompt:       &prompt,
-		RulesWarning: rulesWarning,
-		Batch:        batch,
-		Items:        items,
-		Rejected:     rejected,
-		Counts:       counts,
+		Settings:           cfg,
+		Feeds:              feeds,
+		Prompt:             &prompt,
+		RulesWarning:        rulesWarning,
+		SummarizeMinPoints: summarizeMinPoints,
+		Batch:              batch,
+		Items:              items,
+		Rejected:           rejected,
+		Counts:             counts,
 	}, nil
 }
 
@@ -222,8 +226,10 @@ func loadFeedStatuses(db *sql.DB, noteID int64) ([]FeedStatus, error) {
 // loadItems loads non-rejected items, rejected items, and counts for a
 // reader. Rejection is computed: banned OR penalty >= threshold (0 disables
 // the penalty check) OR state='rejected' OR evaluated item below min_points
-// (0 disables the points check).
-func loadItems(db *sql.DB, noteID int64, threshold, minPoints float64, feeds []FeedStatus, byID map[int64]int) ([]ItemView, []ItemView, ViewCounts, error) {
+// (0 disables the points check). summarizeMinPoints gates the two
+// summarize-queue counts (pending/unsummarized) so they match what the
+// drains and the Summarize missing action will actually process.
+func loadItems(db *sql.DB, noteID int64, threshold, minPoints, summarizeMinPoints float64, feeds []FeedStatus, byID map[int64]int) ([]ItemView, []ItemView, ViewCounts, error) {
 	var counts ViewCounts
 	if len(feeds) == 0 {
 		return []ItemView{}, []ItemView{}, counts, nil
@@ -304,16 +310,22 @@ func loadItems(db *sql.DB, noteID int64, threshold, minPoints float64, feeds []F
 		case "done":
 			counts.Summarized++
 		case "pending":
-			counts.PendingSummarize++
-			counts.Unsummarized++
+			if summarizeEligible(it, summarizeMinPoints) {
+				counts.PendingSummarize++
+				counts.Unsummarized++
+			}
 		case "queued":
 			counts.QueuedSummarize++
 		case "disabled":
 			// auto_classify is off: summarization opted out entirely
 		default:
 			// '' (rows predating the summarizer) or errored runs — the
-			// "Summarize missing" action targets exactly these.
-			counts.Unsummarized++
+			// "Summarize missing" action targets exactly these (the
+			// relevance gate applies there too, so the count matches
+			// what the action can queue).
+			if summarizeEligible(it, summarizeMinPoints) {
+				counts.Unsummarized++
+			}
 		}
 
 		if rejectedItem(it, threshold, minPoints) {
@@ -349,6 +361,26 @@ func rejectedItem(it ItemView, threshold, minPoints float64) bool {
 		return true
 	}
 	return false
+}
+
+// summarizeEligible is the Go mirror of summarizeEligibleSQL: which articles
+// the summarizer drains (and the Summarize missing action) consider work.
+// Gate 0 = off (everything); otherwise the article needs a finished
+// classification (its relevance is known) and must be a legacy
+// non-evaluated row (exempt, like the min_points rejection exemption) or
+// score at/above the gate. Items awaiting/failed classification wait — no
+// relevance decision, no summary yet.
+func summarizeEligible(it ItemView, gate float64) bool {
+	if gate <= 0 {
+		return true
+	}
+	if it.ClassifyStatus != "done" {
+		return false
+	}
+	if !it.Evaluated {
+		return true
+	}
+	return it.Points >= gate
 }
 
 // parseTagsJSON decodes an item's tags_json column ([]string), tolerating

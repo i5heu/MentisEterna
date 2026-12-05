@@ -254,9 +254,12 @@ func submitClassifyBatch(db *sql.DB, noteID int64, promptRef PromptRef, prompt s
 	return submitBatch(db, noteID, batchKindClassify, bc, reqs, ids, promptRef.NoteID)
 }
 
-// submitSummarizeBatch queues every pending summary into one summarize job.
-// Items without article text are finished instantly (empty summary, same
-// as the direct drain) — no LLM call, no batch row.
+// submitSummarizeBatch queues every pending, summarize-eligible summary into
+// one summarize job. The reader's relevance gate (`summarize_min_points:`
+// body rule) applies exactly like in the direct drain — below-bar articles
+// are not submitted (and not charged). Items without article text are
+// finished instantly (empty summary, same as the direct drain) — no LLM
+// call, no batch row.
 func submitSummarizeBatch(db *sql.DB, noteID int64, bc *llm.BatchClient) (int, error) {
 	unlock := lockBatchNote(noteID)
 	defer unlock()
@@ -264,7 +267,11 @@ func submitSummarizeBatch(db *sql.DB, noteID int64, bc *llm.BatchClient) (int, e
 	if hasActiveBatchJob(db, noteID, batchKindSummarize) {
 		return 0, nil
 	}
-	items, err := loadPendingSummariesLimit(db, noteID, batchSubmitLimit)
+	// Contentless items complete instantly at any relevance — same as the
+	// direct drain, ungated: their digest is empty at any points value.
+	completeContentlessPending(db, noteID)
+	gate := summarizeGate(db, noteID)
+	items, err := loadPendingSummariesLimit(db, noteID, gate, batchSubmitLimit)
 	if err != nil {
 		return 0, err
 	}

@@ -68,9 +68,14 @@ function classifyJSON(n) {
     });
 }
 
-function summarizeJSON(n) {
-    // {"content": {question: [lines]}} — parsed by parseSummary (fuzzy keys).
+function summarizeJSON(n, articleTitle) {
+    // {"title": headline, "content": {question: [lines]}} — parsed by
+    // parseSummary (fuzzy keys). The headline embeds the original article
+    // title so card-title lookups keep matching after the headline swap.
     return JSON.stringify({
+        title: articleTitle
+            ? `Mock factual headline ${n}: ${articleTitle}`
+            : `Mock factual headline ${n}`,
         content: {
             "What has changed in reality?": [`F: Mock fact ${n} — the feed item described a concrete change`],
             "Why has reality changed?": [`O: Mock observation ${n} — economic driver — commission press release`],
@@ -84,7 +89,8 @@ function pickCompletion(messages) {
     const lower = text.toLowerCase();
     if (lower.includes("reply with the single word")) return "OK"; // inferencer test
     if (lower.includes("whathaschanged") || lower.includes("what has changed in reality")) {
-        return summarizeJSON(++counter.summarize);
+        const titleMatch = text.match(/Article title: (.+)/);
+        return summarizeJSON(++counter.summarize, titleMatch ? titleMatch[1].trim() : "");
     }
     if (lower.includes("significance")) return classifyJSON(++counter.classify);
     if (lower.includes("subtask")) {
