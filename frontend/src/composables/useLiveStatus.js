@@ -1,34 +1,13 @@
-import { ref } from "vue";
+import { liveConnected, liveLatency, liveLatencyDetail } from "../liveEvents.js";
 
-// Module-level singletons — one listener set per page lifetime.
-let _initialized = false;
-const wsConnected = ref(false);
-const wsLatency = ref(null);
-const wsLatencyDetail = ref(null);
-
-function onLiveStatus(event) {
-    wsConnected.value = !!event.detail.connected;
-    if (!event.detail.connected && !event.detail.connecting) {
-        wsLatency.value = null;
-        wsLatencyDetail.value = null;
-    }
-}
-
-function onLiveLatency(event) {
-    wsLatency.value = event.detail.ms;
-    wsLatencyDetail.value = event.detail;
-}
-
+// Thin compatibility shim: the live status refs now come straight from the
+// live event bus (liveEvents.js owns the connection), so every view shares
+// one reactive truth — no window events, no listener bookkeeping. The
+// historical ws* names are kept: templates bind them directly.
 export function useLiveStatus() {
-    if (!_initialized) {
-        _initialized = true;
-        window.addEventListener("live:status", onLiveStatus);
-        window.addEventListener("live:latency", onLiveLatency);
-    }
-
     return {
-        wsConnected,
-        wsLatency,
-        wsLatencyDetail,
+        wsConnected: liveConnected,
+        wsLatency: liveLatency,
+        wsLatencyDetail: liveLatencyDetail,
     };
 }

@@ -15,9 +15,10 @@ import (
 // page in a NEW TAB, and that tab is what the instance redirects here (to
 // the app origin + /oauth/mastodon/callback) with ?code=…&state=…; the
 // browser carries the app's session cookie, so the route is protected like
-// every other one. Success renders a small dark completion page in this tab
-// (the original tab polls for the stored token and refreshes itself);
-// failures render an error page the same way.
+// every other one. Success broadcasts notes.changed (reason
+// oauth_completed) so the original tab refreshes itself over the live
+// event stream — no polling — and renders a small dark completion page in
+// this tab; failures render an error page the same way.
 func (s *Server) handleMastodonOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
@@ -38,6 +39,9 @@ func (s *Server) handleMastodonOAuthCallback(w http.ResponseWriter, r *http.Requ
 			ferr = err
 			break
 		}
+		// The original tab learns about the stored token through this
+		// broadcast (notes.changed, reason oauth_completed) — no polling.
+		s.notifyNotesChanged("oauth_completed", res.NoteID)
 		s.serveOAuthDonePage(w, res.NoteID, res.Account)
 		return
 	}

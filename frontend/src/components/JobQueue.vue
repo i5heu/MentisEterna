@@ -152,6 +152,11 @@
 import { ref, onMounted, onUnmounted } from "vue";
 import { fetchJobs, retryJob, cancelJob } from "../api.js";
 import {
+    onJobChanged,
+    onJobProgress,
+    onLiveReady,
+} from "../liveEvents.js";
+import {
     statusIcon,
     progressPercent,
     canCancel,
@@ -215,25 +220,26 @@ function scheduleLoad() {
     }, 100);
 }
 
-function onLiveMessage(event) {
-    const type = event?.detail?.type;
-    if (type === "jobs.progress") {
-        // Fold the progress event into the running row without a
-        // refetch — keeps live progress buttery smooth.
-        mergeProgress(runs.value, event.detail.job);
-        return;
-    }
-    if (type !== "jobs.changed" && type !== "live.ready") return;
-    scheduleLoad();
-}
+// Event-driven refresh: progress events fold into the running row without
+// a refetch (buttery smooth), lifecycle events and connection (re)establish
+// trigger the debounced reload. No polling — the bus guarantees delivery.
+const liveOffs = [];
 
 onMounted(() => {
     load();
-    window.addEventListener("live:message", onLiveMessage);
+    liveOffs.push(
+        onJobProgress((msg) => {
+            mergeProgress(runs.value, msg.job);
+        }),
+    );
+    liveOffs.push(onJobChanged(scheduleLoad));
+    liveOffs.push(onLiveReady(scheduleLoad));
 });
 
 onUnmounted(() => {
-    window.removeEventListener("live:message", onLiveMessage);
+    while (liveOffs.length) {
+        liveOffs.pop()();
+    }
     if (loadTimer) {
         window.clearTimeout(loadTimer);
         loadTimer = null;

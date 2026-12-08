@@ -1225,8 +1225,8 @@ import {
     fetchTags,
     generateAutoTags,
     pluginActionV2,
-    sendLiveMessage,
 } from "../api.js";
+import { sendLiveMessage } from "../liveEvents.js";
 import NoteTypeRenderer from "../components/NoteTypeRenderer.vue";
 import NoteAttachments from "../components/NoteAttachments.vue";
 import ShortcutHint from "../components/ShortcutHint.vue";

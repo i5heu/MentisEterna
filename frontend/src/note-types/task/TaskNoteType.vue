@@ -316,10 +316,11 @@
 </template>
 
 <script setup>
-import { ref, watch, computed, onMounted, onBeforeUnmount } from "vue";
+import { ref, watch, computed, onBeforeUnmount } from "vue";
 import { usePluginAction } from "../shared/usePluginAction.js";
 import { useTaskEventBus } from "../shared/useTaskEventBus.js";
-import { fetchJobs, fetchNote } from "../../api.js";
+import { fetchNote } from "../../api.js";
+import { liveSeq, subscribeEvents } from "../../liveEvents.js";
 
 const props = defineProps({
     note: { type: Object, default: null },
@@ -347,7 +348,8 @@ const { execute: execGenerateSubtasks } = usePluginAction(() => props.token);
 const generating = ref(false);
 const generateError = ref("");
 let pendingRunID = null;
-let runPollTimer = 0;
+let offJobWatch = null;
+let runWatchdogTimer = 0;
 
 const { emitStatusChange, onStatusChange, emitSubtaskChange } =
     useTaskEventBus();
@@ -534,11 +536,15 @@ function removeSubtask(idx) {
 async function generateSubTasks() {
     if (!props.note?.id || generating.value) return;
     generateError.value = "";
+    // Capture the event-stream position BEFORE the action: the completion
+    // event can land before this POST resolves, and the bus replays exactly
+    // the events after this seq to the late subscriber — no poll needed.
+    const preSeq = liveSeq();
     try {
         const result = await execGenerateSubtasks(props.note.id, "generate_subtasks", {});
         pendingRunID = result?.job_run_id ?? null;
         generating.value = true;
-        startRunPoll(pendingRunID);
+        watchRun(pendingRunID, preSeq);
     } catch (e) {
         generateError.value = e?.message || "Failed to start subtask generation";
     }
@@ -560,57 +566,61 @@ function settleRun(job) {
     }
 }
 
-function onJobsChanged(event) {
-    const detail = event?.detail;
-    if (!detail || detail.type !== "jobs.changed" || !pendingRunID) return;
-    const job = detail.job;
-    if (!job || job.run_id !== pendingRunID) return;
-    stopRunPoll();
-    settleRun(job);
-}
-
-// HTTP fallback for the post-action refresh: the ws broadcast is
-// best-effort — a reconnecting socket can drop the single jobs.changed
-// event for this run and leave the button spinning forever. Poll GET /jobs
-// (bounded) until the run reaches a terminal state so completion is always
-// observed; whichever path sees it first wins, the other becomes a no-op.
-function stopRunPoll() {
-    if (runPollTimer) {
-        window.clearInterval(runPollTimer);
-        runPollTimer = 0;
+// Event-driven completion watch: subscribe to jobs.changed from the action's
+// event-stream position. The bus replays the completion event even when the
+// job finished before the action POST resolved (the old race), and the
+// reliable replay log covers a reconnecting connection — no HTTP fallback
+// poll is needed anymore. A watchdog timer bounds the spinner in case the
+// stream stays silent (server gone).
+function stopRunWatch() {
+    if (runWatchdogTimer) {
+        window.clearTimeout(runWatchdogTimer);
+        runWatchdogTimer = 0;
+    }
+    if (offJobWatch) {
+        offJobWatch();
+        offJobWatch = null;
     }
 }
 
-function startRunPoll(runID) {
-    stopRunPoll();
+function watchRun(runID, sinceSeq) {
+    stopRunWatch();
     if (!runID) return;
-    const deadline = Date.now() + 90_000;
-    runPollTimer = window.setInterval(async () => {
-        if (pendingRunID !== runID) {
-            stopRunPoll();
-            return;
+    let off = null;
+    const teardown = () => {
+        if (off) {
+            off();
+            off = null;
         }
-        if (Date.now() > deadline) {
-            stopRunPoll();
+        offJobWatch = null;
+        if (runWatchdogTimer) {
+            window.clearTimeout(runWatchdogTimer);
+            runWatchdogTimer = 0;
+        }
+    };
+    off = subscribeEvents(
+        ["jobs.changed"],
+        (msg) => {
+            const job = msg.job;
+            if (!job || job.run_id !== runID) return;
+            // The completion may be a REPLAYED event delivered synchronously
+            // inside subscribeEvents — before `off` exists — so the teardown
+            // must work in both positions.
+            teardown();
+            settleRun(job);
+        },
+        { sinceSeq },
+    );
+    offJobWatch = teardown;
+    runWatchdogTimer = window.setTimeout(() => {
+        runWatchdogTimer = 0;
+        if (pendingRunID === runID) {
+            teardown();
+            pendingRunID = null;
             generating.value = false;
             generateError.value = "Subtask generation timed out";
-            return;
         }
-        try {
-            const data = await fetchJobs(props.token);
-            // GET /jobs runs carry "id" (the ws RunEvent carries "run_id") —
-            // match either so this fallback never misses a completed run.
-            const job = (data?.runs || []).find(
-                (r) => (r.id ?? r.run_id) === runID,
-            );
-            if (job && ["done", "errored", "cancelled"].includes(job.status)) {
-                stopRunPoll();
-                settleRun(job);
-            }
-        } catch {
-            // transient network hiccup — the next tick retries
-        }
-    }, 2000);
+    }, 90_000);
 }
 
 async function refreshGeneratedSubtasks() {
@@ -715,11 +725,7 @@ const unsubStatus = onStatusChange((noteId, status) => {
 });
 
 onBeforeUnmount(unsubStatus);
-onMounted(() => window.addEventListener("live:message", onJobsChanged));
-onBeforeUnmount(() => {
-    window.removeEventListener("live:message", onJobsChanged);
-    stopRunPoll();
-});
+onBeforeUnmount(stopRunWatch);
 </script>
 
 <style scoped>

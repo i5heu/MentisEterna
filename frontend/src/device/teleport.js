@@ -1,18 +1,24 @@
 // DeviceTeleport — the logical E2E "DataChannel" carried over the server's
-// same-user websocket relay. All teleport frames are AES-GCM ciphertext
+// same-user live relay. All teleport frames are AES-GCM ciphertext
 // (opaque to the relay server), keyed per-pairing via ECDH-derived session
 // keys. Pairing itself is a mutual-consent handshake over the same relay:
 // the scanner sends a signed pair.request to the target device; the target
 // shows a confirmation prompt and replies pair.response; only on accept do
 // BOTH sides persist each other as peers (bidirectional).
 //
-// Imports sendLiveMessage from ../api.js; api.js dynamically imports this
-// module to forward inbound device.msg frames (no static cycle). Inbound
-// frames also arrive via window "live:message" events for views that want
-// the raw stream (presence).
+// Inbound frames arrive through the live event bus (liveEvents.js): this
+// module subscribes once at load (it is part of the app shell — App.vue
+// hosts the pairing/teleport modals), so reassembly and pairing
+// confirmations work from any view. Outbound frames go through
+// sendLiveMessage; views that want the raw presence stream subscribe with
+// onDevicePresence.
 
 import { ref } from "vue";
-import { sendLiveMessage } from "../api.js";
+import {
+    onDeviceMsg,
+    onDeviceStatus,
+    sendLiveMessage,
+} from "../liveEvents.js";
 import {
     b64ToBuf,
     bufToB64,
@@ -150,9 +156,9 @@ function waitForStatus(clientMsgId, timeoutMs = STATUS_TIMEOUT_MS) {
 }
 
 /**
- * Inbound device.status frame (see api.js forwarder). Resolves the waiting
- * sender for "delivered"/"queued" and rejects it on "refused" (unknown
- * device, cross-user target, queue full, offline pairing target).
+ * Inbound device.status frame (relayed through the live event bus). Resolves
+ * the waiting sender for "delivered"/"queued" and rejects it on "refused"
+ * (unknown device, cross-user target, queue full, offline pairing target).
  */
 export function handleDeviceStatus(payload) {
     if (!payload || payload.type !== "device.status" || !payload.client_msg_id) {
@@ -650,3 +656,20 @@ async function dispatchDeviceMsg(payload) {
     }
     return null;
 }
+
+// ---------------------------------------------------------------------------
+// Bus subscriptions — the single inbound forwarder for the device channel
+// ---------------------------------------------------------------------------
+
+// Registered once at module load: every relayed device.msg is processed (and
+// its queue row acked) no matter which view is open, exactly like the old
+// api.js forwarder. Processing errors are swallowed per frame; the queue
+// redelivery is idempotent and a lost ack only causes a harmless duplicate.
+onDeviceMsg((payload) => {
+    handleDeviceMsg(payload).catch(() => {});
+});
+
+// Per-message outcomes for our own sends (delivered / queued / refused) —
+// resolves the waiting senders registered in pendingStatuses.
+onDeviceStatus(handleDeviceStatus);
+

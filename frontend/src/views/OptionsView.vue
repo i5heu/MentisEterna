@@ -1247,6 +1247,7 @@ import {
     pairingState,
     sendPairRequest,
 } from "../device/teleport.js";
+import { onJobChanged, onLiveReady } from "../liveEvents.js";
 import { useKeyboardShortcuts } from "../composables/useKeyboardShortcuts.js";
 import { notesShortcutHelpItems } from "../shortcutCatalog.js";
 import { useAdminAction } from "../composables/useAdminAction.js";
@@ -1680,6 +1681,7 @@ async function fetchStats() {
 // --- Job system stats ---
 const jobStats = ref(null);
 let jobStatsTimer = null;
+const liveOffs = [];
 
 async function loadJobStats() {
     try {
@@ -1689,9 +1691,10 @@ async function loadJobStats() {
     }
 }
 
-function onJobLiveMessage(event) {
-    const type = event?.detail?.type;
-    if (type !== "jobs.changed" && type !== "live.ready") return;
+// Event-driven job-stats refresh: lifecycle events and connection
+// (re)establish trigger the debounced reload — no polling, the bus
+// guarantees delivery.
+function scheduleJobStats() {
     if (jobStatsTimer) return;
     jobStatsTimer = window.setTimeout(() => {
         jobStatsTimer = null;
@@ -1701,7 +1704,8 @@ function onJobLiveMessage(event) {
 
 onMounted(async () => {
     loadJobStats();
-    window.addEventListener("live:message", onJobLiveMessage);
+    liveOffs.push(onJobChanged(scheduleJobStats));
+    liveOffs.push(onLiveReady(scheduleJobStats));
     fetchStats();
     try {
         const me = await getOrCreateDevice();
@@ -1713,7 +1717,9 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-    window.removeEventListener("live:message", onJobLiveMessage);
+    while (liveOffs.length) {
+        liveOffs.pop()();
+    }
     if (jobStatsTimer) {
         window.clearTimeout(jobStatsTimer);
         jobStatsTimer = null;

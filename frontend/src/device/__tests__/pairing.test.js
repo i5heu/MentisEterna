@@ -30,10 +30,15 @@ import {
     respondToPairRequest,
     sendPairRequest,
 } from "../teleport.js";
-import { sendLiveMessage } from "../../api.js";
+import { sendLiveMessage } from "../../liveEvents.js";
 
-jest.mock("../../api.js", () => ({
+// teleport.js subscribes to inbound frames through the bus at module load;
+// the mock keeps those subscriptions inert (no real connection exists in
+// the jest env) while capturing every outbound envelope.
+jest.mock("../../liveEvents.js", () => ({
     sendLiveMessage: jest.fn(),
+    onDeviceMsg: jest.fn(() => () => {}),
+    onDeviceStatus: jest.fn(() => () => {}),
 }));
 
 function lastSent() {

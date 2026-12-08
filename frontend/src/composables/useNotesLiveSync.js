@@ -1,4 +1,10 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+    onEditBody,
+    onEditSync,
+    onLiveReady,
+    onNotesChanged,
+} from "../liveEvents.js";
 
 const deviceId =
     typeof crypto !== "undefined" && crypto.randomUUID
@@ -40,6 +46,7 @@ export function useNotesLiveSync({
     let liveRefreshSelectedRequested = false;
     let liveRefreshThreadRequested = false;
     let presenceTimer = null;
+    const offs = [];
     let editBodySendTimer = null;
     let lastEditBodySent = {};
 
@@ -148,50 +155,51 @@ export function useNotesLiveSync({
         }
     }
 
-    function onLiveMessage(event) {
-        const detail = event?.detail;
-        if (!detail?.type) return;
-
+    // Typed live-event subscriptions: the bus fans out only what this
+    // composable asked for, and presence stays TTL-pruned (the sweep timer
+    // below only ages out stale entries — all updates are event-driven).
+    function handleEditSync(detail) {
         prunePresence();
-
-        if (detail.type === "edit.sync") {
-            const noteID = Number(detail.note_id);
-            if (noteID > 0) {
-                if (detail.editing) {
-                    presence.value[String(noteID)] = {
-                        editing: true,
-                        device_id: detail.device_id || "",
-                        ts: Date.now(),
-                    };
-                } else {
-                    presence.value[String(noteID)] = undefined;
-                }
+        const noteID = Number(detail.note_id);
+        if (noteID > 0) {
+            if (detail.editing) {
+                presence.value[String(noteID)] = {
+                    editing: true,
+                    device_id: detail.device_id || "",
+                    ts: Date.now(),
+                };
+            } else {
+                presence.value[String(noteID)] = undefined;
             }
-            return;
         }
+    }
 
-        if (detail.type === "edit.body") {
-            const noteID = Number(detail.note_id);
-            if (noteID > 0) {
-                applyRemoteBody(
-                    noteID,
-                    typeof detail.body === "string" ? detail.body : "",
-                    detail.device_id || "",
-                );
-            }
-            return;
+    function handleEditBody(detail) {
+        const noteID = Number(detail.note_id);
+        if (noteID > 0) {
+            applyRemoteBody(
+                noteID,
+                typeof detail.body === "string" ? detail.body : "",
+                detail.device_id || "",
+            );
         }
+    }
 
-        if (detail.type === "live.ready") {
-            scheduleLiveRefresh({
-                full: true,
-                selected: Boolean(selected.value?.id),
-                thread: Boolean(threadNote.value?.id),
-            });
-            return;
-        }
+    function handleLiveReady(detail) {
+        // synced: the page kept its state and any missed events were
+        // replayed into the notes.changed handler — nothing to refetch.
+        // !synced (fresh page or resync after an unreplayable gap): the
+        // classic full refresh.
+        if (detail?.synced) return;
+        scheduleLiveRefresh({
+            full: true,
+            selected: Boolean(selected.value?.id),
+            thread: Boolean(threadNote.value?.id),
+        });
+    }
 
-        if (detail.type !== "notes.changed") return;
+    function handleNotesChanged(detail) {
+        prunePresence();
 
         if (
             detail.reason === "inline_upload_resolved" &&
@@ -230,12 +238,20 @@ export function useNotesLiveSync({
     });
 
     onMounted(() => {
-        window.addEventListener("live:message", onLiveMessage);
+        offs.push(onEditSync(handleEditSync));
+        offs.push(onEditBody(handleEditBody));
+        offs.push(onLiveReady(handleLiveReady));
+        offs.push(onNotesChanged(handleNotesChanged));
+        // Presence TTL sweep: a device that dies mid-edit never sends its
+        // edit.sync(false) frame, so stale "editing elsewhere" banners must
+        // age out on a timer (pure UI hygiene — no network).
         presenceTimer = window.setInterval(prunePresence, 10000);
     });
 
     onUnmounted(() => {
-        window.removeEventListener("live:message", onLiveMessage);
+        while (offs.length) {
+            offs.pop()();
+        }
         if (editBodySendTimer) {
             clearTimeout(editBodySendTimer);
             editBodySendTimer = null;

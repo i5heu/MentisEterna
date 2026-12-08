@@ -228,6 +228,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { fetchNote } from "../../api.js";
 import { usePluginAction } from "../shared/usePluginAction.js";
+import { liveSeq, onJobChanged, subscribeEvents } from "../../liveEvents.js";
 import { redirectBaseMismatch } from "./oauth.js";
 import { notifHref, safeHref } from "./url.js";
 
@@ -418,14 +419,22 @@ const actionError = computed(() => testActionError.value?.message || "");
 const tabOrigin = window.location.origin;
 const oauthBounceTarget = ref(null);
 
-// The login-poll: after the authorize tab is opened we watch for the
-// token the callback route stores, then refresh this tab's view.
-let oauthPollTimer = null;
+// The login wait: after the authorize tab is opened, the callback route
+// finishes the login server-side, shows a completion page in that tab, and
+// broadcasts notes.changed (reason oauth_completed) — THIS tab refreshes
+// itself from that event, no polling. A watchdog timer bounds the wait in
+// case the callback never happens (tab closed, instance never bounced).
+let offOAuthWatch = null;
+let oauthWatchdogTimer = 0;
 
-function stopOAuthPoll() {
-    if (oauthPollTimer !== null) {
-        clearInterval(oauthPollTimer);
-        oauthPollTimer = null;
+function stopOAuthWatch() {
+    if (oauthWatchdogTimer) {
+        window.clearTimeout(oauthWatchdogTimer);
+        oauthWatchdogTimer = 0;
+    }
+    if (offOAuthWatch) {
+        offOAuthWatch();
+        offOAuthWatch = null;
     }
     oauthWaiting.value = false;
 }
@@ -436,11 +445,14 @@ function stopOAuthPoll() {
 // was opened on — is passed as redirect_base, so the instance always bounces
 // the browser back to the URL the user actually uses, never a hardcoded
 // host). The callback tab finishes the login server-side and shows a
-// completion page; THIS tab polls until the token lands, then re-renders.
+// completion page; THIS tab learns the token through the notes.changed
+// broadcast and re-renders.
 async function doOAuthLogin() {
     if (oauthWaiting.value) return;
     if (!draft.instance) return;
     oauthBounceTarget.value = null;
+    const noteID = Number(props.note.id);
+    const preSeq = liveSeq();
     let res;
     try {
         res = await executeAction(props.note.id, "start_oauth", {
@@ -460,25 +472,58 @@ async function doOAuthLogin() {
     );
     oauthWaiting.value = true;
     window.open(res.authorize_url, "_blank", "noopener");
-    const startedAt = Date.now();
-    oauthPollTimer = setInterval(async () => {
-        if (Date.now() - startedAt > 5 * 60 * 1000) {
-            stopOAuthPoll();
-            return;
+    let off = null;
+    const teardown = () => {
+        if (off) {
+            off();
+            off = null;
         }
-        try {
-            const fresh = await fetchNote(props.token, props.note.id);
-            if (fresh?.plugin?.config?.access_token_set) {
-                stopOAuthPoll();
-                await refreshView();
-            }
-        } catch {
-            /* transient fetch problems — keep polling */
+        offOAuthWatch = null;
+        if (oauthWatchdogTimer) {
+            window.clearTimeout(oauthWatchdogTimer);
+            oauthWatchdogTimer = 0;
         }
-    }, 1000);
+        oauthWaiting.value = false;
+    };
+    // sinceSeq covers the (unlikely) case of the callback completing before
+    // the start_oauth POST even resolved — the replayed event may arrive
+    // synchronously inside subscribeEvents, before `off` exists; live events
+    // cover the normal flow.
+    off = subscribeEvents(
+        ["notes.changed"],
+        (msg) => {
+            const ids = Array.isArray(msg.note_ids) ? msg.note_ids : [];
+            if (!ids.some((id) => Number(id) === noteID)) return;
+            teardown();
+            refreshView();
+        },
+        { sinceSeq: preSeq },
+    );
+    offOAuthWatch = teardown;
+    oauthWatchdogTimer = window.setTimeout(teardown, 5 * 60 * 1000);
 }
 
-onBeforeUnmount(stopOAuthPoll);
+// The notifications timeline stays fresh without any interaction: when the
+// mastodon cron job (refresh_notifications) or any user-triggered refresh
+// completes, the new view is fetched and rendered.
+const offNotificationsJob = onJobChanged((msg) => {
+    const job = msg.job;
+    if (
+        !job ||
+        job.plugin_id !== "mastodon" ||
+        job.job_name !== "refresh_notifications"
+    ) {
+        return;
+    }
+    if (job.status === "done") {
+        refreshView();
+    }
+});
+
+onBeforeUnmount(() => {
+    stopOAuthWatch();
+    offNotificationsJob();
+});
 
 async function doTestConnection() {
     testResult.value = null;

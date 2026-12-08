@@ -1,73 +1,42 @@
 import { jest } from "@jest/globals";
 
-// Widget test for the useLiveStatus composable: a thin window-event →
-// reactive-ref bridge. We mock `window` and dispatch synthetic `{ detail }`
-// objects through the captured listeners — no DOM needed.
-//
-// `_initialized` is a module-level singleton, so each test gets a FRESH module
-// via `jest.resetModules()` + lazy `require` (babel hoists static imports).
+// The composable is a thin shim over the live event bus's status refs — the
+// historical ws* names are kept because templates bind them directly. The
+// bus is a module-level singleton, so each test gets a FRESH module pair
+// (composable + mocked bus) via jest.resetModules() + lazy `require` — both
+// required within the same reset window so they share one mock instance.
+
+jest.mock("../liveEvents.js", () => ({
+    liveConnected: { value: false },
+    liveLatency: { value: null },
+    liveLatencyDetail: { value: null },
+}));
+
+function fresh() {
+    jest.resetModules();
+    return {
+        composable: require("../composables/useLiveStatus.js"),
+        bus: require("../liveEvents.js"),
+    };
+}
 
 describe("useLiveStatus", () => {
-    let listeners;
+    test("re-exports the bus status refs under the historical ws* names", () => {
+        const { composable, bus } = fresh();
+        const { wsConnected, wsLatency, wsLatencyDetail } =
+            composable.useLiveStatus();
 
-    function fresh() {
-        listeners = {};
-        global.window = {
-            addEventListener: jest.fn((type, cb) => {
-                listeners[type] = cb;
-            }),
-            removeEventListener: jest.fn(),
-        };
-        jest.resetModules();
-        return require("../composables/useLiveStatus.js");
-    }
-
-    function dispatchLiveStatus(detail) {
-        listeners["live:status"]({ detail });
-    }
-
-    function dispatchLiveLatency(detail) {
-        listeners["live:latency"]({ detail });
-    }
-
-    test("registers live:status and live:latency listeners exactly once", () => {
-        const { useLiveStatus } = fresh();
-        useLiveStatus();
-        useLiveStatus();
-        useLiveStatus();
-
-        expect(global.window.addEventListener).toHaveBeenCalledTimes(2);
-        const types = global.window.addEventListener.mock.calls.map((c) => c[0]);
-        expect(types).toEqual(["live:status", "live:latency"]);
+        expect(wsConnected).toBe(bus.liveConnected);
+        expect(wsLatency).toBe(bus.liveLatency);
+        expect(wsLatencyDetail).toBe(bus.liveLatencyDetail);
     });
 
-    test("live:status connected sets wsConnected", () => {
-        const { useLiveStatus } = fresh();
-        const { wsConnected } = useLiveStatus();
-
-        dispatchLiveStatus({ connected: true, connecting: false });
-        expect(wsConnected.value).toBe(true);
-    });
-
-    test("live:status disconnected clears latency details", () => {
-        const { useLiveStatus } = fresh();
-        const { wsConnected, wsLatency, wsLatencyDetail } = useLiveStatus();
-
-        dispatchLiveLatency({ ms: 12.5, extra: 1 });
-        expect(wsLatency.value).toBe(12.5);
-
-        dispatchLiveStatus({ connected: false, connecting: false });
-        expect(wsConnected.value).toBe(false);
-        expect(wsLatency.value).toBeNull();
-        expect(wsLatencyDetail.value).toBeNull();
-    });
-
-    test("live:latency sets wsLatency and wsLatencyDetail", () => {
-        const { useLiveStatus } = fresh();
-        const { wsLatency, wsLatencyDetail } = useLiveStatus();
-
-        dispatchLiveLatency({ ms: 12.5, foo: "bar" });
-        expect(wsLatency.value).toBe(12.5);
-        expect(wsLatencyDetail.value).toEqual({ ms: 12.5, foo: "bar" });
+    test("every call returns the same shared refs (one truth per page)", () => {
+        const { composable } = fresh();
+        const a = composable.useLiveStatus();
+        const b = composable.useLiveStatus();
+        expect(a.wsConnected).toBe(b.wsConnected);
+        expect(a.wsLatency).toBe(b.wsLatency);
+        expect(a.wsLatencyDetail).toBe(b.wsLatencyDetail);
     });
 });

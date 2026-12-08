@@ -32,6 +32,13 @@ func init() {
 	}
 }
 
+// SetAllowPrivateHostsForTest flips the dial-guard seam for cross-package
+// tests (internal/server serves its mock instance from an httptest listener
+// on 127.0.0.1). Production code never calls it.
+func SetAllowPrivateHostsForTest(v bool) {
+	allowPrivateHosts = v
+}
+
 const (
 	apiBodyLimit    = 2 << 20 // 2 MiB response cap
 	apiUserAgent    = "MentisEternaMastodon/1.0"

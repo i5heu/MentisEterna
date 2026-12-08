@@ -232,7 +232,7 @@ Tunnel (client side): `go test ./internal/mcptunnel/` and
 | `pkg/notetype/gridfinity/` | `gridfinity` | Singleton overview dashboard aggregating **all** `want` notes (reads `ct_want_config`/`ct_want_log` directly, like recipe_overview reads recipe tables): per-item urge stats + metrics, summary totals (known values only); search/filter/sort happen client-side (`frontend/src/note-types/gridfinity/dashboard.js`, pure + unit-tested) | ViewBuilder |
 | `pkg/notetype/llminferencer/` | `llm_inferencer` | The app's single LLM inference provider note (singleton: OpenRouter / Mistral / any OpenAI-compatible endpoint) with big/middle/small/tiny tier models and usage mappings (`{tier}`/`{model}`/`{local: true}` pin to config.toml); write-only API key; `ResolveChat(db, usage)` resolves globally, falling back to config.toml (the per-usage system defaults are shown in the view); also owns the app-wide **LLM call statistics ledger** (`ct_llm_inferencer_stats`: per-call tokens/routing/model/latency/errors — 90-day retention cron, `clear_stats` action, aggregates + local↔remote split in the view) — see [docs/LLMInferencer.md](docs/LLMInferencer.md) §6 | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CallStatsRecorder, CronJobs |
 | `pkg/notetype/rss/` | `rss` (+ marker type `rss_prompt`) | RSS reader: fetch + full-content extraction + LLM significance evaluation (significance / negativity / personal relevance / humans affected → **0–10 ranking points**) and a telegraph F/O/Q **summarizer** pass (what changed / why / implications, shown on cards); ban words / penalty points / `min_points` / `weights` rules typed in the reader note's body; points-ranked timeline, rejected bucket, `reclassify_all` / `evaluate_missing` / `summarize_missing`) — see [docs/RSSReader.md](docs/RSSReader.md) | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, JobEnqueuer, ProgressReporter, CronJobs — see [docs/RSSReader.md](docs/RSSReader.md) |
-| `pkg/notetype/mastodon/` | `mastodon` | Minimal Mastodon client (singleton, opened by the app logo): post statuses + read notifications, nothing more. Login is OAuth-ONLY — the authorization-code flow (`start_oauth` action → instance authorize page opened in a **new tab** → `GET /oauth/mastodon/callback` finishes server-side and renders a completion page in that tab while the original tab polls for the token). The stored token never appears in any config payload (the config carries no token field at all); the `clear_token` action ("Disconnect") removes it. Config also holds the notification poll interval and the customizable app identity (`client_name`/`client_website` — the "via <name>" attribution under posts). Notifications are persisted in `ct_mastodon_notifications` (pre-flattened to plain text — never rendered as HTML), kept fresh by the `refresh_notifications` cron + action; `post_status` / `test_connection` actions. Outbound calls go through the same SSRF dial guard as RSS (`MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS=1` escape hatch). | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CronJobs |
+| `pkg/notetype/mastodon/` | `mastodon` | Minimal Mastodon client (singleton, opened by the app logo): post statuses + read notifications, nothing more. Login is OAuth-ONLY — the authorization-code flow (`start_oauth` action → instance authorize page opened in a **new tab** → `GET /oauth/mastodon/callback` finishes server-side and renders a completion page in that tab while the original tab refreshes from the `notes.changed` broadcast with reason `oauth_completed` — no polling). The stored token never appears in any config payload (the config carries no token field at all); the `clear_token` action ("Disconnect") removes it. Config also holds the notification poll interval and the customizable app identity (`client_name`/`client_website` — the "via <name>" attribution under posts). Notifications are persisted in `ct_mastodon_notifications` (pre-flattened to plain text — never rendered as HTML), kept fresh by the `refresh_notifications` cron + action; `post_status` / `test_connection` actions. Outbound calls go through the same SSRF dial guard as RSS (`MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS=1` escape hatch). | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CronJobs |
 
 ## RSS Reader
 
@@ -376,7 +376,10 @@ still works on both views).
   in `ct_mastodon_oauth` (10-min TTL), and returns the instance's
   `/oauth/authorize` URL **plus `redirect_base` — the origin it actually
   registered as the bounce URL** — which the frontend opens in a **NEW TAB**
-  (`window.open`) and then polls `fetchNote` (1 s interval) for the token.
+  (`window.open`); the original tab learns the stored token from the
+callback's `notes.changed` broadcast (reason `oauth_completed`) — a
+subscription with `sinceSeq` captured before the action, plus a 5-minute
+watchdog, no polling.
   The settings panel compares `redirect_base` with the tab origin
   (`redirectBaseMismatch` in `frontend/src/note-types/mastodon/oauth.js`) and
   warns when they differ — the classic case is a `public_base_url` missing
@@ -393,8 +396,10 @@ still works on both views).
   (`POST /oauth/token`), stores the token (existing `poll_minutes`
   survive), caches the account, consumes the state row, and the route
   renders a small dark **completion page** in the OAuth tab ("Logged in as
-  @acct — you can close this tab"); the original tab's poll then flips
-  `configured` and the settings panel yields to the client view.
+  @acct — you can close this tab"); the route also broadcasts
+  `notes.changed` (reason `oauth_completed`) so the original tab's
+  subscription flips `configured` and the settings panel yields to the
+  client view.
   Failures render a dark error page with a back-link to the note. The
   callback arrives as a CROSS-SITE redirect (instance → app), so the auth
   cookie must be `SameSite=Lax` — a `Strict` cookie is withheld on that
@@ -429,7 +434,8 @@ httptest mock instance for actions/oauth/cron), `go test
 page). E2E: `frontend/scripts/e2e/specs/mastodon.mjs` against
 `frontend/scripts/e2e/lib/mockmastodon.mjs` (the full OAuth round-trip in
 a new tab: the mock instance auto-consents on `/oauth/authorize`, the
-popup asserts the completion page, the original tab asserts the poll).
+popup asserts the completion page, the original tab asserts the
+event-driven pickup).
 
 ## Archive Chat, Related Notes & the Privacy Flag
 
@@ -583,7 +589,8 @@ frontend/src/note-types/
 ├── mastodon/
 │   ├── MastodonNoteType.vue             # Settings (instance; OAuth login opens
 │   │                                    #   the authorize page in a new tab and
-│   │                                    #   polls for the token) / composer +
+│   │                                    #   refreshes from the oauth_completed
+│   │                                    #   broadcast) / composer +
 │   │                                    #   notifications timeline
 │   ├── url.js                           # safeHref/notifHref — http(s)-only URL
 │   │                                    #   trust boundary for instance links (unit-tested)
@@ -823,11 +830,14 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
   ignore frames tagged with their own device id.
 - **Job-completion events race action responses**: a fast job (the
   generate_subtasks run finishes in ~1 ms) broadcasts its `jobs.changed`
-  ws event BEFORE the action POST's response reaches the page — a
-  frontend that only arms its listener after the POST resolves will miss
-  the event and spin forever. The task component therefore also polls
-  `GET /jobs` as a fallback; note the two shapes: ws `RunEvent.run_id`
-  vs the `/jobs` list's `Run.id`.
+  event BEFORE the action POST's response reaches the page — a frontend
+  that only arms its listener after the POST resolves will miss the
+  event. This race is closed structurally now: components capture
+  `liveSeq()` before the action and subscribe via the bus with
+  `sinceSeq`, which replays the missed event from the bus log (see the
+  Live Event Stream section). Belt-and-suspenders: if you ever do poll
+  `GET /jobs` again, note the two shapes: the live `RunEvent.run_id` vs
+  the `/jobs` list's `Run.id`.
 - **WebAuthn is untestable from an IP origin**: Chromium rejects
   `credentials.create/get` when the RP ID is not registrable to the
   origin. The harness serves 127.0.0.1 while `lib/server.mjs` pins
@@ -1057,6 +1067,59 @@ make test        # go + frontend tests
 make build       # go binary + frontend production build
 ```
 
+## Live Event Stream (the app's change bus)
+
+Every state change in the app is broadcast as a typed event over ONE
+long-lived connection per page (the `/ws` websocket, owned by
+`frontend/src/live.worker.js` with an in-module fallback in
+`frontend/src/liveEvents.js`). The frontend never polls: components
+subscribe through the typed bus in `liveEvents.js` for exactly the event
+types they care about and refetch only what the event touches.
+
+- **Event types** (server → client): `notes.changed` (with `reason` +
+  `note_ids`; reasons include `created`/`updated`/`deleted`/`pin_changed`/
+  `privacy_changed`/`title_generated`/`auto_tags_generated`/`subtasks_generated`/
+  `plugin_action`/`attachment_uploaded`/`inline_upload_resolved`/
+  `oauth_completed`), `jobs.changed` + `jobs.progress` (job lifecycle +
+  progress, payload `job`), `plugin.progress` (payload `plugin_progress`,
+  per-plugin live drain progress), `edit.sync`/`edit.body` (ephemeral edit
+  presence/live typing), `device.*` (teleport/pairing, see the Device
+  Channel section), `live.ready`/`live.resync` (connection control).
+- **Reliability contract**: state-change events (`notes.changed`,
+  `jobs.*`, `plugin.progress`) carry a global monotonic `seq`, assigned and
+  retained in a bounded replay log in the hub (`internal/server/live.go`,
+  4096 events / 8 MiB). On reconnect the server's `live.ready` carries its
+  current `seq`; a client that has seen events sends
+  `{"type":"replay_request","last_seq":N}` and gets exactly the missed
+  events replayed. When the log can't reach back that far the server answers
+  `live.resync` (carrying the current seq) and the client refetches
+  everything — the fresh-page recovery. Ephemeral frames (edit presence,
+  device traffic) are never sequenced or replayed (the device queue has its
+  own persisted at-least-once redelivery).
+- **Frontend bus** (`frontend/src/liveEvents.js`): typed subscriptions
+  (`onNotesChanged`, `onJobChanged`, `onJobProgress`, `onPluginProgress`,
+  `onDeviceMsg`, `onDeviceStatus`, `onDevicePresence`, `onEditSync`,
+  `onEditBody`, `onLiveReady`, generic `subscribeEvents`/`onLiveEvent`),
+  reactive status (`liveConnected`/`liveLatency`; `useLiveStatus` re-exports
+  them under the historical `ws*` names), `sendLiveMessage` for client →
+  server frames, and a **bounded in-page event log**: a subscriber created
+  after an event landed passes `sinceSeq` (captured via `liveSeq()` before
+  triggering an action) and the bus replays the missed events to it — the
+  "job finished before the action POST resolved" race class is structurally
+  closed, which is why the old HTTP fallback polls are gone.
+- **No-polling policy**: if a component waits for something to finish, it
+  subscribes to the event that announces the finish (job done, drain
+  finished, `notes.changed`) and keeps at most a watchdog *timer* (never a
+  network poll) to bound the spinner. Every mutation site must broadcast —
+  `notifyNotesChanged`/`notifyJobEvent`/`broadcastPluginProgress` on the
+  server; the mastodon OAuth callback (`oauth_completed`) is the canonical
+  example of a server-side finish that replaced a frontend poll.
+- Tests: `go test ./internal/server/ -run 'TestLive|TestReplay|TestMastodonOAuth'`
+  (ready carries seq, exact replay, resync on gap, ephemeral exclusion,
+  concurrent seq ordering) and `frontend/src/__tests__/liveEvents.test.js`
+  (fallback connection, typed fan-out, dedupe, sinceSeq replay, resync
+  resume, bounded log).
+
 ## Job System
 
 All background work (embeddings, OCR/STT, LLM titles/tags/subtasks, RSS
@@ -1225,8 +1288,9 @@ Wire protocol (the server stores/relays opaque ciphertext, never parses it):
   already-paired peer is auto-accepted without a prompt (recovers one-sided
   pairings). Forged requests (id≠fingerprint(pub), spoofed `from_device_id`,
   bad signature) are ignored; a response that does not authenticate as the
-  exact requested device is rejected. Inbound `device.msg` is forwarded to the
-  device channel by `api.js` (single forwarder, dynamic import) so
+  exact requested device is rejected. Inbound `device.msg` is handled by
+  the device channel's own bus subscription (teleport.js subscribes at
+  module load via `onDeviceMsg` — it is part of the app shell) so
   confirmations work from any view.
 - `channel: "teleport"` — E2E-encrypted frames, only accepted from paired
   peers; see below.
@@ -1282,9 +1346,11 @@ frontend/src/device/__tests__/teleport-queue.test.js — send/status correlation
                                      queue acks, redelivery dedup, resume
 frontend/src/views/OptionsView.vue — "Devices &amp; Teleport" section (pairing
                                      only: this device, pair by code/QR)
-frontend/src/api.js                — announces `device.hello` on every live
-                                     (re)connect; forwards `device.msg` +
-                                     `device.status` frames
+frontend/src/liveEvents.js         — the live event bus: announces
+                                     `device.hello` on every (re)connect and
+                                     fans `device.msg` / `device.status` /
+                                     presence frames to the subscribers
+                                     (teleport.js, DeviceTeleportModal)
 ```
 
 Design notes:

@@ -621,8 +621,10 @@ Frontend (`frontend/src/note-types/rss/`):
   with the real job, never before, never indefinitely. While the drain
   runs, the plugin's per-item `plugin.progress` ws stream drives a live
   "⚡ Evaluating x/y" progress bar (framed + colored against the dark
-  tokens). A bounded fallback poll (5 s, ≤12 min, settles as soon as the
-  pending queue drains) covers ws outages — it also folds the bar away.
+  tokens). No polling: the working state settles from the job-done event
+  and the drain's `finished` progress frame, with a 12-minute watchdog
+  timer bounding the wait (the live event bus replays missed events
+  across reconnects, see AGENTS.md § Live Event Stream).
   The toolbar keeps **Refresh feeds** / **Reapply rules** and surfaces a
   hint line when articles have no evaluation or summary yet (pointing at
   Settings).

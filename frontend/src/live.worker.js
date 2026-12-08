@@ -1,3 +1,20 @@
+// Live event stream worker: owns the long-lived websocket connection so it
+// survives SPA view switches, and tracks the last seen event sequence number
+// (seq) across reconnects. On every (re)connect the server's live.ready
+// frame carries its current seq:
+//
+//   - fresh page (no state): the worker reports ready to the page, which
+//     refetches everything;
+//   - reconnect with seq == lastSeq: in sync — nothing was missed;
+//   - reconnect with seq != lastSeq: the worker sends replay_request with
+//     its last seen seq and the server replays exactly the missed events
+//     (a live.resync answer means the gap was too old — the page refetches
+//     everything and resumes from the carried seq).
+//
+// Only state-change events (notes.changed, jobs.*, plugin.progress) carry
+// seq; ephemeral frames (edit presence, device traffic, pong) do not and
+// pass straight through.
+
 let liveSocket = null;
 let liveReconnectTimer = null;
 let liveReconnectAttempt = 0;
@@ -5,6 +22,7 @@ let liveConnectionDesired = false;
 let livePingTimer = null;
 let livePingSentAt = null;
 let liveURL = "";
+let lastSeq = 0;
 
 function post(type, detail) {
     self.postMessage({ type, detail });
@@ -80,20 +98,54 @@ function openLiveSocket() {
     };
 
     socket.onmessage = (event) => {
+        let payload;
         try {
-            const payload = JSON.parse(event.data);
-            if (payload.type === "pong") {
-                const detail = buildLatencyDetail(payload, livePingSentAt);
-                livePingSentAt = null;
-                if (detail) {
-                    post("latency", detail);
-                }
-                return;
-            }
-            post("message", payload);
+            payload = JSON.parse(event.data);
         } catch (error) {
             console.error("live worker message parse failed", error);
+            return;
         }
+        if (payload.type === "pong") {
+            const detail = buildLatencyDetail(payload, livePingSentAt);
+            livePingSentAt = null;
+            if (detail) {
+                post("latency", detail);
+            }
+            return;
+        }
+        if (payload.type === "live.ready") {
+            const seq = typeof payload.seq === "number" ? payload.seq : 0;
+            // A client that has seen events before keeps its page state:
+            // either it is exactly in sync or the gap is being replayed
+            // right now. A fresh page (lastSeq 0) refetches everything.
+            const synced = lastSeq > 0;
+            if (synced && seq !== lastSeq) {
+                socket.send(
+                    JSON.stringify({
+                        type: "replay_request",
+                        last_seq: lastSeq,
+                    }),
+                );
+            }
+            post("ready", { seq, synced });
+            return;
+        }
+        if (payload.type === "live.resync") {
+            // The gap could not be replayed: the page refetches everything
+            // and resumes from the seq the server reported.
+            lastSeq = typeof payload.seq === "number" ? payload.seq : 0;
+            post("ready", { seq: lastSeq, synced: false });
+            return;
+        }
+        if (typeof payload.seq === "number" && payload.seq > 0) {
+            // Replayed overlaps and racing live frames are dropped by the
+            // seq check — every state-change event is handled exactly once.
+            if (lastSeq > 0 && payload.seq <= lastSeq) {
+                return;
+            }
+            lastSeq = payload.seq;
+        }
+        post("message", payload);
     };
 
     socket.onerror = () => {
@@ -139,6 +191,7 @@ function stopLivePings() {
 function stopLiveSocket() {
     liveConnectionDesired = false;
     liveReconnectAttempt = 0;
+    lastSeq = 0;
     stopLivePings();
     if (liveReconnectTimer) {
         self.clearTimeout(liveReconnectTimer);

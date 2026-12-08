@@ -20,6 +20,8 @@ const (
 	liveTypeJobsChange             = "jobs.changed"
 	liveTypeJobsProgress           = "jobs.progress"
 	liveTypePluginProgress         = "plugin.progress"
+	liveTypeReplayRequest          = "replay_request"
+	liveTypeResync                 = "live.resync"
 	liveReasonInlineUploadResolved = "inline_upload_resolved"
 	liveTypeEditSync               = "edit.sync"
 	liveTypeEditBody               = "edit.body"
@@ -42,6 +44,12 @@ const (
 	// Must accommodate live edit-body payloads (note markdown), which can be
 	// larger than tiny control messages.
 	wsMaxMessageSize = 4 << 20
+
+	// Replay log bounds: the hub retains the most recent state-change events
+	// so a client that briefly lost its connection can catch up exactly
+	// (replay_request) instead of falling back to a blind full refetch.
+	eventLogMaxEvents = 4096
+	eventLogMaxBytes  = 8 << 20
 )
 
 type liveUploadResolution struct {
@@ -82,6 +90,21 @@ type liveMessage struct {
 	Queued             int64                 `json:"queued,omitempty"`
 	Status             string                `json:"status,omitempty"`
 	ErrMsg             string                `json:"error,omitempty"`
+	// Seq is the global monotonic sequence number stamped on every
+	// replayable state-change event (notes.changed, jobs.*, plugin.progress).
+	// It lets clients detect gaps across a reconnect and request an exact
+	// replay instead of guessing (or blindly refetching everything).
+	// Ephemeral frames (edit presence, device traffic, control frames) carry
+	// no seq and are never replayed.
+	Seq               int64  `json:"seq,omitempty"`
+	LastSeq           int64  `json:"last_seq,omitempty"`
+}
+
+// eventLogEntry is one retained state-change event in the hub's replay log.
+type eventLogEntry struct {
+	seq  int64
+	size int
+	msg  liveMessage
 }
 
 type liveHub struct {
@@ -100,6 +123,20 @@ type liveHub struct {
 	// double-advance a connection's watermark.
 	drainMu    sync.Mutex
 	drainLocks map[string]*sync.Mutex
+
+	// The replay log (guarded by logMu): every state-change broadcast
+	// (notes.changed, jobs.changed, jobs.progress, plugin.progress) gets a
+	// globally monotonic seq, is appended here, and only then is delivered —
+	// all under logMu, so per-client delivery order always matches seq
+	// order. A reconnecting client that reports its last seen seq gets the
+	// exact missed events replayed; if the log no longer reaches back that
+	// far it gets a live.resync instead (and refetches everything).
+	logMu       sync.Mutex
+	logSeq      int64
+	logRing     []eventLogEntry
+	logBytes    int
+	logMaxEvents int
+	logMaxBytes  int
 }
 
 type liveClient struct {
@@ -120,9 +157,11 @@ type liveClient struct {
 
 func newLiveHub() *liveHub {
 	return &liveHub{
-		clients:    make(map[*liveClient]struct{}),
-		devices:    make(map[string]*liveClient),
-		drainLocks: make(map[string]*sync.Mutex),
+		clients:      make(map[*liveClient]struct{}),
+		devices:      make(map[string]*liveClient),
+		drainLocks:   make(map[string]*sync.Mutex),
+		logMaxEvents: eventLogMaxEvents,
+		logMaxBytes:  eventLogMaxBytes,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 4096,
@@ -137,6 +176,71 @@ func newLiveHub() *liveHub {
 // before the hub serves connections (server construction time).
 func (h *liveHub) attachDeviceQueue(q *deviceQueue) {
 	h.queue = q
+}
+
+// publishReplayable stamps msg with the next global seq, appends it to the
+// replay log, and delivers it to every connected client — all under logMu,
+// so concurrent publishers serialize and every client receives events in seq
+// order. The log is bounded (events and bytes); once it no longer reaches
+// back to a client's last seen seq, that client gets a live.resync on its
+// next replay_request.
+func (h *liveHub) publishReplayable(msg liveMessage) {
+	h.logMu.Lock()
+	h.logSeq++
+	msg.Seq = h.logSeq
+	if msg.Timestamp == "" {
+		msg.Timestamp = liveTimestamp()
+	}
+	payload, err := json.Marshal(msg)
+	size := 0
+	if err == nil {
+		size = len(payload)
+	}
+	h.logRing = append(h.logRing, eventLogEntry{seq: msg.Seq, size: size, msg: msg})
+	h.logBytes += size
+	for len(h.logRing) > h.logMaxEvents ||
+		(h.logBytes > h.logMaxBytes && len(h.logRing) > 1) {
+		h.logBytes -= h.logRing[0].size
+		h.logRing = h.logRing[1:]
+	}
+	// Deliver while still holding logMu: deliver() is non-blocking, and the
+	// lock guarantees seq-ordered delivery per client across racing
+	// publishers.
+	h.broadcast(msg)
+	h.logMu.Unlock()
+}
+
+// currentSeq returns the last assigned seq (0 before any event).
+func (h *liveHub) currentSeq() int64 {
+	h.logMu.Lock()
+	defer h.logMu.Unlock()
+	return h.logSeq
+}
+
+// replayTo delivers every logged event with seq > afterSeq to c, in order.
+// It reports false when the log no longer reaches back that far (a gap) or
+// the client claims a seq from the future — the caller then sends a
+// live.resync so the client refetches everything instead of silently
+// missing updates.
+func (h *liveHub) replayTo(c *liveClient, afterSeq int64) bool {
+	h.logMu.Lock()
+	defer h.logMu.Unlock()
+	if afterSeq > h.logSeq {
+		return false // client from the future: nothing sensible to replay
+	}
+	if len(h.logRing) > 0 {
+		floor := h.logRing[0].seq
+		if afterSeq+1 < floor {
+			return false // gap: the events after afterSeq were evicted
+		}
+	}
+	for _, e := range h.logRing {
+		if e.seq <= afterSeq {
+			continue
+		}
+		c.hub.deliver(c, e.msg)
+	}
+	return true
 }
 
 // startJanitor periodically sweeps expired queue rows until ctx is done.
@@ -199,7 +303,15 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		username: username,
 	}
 	s.liveHub.register(client)
-	client.enqueueJSON(liveMessage{Type: liveTypeReady, Timestamp: liveTimestamp()})
+	// live.ready reports the server's current event seq: a client that has
+	// seen events before compares it with its last seen seq and either knows
+	// it is in sync or asks for an exact replay (replay_request). Fresh
+	// clients (no state) simply treat ready as "refetch everything".
+	client.enqueueJSON(liveMessage{
+		Type:      liveTypeReady,
+		Timestamp: liveTimestamp(),
+		Seq:       s.liveHub.currentSeq(),
+	})
 	go client.writeLoop()
 	client.readLoop()
 }
@@ -212,11 +324,10 @@ func (s *Server) notifyNotesChanged(reason string, noteIDs ...int64) {
 	if len(normalized) == 0 {
 		return
 	}
-	s.liveHub.broadcast(liveMessage{
-		Type:      liveTypeNotesChange,
-		Timestamp: liveTimestamp(),
-		Reason:    reason,
-		NoteIDs:   normalized,
+	s.liveHub.publishReplayable(liveMessage{
+		Type:     liveTypeNotesChange,
+		Reason:   reason,
+		NoteIDs:  normalized,
 	})
 }
 
@@ -229,10 +340,9 @@ func (s *Server) notifyJobEvent(evt jobs.RunEvent) {
 		liveType = liveTypeJobsProgress
 	}
 	copied := evt
-	s.liveHub.broadcast(liveMessage{
-		Type:      liveType,
-		Timestamp: liveTimestamp(),
-		Job:       &copied,
+	s.liveHub.publishReplayable(liveMessage{
+		Type: liveType,
+		Job:  &copied,
 	})
 }
 
@@ -243,9 +353,8 @@ func (s *Server) broadcastPluginProgress(pluginID string, payload json.RawMessag
 	if s == nil || s.liveHub == nil || len(payload) == 0 {
 		return
 	}
-	s.liveHub.broadcast(liveMessage{
-		Type:      liveTypePluginProgress,
-		Timestamp: liveTimestamp(),
+	s.liveHub.publishReplayable(liveMessage{
+		Type: liveTypePluginProgress,
 		PluginProgress: &livePluginProgress{
 			PluginID: pluginID,
 			Data:     payload,
@@ -264,11 +373,10 @@ func (s *Server) notifyInlineUploadResolved(noteID int64, placeholderToken, mark
 		fileCopy = &copied
 	}
 
-	s.liveHub.broadcast(liveMessage{
-		Type:      liveTypeNotesChange,
-		Timestamp: liveTimestamp(),
-		Reason:    liveReasonInlineUploadResolved,
-		NoteIDs:   []int64{noteID},
+	s.liveHub.publishReplayable(liveMessage{
+		Type:    liveTypeNotesChange,
+		Reason:  liveReasonInlineUploadResolved,
+		NoteIDs: []int64{noteID},
 		UploadResolution: &liveUploadResolution{
 			NoteID:           noteID,
 			PlaceholderToken: placeholderToken,
@@ -692,6 +800,7 @@ func (c *liveClient) readLoop() {
 				Data           string   `json:"data"`
 				ClientMsgID    string   `json:"client_msg_id"`
 				QueueID        int64    `json:"queue_id"`
+				LastSeq        int64    `json:"last_seq"`
 			}
 			if json.Unmarshal(msg, &m) != nil {
 				continue
@@ -704,6 +813,21 @@ func (c *liveClient) readLoop() {
 					ClientSentAtMS:     m.ClientSentAtMS,
 					ServerReceivedAtUS: receivedAt.UnixMicro(),
 				})
+			case liveTypeReplayRequest:
+				// The client saw state-change events before and wants the
+				// gap after its last seen seq replayed exactly. When the log
+				// can no longer reach back that far the client gets a
+				// live.resync (carrying the current seq so it can resume
+				// from there) and refetches everything — the same recovery
+				// as a fresh connection, without silently dropping the
+				// missed updates.
+				if !c.hub.replayTo(c, m.LastSeq) {
+					c.hub.deliver(c, liveMessage{
+						Type:      liveTypeResync,
+						Timestamp: liveTimestamp(),
+						Seq:       c.hub.currentSeq(),
+					})
+				}
 			case liveTypeEditSync:
 				if m.Editing == nil || m.NoteID <= 0 {
 					continue // malformed: ignore silently

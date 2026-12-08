@@ -104,17 +104,18 @@ func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generato
 	// channel (opaque payloads, FIFO, acked on receipt, TTL-bounded).
 	liveHub.attachDeviceQueue(newDeviceQueue(d.DB, deviceQueueConfigFromGlobal()))
 	jobMgr.SetObserver(func(evt jobs.RunEvent) {
-		// Progress events stream on their own ws type (the job queue
+		// Progress events stream on their own live type (the job queue
 		// merges them into the running row without a refetch); every
-		// other lifecycle event prompts a queue refresh.
+		// other lifecycle event prompts a queue refresh. Both ride the
+		// replayable event log so a reconnecting client can catch up
+		// exactly instead of polling.
 		liveType := liveTypeJobsChange
 		if evt.Type == "progress" {
 			liveType = liveTypeJobsProgress
 		}
-		liveHub.broadcast(liveMessage{
-			Type:      liveType,
-			Timestamp: liveTimestamp(),
-			Job:       &evt,
+		liveHub.publishReplayable(liveMessage{
+			Type: liveType,
+			Job:  &evt,
 		})
 	})
 

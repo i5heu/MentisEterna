@@ -1,6 +1,7 @@
 // Mastodon note type: the app logo opens (and creates) the singleton
 // mastodon note; OAuth login (opens the instance authorize page in a NEW
-// TAB, the callback finishes server-side and this tab polls for the token);
+// TAB, the callback finishes server-side and this tab picks the token up
+// from the oauth_completed notes.changed broadcast);
 // posting; the notifications timeline; the type hidden from the picker once
 // taken.
 
@@ -135,7 +136,8 @@ export default {
                 `app registered with the custom website (${lastApp.website})`,
             );
 
-            // THIS tab polls for the stored token and switches to the client.
+            // THIS tab picks up the stored token from the oauth_completed
+            // broadcast and switches to the client.
             await assertEventually(
                 async () => page.evaluate(() => !!document.querySelector(".masto-textarea")),
                 { msg: "original tab picked up the OAuth login (composer visible)" },

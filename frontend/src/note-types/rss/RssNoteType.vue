@@ -660,6 +660,7 @@ weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10</pre>
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { fetchNote } from "../../api.js";
+import { onJobChanged, onPluginProgress } from "../../liveEvents.js";
 import {
     digestSections,
     evaluationHumansLine,
@@ -930,64 +931,59 @@ const progressStageLabel = computed(() =>
         : "Evaluating",
 );
 
-let pollTimer = null;
-let pollTries = 0;
-// 12 min at 5 s — comfortably above the job's own 10-minute bound, so the
-// polling can never spin "indefinitely"; it also settles early as soon as
-// the pending-queue drains.
-const pollMaxTries = 144;
+// Waiting state for in-flight work (feeds fetching, articles being
+// evaluated/summarized). Purely event-driven: job events and the per-article
+// drain progress reload the view and settle the spinner the moment the
+// pending queues drain; a watchdog timer bounds the wait. No polling — the
+// live event bus guarantees delivery.
+let waitWatchdogTimer = 0;
 
-function clearPollTimer() {
-    if (pollTimer) {
-        window.clearInterval(pollTimer);
-        pollTimer = null;
+function clearWaitWatchdog() {
+    if (waitWatchdogTimer) {
+        window.clearTimeout(waitWatchdogTimer);
+        waitWatchdogTimer = 0;
     }
 }
 
-function startPolling(info) {
+function stopWaiting(info = "") {
+    clearWaitWatchdog();
+    refreshing.value = false;
+    evalProgress.value = null;
+    if (info) {
+        actionInfo.value = info;
+    }
+}
+
+function startWaiting(info) {
     if (info) actionInfo.value = info;
     refreshing.value = true;
-    pollTries = 0;
-    clearPollTimer();
-    pollTimer = window.setInterval(async () => {
-        pollTries++;
-        await refreshView();
-        settleIfDone(pollTries > pollMaxTries);
-    }, 5000);
+    clearWaitWatchdog();
+    // 12 min — comfortably above the job's own 10-minute bound, so the
+    // wait can never spin "indefinitely"; events settle it early.
+    waitWatchdogTimer = window.setTimeout(() => {
+        settleIfDrained(true);
+    }, 12 * 60 * 1000);
 }
 
 // Settle the working state when nothing is left to evaluate or summarize;
-// warn if the cap was reached with work still outstanding (the job event
-// will still settle it later).
-function settleIfDone(capped = false) {
+// called after every event-driven view reload. `capped` (the watchdog
+// fired) keeps the results but stops spinning with an honest note.
+function settleIfDrained(capped = false) {
     const pending = (view.value?.counts?.pending_classify ?? 0) +
         (view.value?.counts?.pending_summarize ?? 0);
-    if (pending === 0 && pollTries >= 2) {
-        clearPollTimer();
-        refreshing.value = false;
-        evalProgress.value = null;
-        actionInfo.value = capped
-            ? "Still evaluating — check back after the next refresh"
-            : "";
+    if (pending === 0) {
+        stopWaiting();
+        actionInfo.value = "";
     } else if (capped) {
-        clearPollTimer();
-        refreshing.value = false;
-        evalProgress.value = null;
-        actionInfo.value =
-            "Evaluation still running in the background — Re-evaluate all keeps its results";
+        stopWaiting(
+            "Evaluation still running in the background — Re-evaluate all keeps its results",
+        );
     }
 }
 
-// The live-message listener for this reader's jobs and evaluation progress
-// (mounted only while the component lives — no dangling listeners).
-function onLiveMessage(event) {
-    const msg = event?.detail;
-    if (!msg) return;
-    if (msg.type === "plugin.progress") {
-        onProgressMessage(msg.plugin_progress);
-        return;
-    }
-    if (msg.type !== "jobs.changed") return;
+// Event subscriptions for this reader's jobs and evaluation progress
+// (mounted only while the component lives — no dangling subscriptions).
+function onRssJobChanged(msg) {
     const job = msg.job;
     if (!job || job.plugin_id !== "rss" || job.job_name !== "refresh_feeds") {
         return;
@@ -995,22 +991,9 @@ function onLiveMessage(event) {
     if (job.status === "done") {
         // Single source of truth: view reload when the job finished; if the
         // queues drained, the spinner clears right here.
-        refreshView().then(() => {
-            const pending = (view.value?.counts?.pending_classify ?? 0) +
-                (view.value?.counts?.pending_summarize ?? 0);
-            if (pending === 0) {
-                clearPollTimer();
-                refreshing.value = false;
-                evalProgress.value = null;
-                actionInfo.value = "";
-            } else {
-                pollTries = 0; // evaluation resumed for a next batch — keep polling (bounded)
-            }
-        });
+        refreshView().then(() => settleIfDrained());
     } else if (job.status === "errored" || job.status === "cancelled") {
-        clearPollTimer();
-        refreshing.value = false;
-        evalProgress.value = null;
+        stopWaiting();
         actionError.value = job.error || `refresh job ${job.status}`;
         refreshView();
     } else if (job.status === "running" || job.status === "planned") {
@@ -1043,27 +1026,33 @@ function onProgressMessage(progress) {
         };
         return;
     }
-    // A drain finished for this reader: fold the bar away and fetch the
-    // freshly processed items immediately (another stage may follow in the
-    // same job — the job-done event settles the state).
+    // A drain finished for this reader: fold the bar away, fetch the
+    // freshly processed items and settle the spinner when the queues
+    // drained (another stage may follow in the same job — the job-done
+    // event is the final settle).
     if (evalProgress.value || refreshing.value) {
         evalProgress.value = null;
-        refreshView();
+        refreshView().then(() => settleIfDrained());
     }
 }
 
+const liveOffs = [];
+
 onMounted(() => {
-    window.addEventListener("live:message", onLiveMessage);
+    liveOffs.push(onJobChanged(onRssJobChanged));
+    liveOffs.push(onPluginProgress("rss", onProgressMessage));
 });
 onBeforeUnmount(() => {
-    window.removeEventListener("live:message", onLiveMessage);
-    clearPollTimer();
+    while (liveOffs.length) {
+        liveOffs.pop()();
+    }
+    stopWaiting();
 });
 
 async function refreshNow() {
     const res = await runAction("refresh", {}, { info: "Refresh scheduled…" });
     if (!res) return;
-    startPolling("Refreshing feeds…");
+    startWaiting("Refreshing feeds…");
 }
 
 async function reapplyRules() {
@@ -1111,7 +1100,7 @@ async function evaluateMissing() {
         info: "Queuing evaluation…",
     });
     if (!res) return;
-    startPolling(`Evaluating ${res.reset ?? 0} article(s)…`);
+    startWaiting(`Evaluating ${res.reset ?? 0} article(s)…`);
 }
 
 // Summarize missing: fills the gaps — only articles without a stored summary
@@ -1134,7 +1123,7 @@ async function summarizeMissing() {
     });
     if (!res) return;
     const skipped = Number(res.skipped_below_gate ?? 0);
-    startPolling(
+    startWaiting(
         `Summarizing ${res.reset ?? 0} article(s)…` +
             (skipped ? ` ${skipped} below the ${res.summarize_min_points ?? "?"}-point summarize bar skipped.` : ""),
     );
@@ -1182,7 +1171,7 @@ async function reclassifyAll() {
         info: "Queuing re-evaluation…",
     });
     if (!res) return;
-    startPolling(`Re-evaluating ${res.reset ?? 0} articles…`);
+    startWaiting(`Re-evaluating ${res.reset ?? 0} articles…`);
 }
 
 async function set_item_state(item, state) {

@@ -174,7 +174,7 @@
 
 <script setup>
 import { onMounted, onUnmounted, reactive, ref } from "vue";
-import { sendLiveMessage } from "../api.js";
+import { onDevicePresence, sendLiveMessage } from "../liveEvents.js";
 import { getOrCreateDevice, listPeers, removePeer } from "../device/store.js";
 import {
     closeTeleportModal,
@@ -303,8 +303,7 @@ function downloadIncoming(item) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function onLiveMsg(event) {
-    const payload = event.detail;
+function onDeviceFrame(payload) {
     if (!payload) {
         return;
     }
@@ -326,11 +325,10 @@ function onLiveMsg(event) {
         if (typeof payload.queued === "number") {
             queuedCounts[payload.device_id] = payload.queued;
         }
-        return;
     }
-    // device.msg frames are forwarded to the device channel by api.js
-    // (single forwarder) — teleport reassembly and pairing confirmations
-    // work from any view; this modal only reads their results.
+    // device.msg frames are processed by the device channel's own bus
+    // subscription (teleport.js) — teleport reassembly and pairing
+    // confirmations work from any view; this modal only reads their results.
 }
 
 function onTeleportProgress({ peerId, sent, total, status }) {
@@ -338,8 +336,10 @@ function onTeleportProgress({ peerId, sent, total, status }) {
     progress[peerId] = `${noun} ${sent}/${total} chunks…`;
 }
 
+let offDevicePresence = null;
+
 onMounted(async () => {
-    window.addEventListener("live:message", onLiveMsg);
+    offDevicePresence = onDevicePresence(onDeviceFrame);
     window.addEventListener("device:peers-changed", refreshPeers);
     setIncomingHandler((item) => {
         incomingItems.value.unshift({ ...item, receivedAt: Date.now() });
@@ -357,7 +357,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-    window.removeEventListener("live:message", onLiveMsg);
+    offDevicePresence?.();
+    offDevicePresence = null;
     window.removeEventListener("device:peers-changed", refreshPeers);
     setIncomingHandler(null);
     setProgressHandler(null);

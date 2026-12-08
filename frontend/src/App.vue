@@ -28,7 +28,8 @@
 
 <script setup>
 import { ref, watch, onMounted, onUnmounted } from "vue";
-import { fetchSession, startLiveUpdates, stopLiveUpdates } from "./api.js";
+import { fetchSession } from "./api.js";
+import { startLiveUpdates, stopLiveUpdates } from "./liveEvents.js";
 import { flushPendingAudio } from "./audio/audioQueue.js";
 import { useLiveStatus } from "./composables/useLiveStatus.js";
 import { teleportModalOpen } from "./device/teleport.js";
