@@ -371,6 +371,38 @@ func TestApplyClassifyBatchResults(t *testing.T) {
 	}
 }
 
+// TestApplyClassifyBatchResultsUsesBodyScoring pins that the batch apply
+// path resolves the reader's scoring from the note body (batch.go's
+// classificationScoring call) exactly like the direct drain: a custom
+// `formula:` wins over `weights:` and lands in the stored points column.
+func TestApplyClassifyBatchResultsUsesBodyScoring(t *testing.T) {
+	st := newRSSMistralStub(t)
+	d, noteID, _, ids := batchFixture(t, 1)
+	stubBatchSeams(t, st.client(), st.client(), st.client())
+
+	// Zeroed weights would score the item 0; the formula must win:
+	// 10 x 0.7 (stub significance).
+	setNoteBody(t, d, noteID, "formula: 10*sig\nweights: sig=0, rel=0, pos=0, hum=0\n")
+	if _, err := d.Exec(`UPDATE ct_rss_items SET classify_status = 'queued' WHERE id = ?`, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	seedBatchJob(t, d, noteID, batchKindClassify, "job-1", 0)
+
+	st.jobStatus = llm.BatchStatusSuccess
+	st.results = batchResultJSON(t, ids[0], http.StatusOK, stubClassifyJSON)
+
+	if applied := applyDueBatchJobs(d.DB, noteID); applied != 1 {
+		t.Fatalf("applied = %d, want 1", applied)
+	}
+	var points float64
+	if err := d.QueryRow(`SELECT points FROM ct_rss_items WHERE id = ?`, ids[0]).Scan(&points); err != nil {
+		t.Fatal(err)
+	}
+	if points != 7 {
+		t.Errorf("points = %v, want 7 (body formula 10*sig, not the zeroed weights)", points)
+	}
+}
+
 // TestApplySummarizeBatchResults mirrors the classify apply for the summary
 // pass, including the F/O/Q parse.
 func TestApplySummarizeBatchResults(t *testing.T) {

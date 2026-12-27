@@ -353,6 +353,95 @@ func TestClassifyStoresPointsWithWeightsAndPenalty(t *testing.T) {
 	}
 }
 
+// TestClassificationScoring pins the body→scoring resolution used by every
+// store path: no body (or an unreadable one) degrades to the defaults, a
+// `formula:` rule marks the scoring custom, and the `judge:` mode carries
+// through for the drain's judge selection (Jev stage).
+func TestClassificationScoring(t *testing.T) {
+	p := notetype.Registry[PluginID].(*Plugin)
+	d := plugintest.DB(t, p)
+	noteID := plugintest.CreateNote(t, d, "Reader", p)
+
+	// No body: defaults (same degradation as a body read error).
+	s := classificationScoring(d.DB, noteID)
+	if s.Custom || s.Formula == nil || s.Judge != JudgeAuto {
+		t.Errorf("no-body scoring = %+v, want default", s)
+	}
+
+	setNoteBody(t, d, noteID, "formula: 10*rel\njudge: jev\n")
+	s = classificationScoring(d.DB, noteID)
+	if !s.Custom || s.Formula.String() != "10*rel" {
+		t.Errorf("custom scoring = %+v, want formula 10*rel", s)
+	}
+	if s.Judge != JudgeJev {
+		t.Errorf("judge = %q, want jev", s.Judge)
+	}
+}
+
+// TestClassifyStoresPointsWithCustomFormula verifies the whole drain wiring
+// for `formula:` body rules: the custom expression wins over `weights:` and
+// flows into the stored points column, and an invalid formula degrades to
+// the default scoring without poisoning the drain (rules.go warns).
+func TestClassifyStoresPointsWithCustomFormula(t *testing.T) {
+	t.Run("custom-formula-wins-over-weights", func(t *testing.T) {
+		stubClassifier(t, stubClassifyJSON)
+		_, d, noteID, ids := classifyFixture(t)
+
+		// Zeroed weights would score every item 0 - penalty; the formula
+		// must win: 10 x 0.7 (stub significance) - penalty.
+		setNoteBody(t, d, noteID, "formula: 10*sig - penalty\nweights: sig=0, rel=0, pos=0, hum=0\n")
+		if _, err := d.Exec(`UPDATE ct_rss_items SET penalty_score = 3 WHERE id = ?`, ids[0]); err != nil {
+			t.Fatalf("set penalty: %v", err)
+		}
+
+		if done := classifyPendingItems(d.DB, noteID, Config{AutoClassify: true}); done != 2 {
+			t.Fatalf("classified = %d, want 2", done)
+		}
+		var points0, points1 float64
+		if err := d.QueryRow(`SELECT points FROM ct_rss_items WHERE id = ?`, ids[0]).Scan(&points0); err != nil {
+			t.Fatalf("load points 0: %v", err)
+		}
+		if err := d.QueryRow(`SELECT points FROM ct_rss_items WHERE id = ?`, ids[1]).Scan(&points1); err != nil {
+			t.Fatalf("load points 1: %v", err)
+		}
+		if points0 != 4 {
+			t.Errorf("points with penalty = %v, want 4 (10*0.7 - 3)", points0)
+		}
+		if points1 != 7 {
+			t.Errorf("points without penalty = %v, want 7 (10*0.7)", points1)
+		}
+	})
+
+	t.Run("invalid-formula-falls-back-to-default", func(t *testing.T) {
+		stubClassifier(t, stubClassifyJSON)
+		_, d, noteID, ids := classifyFixture(t)
+
+		// A malformed formula warns in the rules doc and leaves the default
+		// scoring in place — the drain must still classify and store the
+		// default points, never fail or store zeros.
+		setNoteBody(t, d, noteID, "formula: 10*(\n")
+		if done := classifyPendingItems(d.DB, noteID, Config{AutoClassify: true}); done != 2 {
+			t.Fatalf("classified = %d, want 2", done)
+		}
+		for _, id := range ids {
+			var status string
+			var points float64
+			var evaluated int
+			if err := d.QueryRow(
+				`SELECT classify_status, points, evaluated FROM ct_rss_items WHERE id = ?`, id,
+			).Scan(&status, &points, &evaluated); err != nil {
+				t.Fatalf("load item %d: %v", id, err)
+			}
+			if status != "done" || evaluated != 1 {
+				t.Errorf("item %d: status=%q evaluated=%d, want done/1", id, status, evaluated)
+			}
+			if points < 7.0 || points > 7.6 {
+				t.Errorf("item %d: points=%v, want default ≈7.35", id, points)
+			}
+		}
+	})
+}
+
 // TestClassifyPendingItemsStreamsProgress verifies the per-item progress
 // events the drain broadcasts through the injected emitter (what the UI
 // renders as the evaluating progress bar).

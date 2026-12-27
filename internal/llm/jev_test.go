@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // jevTestServer starts an httptest server and flips the SSRF escape hatch so
@@ -373,5 +375,159 @@ func TestJevQuestionConstructors(t *testing.T) {
 	}
 	if got := marshal(JevChoice("q?", map[string]string{"x": "desc"})); got != `{"type":"choice","instructions":"q?","criteria":{"x":"desc"}}` {
 		t.Errorf("choice = %s", got)
+	}
+}
+
+// TestJevDecideRetryAfterHonored pins that a positive Retry-After hint wins
+// over the exponential backoff: with the base delay shrunk to 1ms, a
+// Retry-After: 1 response must still space the retry ~1s apart (a client
+// that ignored the hint would retry in ~1ms and hammer a rate-limited API).
+func TestJevDecideRetryAfterHonored(t *testing.T) {
+	shrinkJevBackoff(t)
+	var attempts atomic.Int32
+	srv := jevTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"model":"m","answers":{},"usage":{}}`)
+	})
+	c := NewGuardedJevClientWithKey(srv.URL, "m", "k")
+	start := time.Now()
+	if _, err := c.Decide(context.Background(), "s", map[string]JevQuestion{"q": JevNoul("q?")}); err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if n := attempts.Load(); n != 2 {
+		t.Errorf("attempts = %d, want 2", n)
+	}
+	if elapsed := time.Since(start); elapsed < 500*time.Millisecond {
+		t.Errorf("retry after %v — Retry-After: 1 not honored (want >= 500ms)", elapsed)
+	}
+}
+
+// TestJevDecideBackoffCtxCancel pins that a long server-sent backoff wait is
+// ctx-aware: a rate-limiting endpoint must not park the drain past the
+// caller's budget (the wait aborts with the ctx error, no further attempts).
+func TestJevDecideBackoffCtxCancel(t *testing.T) {
+	var attempts atomic.Int32
+	srv := jevTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Retry-After", "5")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	c := NewGuardedJevClientWithKey(srv.URL, "m", "k")
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := c.Decide(ctx, "s", map[string]JevQuestion{"q": JevNoul("q?")})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if n := attempts.Load(); n != 1 {
+		t.Errorf("attempts = %d, want 1 (no retry after ctx cancel)", n)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("cancel during backoff took %v, want prompt abort", elapsed)
+	}
+}
+
+// TestJevDecideSingleStatsCallAcrossRetries pins the ledger contract: one
+// Decide call reports exactly ONE stats entry (not one per HTTP attempt) —
+// retries must not inflate the ledger's call and token counts.
+func TestJevDecideSingleStatsCallAcrossRetries(t *testing.T) {
+	shrinkJevBackoff(t)
+	var attempts atomic.Int32
+	srv := jevTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) <= 2 {
+			w.WriteHeader(529)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"model":"m","answers":{},"usage":{"input_tokens":5,"output_tokens":2}}`)
+	})
+	recorded := captureCallStats(t)
+	c := NewGuardedJevClientWithKey(srv.URL, "m", "k").TagUsage("rss_classify", ChatSourceJev, "jev")
+	if _, err := c.Decide(context.Background(), "s", map[string]JevQuestion{"q": JevNoul("q?")}); err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if n := attempts.Load(); n != 3 {
+		t.Errorf("attempts = %d, want 3", n)
+	}
+	calls := *recorded
+	if len(calls) != 1 {
+		t.Fatalf("stats calls = %d, want 1 (one per Decide, not per attempt)", len(calls))
+	}
+	if s := calls[0]; !s.OK || s.PromptTokens != 5 || s.CompletionTokens != 2 || s.TotalTokens != 7 {
+		t.Errorf("stats = %+v, want OK with 5+2 tokens", s)
+	}
+}
+
+// TestJevDecideNoAuthHeaderWithoutKey pins that a client without an API key
+// sends no Authorization header at all (not a bare "Bearer ").
+func TestJevDecideNoAuthHeaderWithoutKey(t *testing.T) {
+	var gotAuth string
+	srv := jevTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = fmt.Fprint(w, `{"model":"m","answers":{},"usage":{}}`)
+	})
+	c := NewGuardedJevClientWithKey(srv.URL, "m", "")
+	if _, err := c.Decide(context.Background(), "s", map[string]JevQuestion{"q": JevNoul("q?")}); err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if gotAuth != "" {
+		t.Errorf("Authorization = %q, want no header without a key", gotAuth)
+	}
+}
+
+// TestJevDecideMarshalError pins that an unmarshalable state/questions payload
+// fails BEFORE any dial (no network traffic for a request that can never be
+// sent) and still reports to the stats ledger as a failed call.
+func TestJevDecideMarshalError(t *testing.T) {
+	recorded := captureCallStats(t)
+	c := NewGuardedJevClientWithKey("http://127.0.0.1:1", "m", "k")
+	for _, tc := range []struct {
+		name      string
+		state     any
+		questions map[string]JevQuestion
+	}{
+		{"state", make(chan int), map[string]JevQuestion{"q": JevNoul("q?")}},
+		{"question-criteria", "s", map[string]JevQuestion{"q": {Type: "noul", Instructions: "q?", Criteria: make(chan int)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := c.Decide(context.Background(), tc.state, tc.questions); err == nil ||
+				!strings.Contains(err.Error(), "marshal") {
+				t.Errorf("err = %v, want a marshal error", err)
+			}
+		})
+	}
+	// No dial happened (nothing listens on 127.0.0.1:1), but the ledger saw
+	// the failed calls.
+	if calls := *recorded; len(calls) != 2 {
+		t.Errorf("stats calls = %d, want 2 (one per failed Decide)", len(calls))
+	}
+}
+
+// TestJevErrSnippet pins the error-body snippet contract: trimmed, capped at
+// 300 bytes plus an ellipsis, and — for multibyte input — cut on a UTF-8
+// rune boundary so a hostile endpoint cannot inject invalid UTF-8 into logs
+// and the UI's classify_error.
+func TestJevErrSnippet(t *testing.T) {
+	if got := jevErrSnippet([]byte("  {\"error\":\"bad\"}  ")); got != `{"error":"bad"}` {
+		t.Errorf("short snippet = %q, want trimmed passthrough", got)
+	}
+	long := strings.Repeat("x", 500)
+	got := jevErrSnippet([]byte(long))
+	if len(got) != 300+len("…") || got[:300] != long[:300] || !strings.HasSuffix(got, "…") {
+		t.Errorf("long snippet not capped at 300 bytes + ellipsis (len %d)", len(got))
+	}
+	// "a" + 200×"€" = 601 bytes; byte 300 lands mid-rune, so a naive
+	// s[:300] cut would split the euro sign.
+	multi := "a" + strings.Repeat("€", 200)
+	got = jevErrSnippet([]byte(multi))
+	if !utf8.ValidString(got) {
+		t.Errorf("snippet split a rune (invalid UTF-8): %q", got)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Errorf("multibyte snippet missing ellipsis: %q", got)
 	}
 }

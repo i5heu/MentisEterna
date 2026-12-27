@@ -114,3 +114,37 @@ func TestParseTagRule(t *testing.T) {
 		t.Errorf("over-cap tags must warn each, got %d warnings", len(doc.Warnings))
 	}
 }
+
+// TestParseRulePrefixCaseInsensitive pins that every rule keyword is matched
+// case-insensitively: a user typing "Formula:" or "TAG:" must get the rule,
+// not a silent penalty-rule misparse (which would warn or mis-score).
+func TestParseRulePrefixCaseInsensitive(t *testing.T) {
+	doc := parseRules("BAN: crypto\nFORMULA: 10*sig\nJUDGE: LLM\nTAG: AI\nWEIGHTS: sig=1\nThreshold: 4\nMIN_POINTS: 3\nSUMMARIZE_MIN_POINTS: 6\n")
+	if len(doc.Bans) != 1 || doc.Bans[0] != "crypto" {
+		t.Errorf("bans = %v, want [crypto]", doc.Bans)
+	}
+	if doc.Formula == nil || doc.Formula.String() != "10*sig" {
+		t.Errorf("formula = %v, want 10*sig", doc.Formula)
+	}
+	if doc.effectiveJudge() != JudgeLLM {
+		t.Errorf("judge = %q, want llm", doc.effectiveJudge())
+	}
+	if len(doc.Tags) != 1 || doc.Tags[0] != "ai" {
+		t.Errorf("tags = %v, want [ai]", doc.Tags)
+	}
+	if doc.Weights == nil || doc.Weights.Significance != 1 {
+		t.Errorf("weights = %+v, want sig=1", doc.Weights)
+	}
+	if doc.Threshold == nil || *doc.Threshold != 4 {
+		t.Errorf("threshold = %v, want 4", doc.Threshold)
+	}
+	if doc.effectiveMinPoints() != 3 {
+		t.Errorf("min_points = %v, want 3", doc.effectiveMinPoints())
+	}
+	if doc.effectiveSummarizeMinPoints() != 6 {
+		t.Errorf("summarize_min_points = %v, want 6", doc.effectiveSummarizeMinPoints())
+	}
+	if len(doc.Warnings) != 0 || len(doc.Penalties) != 0 {
+		t.Errorf("case-variant rule lines leaked into warnings/penalties: %+v", doc)
+	}
+}

@@ -59,6 +59,9 @@ func TestCompileFormulaEval(t *testing.T) {
 		// Identifiers are case-insensitive: a user typing SIG must not
 		// break scoring with an unknown-identifier warning.
 		{"var-case", "SIG", 0.7},
+		// Function names are case-insensitive too.
+		{"func-case", "MIN(1, 2)", 1},
+		{"func-case-mixed", "Clamp(5, 0, 1)", 1},
 		// The three doc examples (docs/RSSReader.md §15.5) must evaluate
 		// exactly as documented.
 		{"doc-weighted", "10*(0.6*sig + 0.4*rel) - penalty", 3.4},
@@ -81,6 +84,8 @@ func TestCompileFormulaEval(t *testing.T) {
 		{"whitespace", "  1 +\t2 ", 3},
 		// Exactly at the nesting cap still compiles (65 levels fail below).
 		{"depth-boundary-ok", strings.Repeat("(", formulaMaxDepth) + "1" + strings.Repeat(")", formulaMaxDepth), 1},
+		// The cap binds nested calls the same way (65 fail below).
+		{"depth-calls-ok", strings.Repeat("min(1,", formulaMaxDepth) + "1" + strings.Repeat(")", formulaMaxDepth), 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,6 +144,8 @@ func TestCompileFormulaErrors(t *testing.T) {
 		{"too-long", strings.Repeat("1", formulaMaxRunes+1)},
 		// Depth cap: 65 nested groups must fail (64 pass above).
 		{"too-deep", strings.Repeat("(", formulaMaxDepth+1) + "1" + strings.Repeat(")", formulaMaxDepth+1)},
+		// ...and so must 65 nested calls.
+		{"too-deep-calls", strings.Repeat("min(1,", formulaMaxDepth+1) + "1" + strings.Repeat(")", formulaMaxDepth+1)},
 		// Invalid UTF-8 must produce a clean error, never a panic (hostile
 		// paste into the note body).
 		{"invalid-utf8", string([]byte{0xff, 0xfe, '('})},
@@ -285,6 +292,58 @@ func TestFormulaEvalDifferential(t *testing.T) {
 		}
 		if got != want {
 			t.Fatalf("Eval(%q) = %v, want %v", expr, got, want)
+		}
+	})
+}
+
+// clampRef mirrors the whitelist clamp implementation exactly (argument
+// order and NaN propagation included) for the differential test.
+func clampRef(x, lo, hi float64) float64 {
+	if x < lo {
+		return lo
+	}
+	if x > hi {
+		return hi
+	}
+	return x
+}
+
+// TestFormulaFunctionsDifferential checks every whitelisted function against
+// its math/reference implementation bit-for-bit on random inputs — the spot
+// values in TestCompileFormulaEval cannot catch a swapped argument or a
+// subtly wrong curve across the whole input domain.
+func TestFormulaFunctionsDifferential(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		a := rapid.Float64Range(-100, 100).Draw(t, "a")
+		b := rapid.Float64Range(-100, 100).Draw(t, "b")
+		fa := strconv.FormatFloat(a, 'g', -1, 64)
+		fb := strconv.FormatFloat(b, 'g', -1, 64)
+		for _, tc := range []struct {
+			expr string
+			want float64
+		}{
+			{"min(" + fa + "," + fb + ")", math.Min(a, b)},
+			{"max(" + fa + "," + fb + ")", math.Max(a, b)},
+			{"abs(" + fa + ")", math.Abs(a)},
+			{"sqrt(" + fa + ")", math.Sqrt(a)},
+			{"log10(" + fa + ")", math.Log10(a)},
+			{"clamp(" + fa + "," + fb + ",1)", clampRef(a, b, 1)},
+			{"clamp(" + fa + ",-1," + fb + ")", clampRef(a, -1, b)},
+		} {
+			f, err := CompileFormula(tc.expr)
+			if err != nil {
+				t.Fatalf("CompileFormula(%q): %v", tc.expr, err)
+			}
+			got, _ := f.Eval(FormulaVars{})
+			if math.IsNaN(tc.want) {
+				if !math.IsNaN(got) {
+					t.Fatalf("Eval(%q) = %v, want NaN", tc.expr, got)
+				}
+				continue
+			}
+			if got != tc.want {
+				t.Fatalf("Eval(%q) = %v, want %v", tc.expr, got, tc.want)
+			}
 		}
 	})
 }

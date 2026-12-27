@@ -358,6 +358,49 @@ func TestHandleActionReapplyRulesDispatch(t *testing.T) {
 	}
 }
 
+// TestReapplyRulesCustomFormulaRescores pins the reapply_rules scoring
+// contract: a `formula:` edit re-scores already-evaluated items from their
+// STORED metrics (no LLM call) and subtracts the freshly applied rule
+// penalties — exactly what actionReapplyRules' doc comment promises.
+func TestReapplyRulesCustomFormulaRescores(t *testing.T) {
+	p, d, noteID, _, itemID := readerFixture(t, "a webinar about webinars")
+
+	// Stored evaluation metrics (as the classify drain would have written).
+	if _, err := d.Exec(`UPDATE ct_rss_items SET
+		significance = 0.7, negativity = 0.2, personal_relevance = 0.6,
+		affected_now_direct = 3.2, affected_now_indirect = 40,
+		affected_future_direct = 120.5, affected_future_indirect = 2000,
+		evaluated = 1 WHERE id = ?`, itemID); err != nil {
+		t.Fatalf("set metrics: %v", err)
+	}
+
+	// Custom formula over the stored relevance + a penalty rule ("webinar"
+	// occurs twice in the content → 2 x 2 = 4 penalty points).
+	setNoteBody(t, d, noteID, "formula: 10*rel - penalty\nwebinar: 2\n")
+
+	res, err := p.HandleAction(context.Background(), d.DB, 0, noteID, "reapply_rules",
+		json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("reapply_rules: %v", err)
+	}
+	if m, ok := res.(map[string]any); !ok || m["applied"] != 1 {
+		t.Fatalf("reapply_rules result: %#v", res)
+	}
+
+	var penalty, points float64
+	if err := d.QueryRow(`SELECT penalty_score, points FROM ct_rss_items WHERE id = ?`, itemID).Scan(&penalty, &points); err != nil {
+		t.Fatalf("load item: %v", err)
+	}
+	if penalty != 4 {
+		t.Errorf("penalty_score = %v, want 4 (2 occurrences x 2)", penalty)
+	}
+	// 10 x 0.6 (stored personal_relevance) - 4 — zero metrics would floor
+	// at 0, so this proves the stored metrics drove the re-score.
+	if points != 2 {
+		t.Errorf("points = %v, want 2 (10*0.6 - 4 from stored metrics)", points)
+	}
+}
+
 func TestReclassifyAllAction(t *testing.T) {
 	p, d, noteID, feedID, itemID := readerFixture(t, "content")
 	rec := installEnqueue(t, p)

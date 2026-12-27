@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // --- Jev decision-model client (TypeSafe AI "System One") ---
@@ -286,11 +287,18 @@ func parseRetryAfter(h string) time.Duration {
 	return d
 }
 
-// jevErrSnippet trims an error response body for error messages.
+// jevErrSnippet trims an error response body for error messages: surrounding
+// whitespace removed, capped at 300 bytes on a UTF-8 rune boundary (never
+// mid-rune — the snippet lands in logs and the UI's classify_error, and a
+// hostile endpoint must not inject invalid UTF-8 there).
 func jevErrSnippet(raw []byte) string {
 	s := strings.TrimSpace(string(raw))
 	if len(s) > 300 {
-		s = s[:300] + "…"
+		cut := 300
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "…"
 	}
 	return s
 }
