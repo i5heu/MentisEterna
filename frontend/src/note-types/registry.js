@@ -187,6 +187,50 @@ const registry = [
     },
 
     {
+        id: "table",
+        label: "Table",
+        component: defineAsyncComponent(
+            () => import("./table/TableNoteType.vue"),
+        ),
+        emptyCustomData: () => ({
+            columns: [
+                { key: "c1", name: "Column 1" },
+                { key: "c2", name: "Column 2" },
+            ],
+            rows: [],
+        }),
+        normalizeCustomData(raw, _note) {
+            if (!raw || typeof raw !== "object") {
+                return {
+                    columns: [
+                        { key: "c1", name: "Column 1" },
+                        { key: "c2", name: "Column 2" },
+                    ],
+                    rows: [],
+                };
+            }
+            return {
+                columns: Array.isArray(raw.columns)
+                    ? raw.columns.map((c, i) => ({
+                          key: c?.key || `c${i + 1}`,
+                          name: c?.name || "",
+                      }))
+                    : [],
+                rows: Array.isArray(raw.rows)
+                    ? raw.rows.map((r, i) => ({
+                          key: r?.key || `r${i + 1}`,
+                          cells:
+                              r?.cells && typeof r.cells === "object"
+                                  ? r.cells
+                                  : {},
+                      }))
+                    : [],
+            };
+        },
+        supportsSchemaFallback: false,
+    },
+
+    {
         id: "home",
         label: "Home",
         component: defineAsyncComponent(

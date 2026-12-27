@@ -12,6 +12,7 @@ import (
 	_ "github.com/i5heu/MentisEterna/pkg/notetype/recipe"
 	_ "github.com/i5heu/MentisEterna/pkg/notetype/recipeoverview"
 	_ "github.com/i5heu/MentisEterna/pkg/notetype/rss"
+	_ "github.com/i5heu/MentisEterna/pkg/notetype/table"
 	_ "github.com/i5heu/MentisEterna/pkg/notetype/task"
 	_ "github.com/i5heu/MentisEterna/pkg/notetype/taskoverview"
 	_ "github.com/i5heu/MentisEterna/pkg/notetype/want"
