@@ -149,10 +149,15 @@ func NewBatchClient(baseURL, model, apiKey string) *BatchClient {
 
 // NewBatchClientFromChat derives a batch client from a resolved chat client,
 // carrying over the model, credentials, and ledger tags (not the HTTP
-// client — see BatchClient).
+// client — see BatchClient). A guarded chat client (note-sourced base URL)
+// yields a guarded batch client.
 func NewBatchClientFromChat(c *ChatClient) *BatchClient {
 	if c == nil {
 		return nil
+	}
+	httpClient := newBatchHTTPClient()
+	if c.ssrfGuarded {
+		httpClient = newGuardedBatchHTTPClient()
 	}
 	return &BatchClient{
 		BaseURL:  c.BaseURL,
@@ -161,7 +166,7 @@ func NewBatchClientFromChat(c *ChatClient) *BatchClient {
 		Usage:    c.Usage,
 		Source:   c.Source,
 		Provider: c.Provider,
-		http:     newBatchHTTPClient(),
+		http:     httpClient,
 	}
 }
 

@@ -22,6 +22,16 @@ import (
 // Archive chat (POST /notes/chat — retrieval-augmented answers over notes)
 // ---------------------------------------------------------------------------
 
+// allowPrivateLLMHosts lifts internal/llm's SSRF guard for note-sourced
+// provider URLs for the duration of a test (the inferencer notes here bind
+// usages to loopback httptest stubs; production leaves the guard on).
+func allowPrivateLLMHosts(t *testing.T) {
+	t.Helper()
+	old := llm.AllowPrivateHosts
+	llm.AllowPrivateHosts = true
+	t.Cleanup(func() { llm.AllowPrivateHosts = old })
+}
+
 // chatStubServer is an OpenAI-compatible chat backend recording the prompts
 // it receives; it answers with a canned message.
 type chatStubServer struct {
@@ -156,6 +166,7 @@ func chatWithPost(t *testing.T, s *Server, query string) *httptest.ResponseRecor
 // boundaries), answer deltas, then the full answer — with an "llm" stage
 // status before the first token.
 func TestArchiveChatStreamsThinkingAndAnswerDeltas(t *testing.T) {
+	allowPrivateLLMHosts(t) // the inferencer note binds chat to the loopback stub
 	config.Reset()
 	t.Cleanup(config.Reset)
 	s, _, _ := setupChatServer(t)
@@ -255,6 +266,7 @@ func TestArchiveChatStreamsThinkingAndAnswerDeltas(t *testing.T) {
 }
 
 func TestArchiveChatRemoteExcludesPrivateNotes(t *testing.T) {
+	allowPrivateLLMHosts(t) // the inferencer note binds chat to the loopback stub
 	config.Reset()
 	t.Cleanup(config.Reset)
 	s, public, private := setupChatServer(t)
@@ -314,6 +326,7 @@ func TestArchiveChatRemoteExcludesPrivateNotes(t *testing.T) {
 }
 
 func TestArchiveChatLocalIncludesPrivateNotes(t *testing.T) {
+	allowPrivateLLMHosts(t) // the inferencer note carries a loopback placeholder base_url (local pin: never dialed)
 	config.Reset()
 	t.Cleanup(config.Reset)
 	s, public, private := setupChatServer(t)

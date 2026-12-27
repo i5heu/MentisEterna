@@ -98,12 +98,15 @@ async function main() {
     // ---- app server with local mock LLM as the "LocalAI" backend ----
     // Transport knobs zeroed for speed (cooldowns/retries only matter against
     // a flaky backend; the mock always answers 200). Idle-stop disabled so
-    // the app never POSTs /backend/shutdown at the mock.
+    // the app never POSTs /backend/shutdown at the mock. The ALLOW_PRIVATE_HOSTS
+    // hatches lift the SSRF guards (feeds, Mastodon instance, and the
+    // llm_inferencer note's provider URL all point at loopback mocks here).
     const server = await bootServer({
         serverDir,
         env: {
             MENTIS_RSS_ALLOW_PRIVATE_HOSTS: "1",
             MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS: "1",
+            MENTIS_LLM_ALLOW_PRIVATE_HOSTS: "1",
         },
         configExtra: `
 [llm]

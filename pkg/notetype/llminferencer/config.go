@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -93,11 +94,34 @@ func providerLabel(p string) string {
 	return p
 }
 
-// validateBaseURL checks that a base URL is a valid http(s) URL.
+// validateBaseURL checks that a base URL is a valid http(s) URL suitable as
+// a note-sourced provider endpoint. Note config is editable by any session
+// through the app, so the URL is untrusted input (same trust level as RSS
+// feed URLs): userinfo/query/fragment are refused (they would let the
+// appended /v1/<path> land in the query string instead of the path), and
+// literal non-public addresses plus localhost hostnames are refused at save
+// time. Hostnames can only be judged after DNS resolution — that enforcement
+// is the dial-time SSRF guard in internal/llm (ssrf.go). The escape hatch
+// MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1 (llm.AllowPrivateHosts) lifts the address
+// checks for self-hosters with an internal provider gateway, but never the
+// structural ones.
 func validateBaseURL(field, raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("llm_inferencer: %s must be a valid http(s) URL, got %q", field, raw)
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("llm_inferencer: %s must not carry userinfo, a query, or a fragment, got %q", field, raw)
+	}
+	if llm.AllowPrivateHosts {
+		return nil
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("llm_inferencer: %s must not point at localhost (SSRF guard; set MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1 to allow internal providers)", field)
+	}
+	if ip := net.ParseIP(host); ip != nil && !llm.IsPublicIP(ip) {
+		return fmt.Errorf("llm_inferencer: %s points at a non-public address %s (SSRF guard; set MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1 to allow internal providers)", field, ip)
 	}
 	return nil
 }

@@ -160,6 +160,11 @@ type ChatClient struct {
 	Provider string
 
 	http *http.Client
+
+	// ssrfGuarded reports whether this client's dials pass the SSRF guard
+	// (note-sourced base URLs; see ssrf.go). Batch clients derived via
+	// NewBatchClientFromChat inherit it.
+	ssrfGuarded bool
 }
 
 // NewChatClient creates a chat client for the given base URL and model.

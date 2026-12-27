@@ -213,8 +213,10 @@ func ResolveChat(db *sql.DB, usage string) (*llm.ChatClient, ResolvedChat, error
 				return nil, res, err
 			}
 			// Tagged for the call ledger: this is a remote, provider-bound
-			// call of the app usage.
-			client := llm.NewChatClientWithKey(baseURL, b.Model, row.Key).
+			// call of the app usage. The base URL comes from note config
+			// (editable by any session — untrusted input), so the client
+			// dials through the SSRF guard (internal/llm/ssrf.go).
+			client := llm.NewGuardedChatClientWithKey(baseURL, b.Model, row.Key).
 				TagUsage(usage, SourceNote, row.Provider)
 			res = ResolvedChat{
 				Usage:            usage,

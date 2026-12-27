@@ -121,6 +121,12 @@ API-keyed clients skip the LocalAI idle-stop machinery (`BeginBackendUse`
 is a no-op for them — the `/backend/shutdown` behavior is LocalAI-only and
 must never fire at OpenRouter/Mistral).
 
+Note-sourced base URLs (this note's `base_url` / per-tier overrides) use
+`llm.NewGuardedChatClientWithKey` instead: every dial passes the SSRF guard
+in `internal/llm/ssrf.go` (see §9). `NewBatchClientFromChat` inherits the
+guard, and the `test`/`list_models` actions use the guarded transports too.
+config.toml-sourced clients keep the plain constructor.
+
 All endpoint URLs (chat, embeddings, OCR, STT, model lists — for both the
 `config.toml` clients and inferencer notes) go through
 `llm.OpenAIEndpoint(base, path)`, which accepts every base-URL convention
@@ -311,8 +317,20 @@ id `llm_inferencer`, manifest `singleton: true`):
   AES-256-GCM encrypted (`docs/Backups.md`).
 - The `test`/`list_models` actions run with the caller's note scope and use
   the stored key only against the note's own configured endpoint.
-- Provider endpoints are user-configured exactly like `[llm] base_url` in
-  `config.toml` (same trust level — a single-user self-hosted app).
+- Provider endpoints from the note are UNTRUSTED input (any session can
+  edit the note through the app — unlike `config.toml`, which needs host
+  access). They therefore dial through the SSRF guard in
+  `internal/llm/ssrf.go`: loopback/private/link-local/multicast/unspecified
+  and the CGNAT/Tailscale space `100.64.0.0/10` are refused on the resolved
+  IP per dial (redirect hops included — DNS rebinding cannot bypass it), so
+  the stored API key can never be sent to an internal address and internal
+  HTTP services cannot be probed through the note. `validateBaseURL`
+  (`config.go`) additionally refuses userinfo/query/fragment and literal
+  non-public addresses at save time. config.toml-sourced clients
+  (`[llm] base_url`, tiers, features) are operator configuration and stay
+  unguarded. Escape hatch for self-hosters whose provider gateway lives on
+  the LAN/tailnet: `MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1` (mirrors
+  `MENTIS_RSS_ALLOW_PRIVATE_HOSTS` / `MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS`).
 
 ## 10. Testing
 

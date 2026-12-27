@@ -81,6 +81,16 @@ func saveCfg(t *testing.T, db *sql.DB, noteID int64, payload string) {
 	}
 }
 
+// allowPrivateLLMHosts lifts internal/llm's SSRF guard for note-sourced
+// provider URLs for the duration of a test (httptest providers live on
+// 127.0.0.1; production leaves the guard on).
+func allowPrivateLLMHosts(t *testing.T) {
+	t.Helper()
+	old := llm.AllowPrivateHosts
+	llm.AllowPrivateHosts = true
+	t.Cleanup(func() { llm.AllowPrivateHosts = old })
+}
+
 // loadCfgJSON loads a note's config via the plugin's ConfigLoader.
 func loadCfgJSON(t *testing.T, db *sql.DB, noteID int64) map[string]any {
 	t.Helper()
@@ -133,6 +143,7 @@ func TestValidateConfigRules(t *testing.T) {
 	// Shapes a user could author still fail loudly with a precise message.
 	bad := []string{
 		`{"provider":"not-a-provider"}`,
+		`{"provider":"compatible","base_url":"http://192.168.1.5:8080"}`, // private literal IP (SSRF guard; see TestValidateBaseURLSSRFGuard)
 		`{"provider":"compatible"}`,                                                 // no base_url
 		`{"provider":"mistral","base_url":"ftp://x"}`,                               // scheme
 		`{"provider":"openrouter","default_tier":"huge"}`,                           // bad default tier
@@ -154,7 +165,6 @@ func TestValidateConfigRules(t *testing.T) {
 		``,
 		`{"provider":"openrouter"}`,
 		`{"provider":"mistral","base_url":"https://api.mistral.eu/v1"}`,
-		`{"provider":"compatible","base_url":"http://192.168.1.5:8080"}`,
 		`{"provider":"openrouter","api_key":"sk-live","tiers":{"tiny":{"model":"m"}},"usages":{"title":{"model":"prov/big"}}}`,
 		`{"provider":"openrouter","default_tier":"tiny","tiers":{"tiny":{"model":"m"}}}`,
 		`{"provider":"openrouter","default_tier":"tiny","tiers":{"tiny":{"model":"m"}},"usages":{"rss_classify":{"local":true},"title":{"tier":"tiny"}}}`,
@@ -428,6 +438,7 @@ func TestResolveIncompleteBindingFallsThrough(t *testing.T) {
 }
 
 func TestResolvePerTierBaseURLOverride(t *testing.T) {
+	allowPrivateLLMHosts(t) // the per-tier override points at a loopback placeholder; no dial
 	db := testDB(t)
 
 	sibling := createNote(t, db, "Inferencer", PluginID, 0)
@@ -522,6 +533,7 @@ func testChatServer(t *testing.T, key string) *httptest.Server {
 }
 
 func TestActionTestSucceeds(t *testing.T) {
+	allowPrivateLLMHosts(t)
 	srv := testChatServer(t, "sk-live-key")
 	defer srv.Close()
 
@@ -601,6 +613,7 @@ func TestActionTestBadRequests(t *testing.T) {
 }
 
 func TestActionTestReportsProviderError(t *testing.T) {
+	allowPrivateLLMHosts(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
@@ -633,6 +646,7 @@ func TestActionTestReportsProviderError(t *testing.T) {
 }
 
 func TestActionListModels(t *testing.T) {
+	allowPrivateLLMHosts(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
 			http.NotFound(w, r)
@@ -818,6 +832,7 @@ func TestBuildView(t *testing.T) {
 // users to paste) must make both actions dial /v1/<endpoint> instead of
 // doubling the segment into a provider 404.
 func TestActionsNormalizeV1StyleBase(t *testing.T) {
+	allowPrivateLLMHosts(t)
 	paths := make(chan string, 16)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths <- r.URL.Path
@@ -943,5 +958,63 @@ func TestSaveConfigSanitizesUnknownEntries(t *testing.T) {
 	}
 	if err := (&Plugin{}).ValidateConfig(json.RawMessage(`{"provider":"openrouter","usages":{"rss_classify":{}}}`)); err == nil {
 		t.Fatal("empty binding on a known usage id must still error")
+	}
+}
+
+// TestValidateBaseURLSSRFGuard pins the save-time gate for note-sourced
+// provider URLs: structural smuggling (userinfo/query/fragment — which would
+// let the appended /v1/<path> land in the query string) and literal
+// non-public addresses are refused, public endpoints stay valid, and the
+// MENTIS_LLM_ALLOW_PRIVATE_HOSTS escape hatch lifts only the address checks.
+// Hostnames are judged at dial time by internal/llm's guard, not here.
+func TestValidateBaseURLSSRFGuard(t *testing.T) {
+	p := &Plugin{}
+	save := func(raw string) error {
+		return p.ValidateConfig(json.RawMessage(fmt.Sprintf(`{"provider":"compatible","base_url":%q}`, raw)))
+	}
+
+	refused := []string{
+		"https://user@openrouter.ai/api",       // userinfo
+		"https://openrouter.ai/api?x=1",        // query
+		"https://openrouter.ai/api#frag",       // fragment
+		"http://169.254.169.254/latest/meta-data?", // cloud metadata + query trick
+		"http://127.0.0.1:8080",                // loopback
+		"http://localhost:8080",                // localhost hostname
+		"http://foo.localhost:8080",            // .localhost suffix
+		"http://10.0.0.5:1234/v1",              // RFC1918
+		"http://192.168.1.20",                  // RFC1918
+		"http://172.16.0.9:9000",               // RFC1918
+		"http://100.111.10.89:8188",            // CGNAT/Tailscale
+		"http://[::1]:8080",                    // IPv6 loopback
+		"http://[fc00::1]:8080",                // IPv6 ULA
+		"http://[fe80::1]:8080",                // IPv6 link-local
+	}
+	for _, raw := range refused {
+		if err := save(raw); err == nil {
+			t.Errorf("base_url %q must be refused", raw)
+		}
+	}
+
+	accepted := []string{
+		"https://openrouter.ai/api/v1",
+		"https://api.mistral.ai/v1",
+		"http://203.0.113.9:8080/v1", // TEST-NET-3 documentation range: public per the guard
+	}
+	for _, raw := range accepted {
+		if err := save(raw); err != nil {
+			t.Errorf("base_url %q must be accepted: %v", raw, err)
+		}
+	}
+
+	// The escape hatch lifts the address checks — never the structural ones.
+	allowPrivateLLMHosts(t)
+	if err := save("http://127.0.0.1:9999"); err != nil {
+		t.Errorf("with the hatch, a loopback literal must be accepted: %v", err)
+	}
+	if err := save("http://localhost:9999"); err != nil {
+		t.Errorf("with the hatch, localhost must be accepted: %v", err)
+	}
+	if err := save("https://openrouter.ai/api?x=1"); err == nil {
+		t.Error("with the hatch, a query must still be refused")
 	}
 }

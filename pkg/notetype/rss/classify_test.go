@@ -528,6 +528,7 @@ func TestClassifyUserMessageCapsContent(t *testing.T) {
 // yield that note's model/endpoint/key, and without one the config.toml
 // feature client applies. No network is dialed — client construction only.
 func TestClassifierResolvesThroughInferencerNote(t *testing.T) {
+	allowPrivateLLMHosts(t) // the inferencer config points at a loopback placeholder; no dial
 	p := notetype.Registry[PluginID].(*Plugin)
 	d := plugintest.DB(t, p)
 	if err := notetype.Registry["llm_inferencer"].InitSchema(d.DB); err != nil {
@@ -584,6 +585,7 @@ func TestClassifierResolvesThroughInferencerNote(t *testing.T) {
 // must be downgraded to the local config.toml client so the private body
 // never leaves the machine.
 func TestClassifierPrivatePromptNoteDowngradesRemote(t *testing.T) {
+	allowPrivateLLMHosts(t) // the inferencer config points at a loopback placeholder; no dial
 	p := notetype.Registry[PluginID].(*Plugin)
 	d := plugintest.DB(t, p)
 	if err := notetype.Registry["llm_inferencer"].InitSchema(d.DB); err != nil {
@@ -668,6 +670,16 @@ func createTestNote(t *testing.T, d *db.DB, title, noteType string, parent int64
 	}
 	id, _ := res.LastInsertId()
 	return id
+}
+
+// allowPrivateLLMHosts lifts internal/llm's SSRF guard for note-sourced
+// provider URLs for the duration of a test (the inferencer configs here
+// point at loopback placeholders; no network is dialed).
+func allowPrivateLLMHosts(t *testing.T) {
+	t.Helper()
+	old := llm.AllowPrivateHosts
+	llm.AllowPrivateHosts = true
+	t.Cleanup(func() { llm.AllowPrivateHosts = old })
 }
 
 // saveInferencerCfg saves an llm_inferencer note's config inside a tx.

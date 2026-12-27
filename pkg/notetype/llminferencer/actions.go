@@ -107,9 +107,10 @@ func (p *Plugin) actionTest(ctx context.Context, db *sql.DB, noteID int64, param
 	}
 
 	// The production client: same transport, auth header, and retry policy
-	// ResolveChat hands to consumers. Tagged as a connection test so its
+	// ResolveChat hands to consumers — including the SSRF guard, since the
+	// base URL comes from note config. Tagged as a connection test so its
 	// (real, billable) provider calls show up in the ledger's statistics.
-	client := llm.NewChatClientWithKey(baseURL, model, row.Key).
+	client := llm.NewGuardedChatClientWithKey(baseURL, model, row.Key).
 		TagUsage(statsUsageTest, SourceNote, row.Provider)
 	start := time.Now()
 	reply, err := client.Complete([]llm.ChatMessage{{Role: "user", Content: "Reply with the single word: OK"}})
@@ -189,7 +190,9 @@ func (p *Plugin) actionClearStats(ctx context.Context, db *sql.DB) (any, error) 
 // total reports the uncapped count.
 func fetchProviderModels(baseURL, key string) ([]ModelEntry, int, error) {
 	url := llm.OpenAIEndpoint(baseURL, "models")
-	client := &http.Client{Timeout: 15 * time.Second}
+	// The base URL comes from note config (untrusted input): dial through
+	// the SSRF guard like the chat clients do.
+	client := llm.NewGuardedHTTPClient(15 * time.Second)
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, 0, err

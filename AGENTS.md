@@ -111,6 +111,20 @@ and errors. The note's view aggregates it (per usage×routing×model, recent
 calls, local↔remote split, 90-day retention via the `stats_retention` cron
 job; `clear_stats` action wipes it). See docs/LLMInferencer.md §6.
 
+**SSRF guard on note-sourced provider URLs**: the note's `base_url` (and
+per-tier overrides) is editable through the app by any session — untrusted
+input at the same trust level as RSS feed URLs. Clients built from it
+(`llm.NewGuardedChatClientWithKey`, the `test`/`list_models` actions, and
+batch clients derived via `NewBatchClientFromChat`) dial through the guard
+in `internal/llm/ssrf.go`: loopback/private/link-local/multicast/unspecified
+plus the CGNAT/Tailscale space `100.64.0.0/10` are refused on the resolved
+IP per dial (redirect hops included, so DNS rebinding cannot bypass it).
+`validateBaseURL` additionally refuses userinfo/query/fragment and literal
+non-public addresses at save time. config.toml-sourced clients stay
+unguarded (operator configuration — a LAN/tailnet `[llm] base_url` keeps
+working). Escape hatch for self-hosters with an internal provider gateway:
+`MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1` (mirrors the RSS/Mastodon hatches).
+
 ## MCP Endpoint
 
 `POST /mcp` speaks a minimal MCP streamable-http subset: single JSON-RPC 2.0
