@@ -17,6 +17,7 @@ hierarchy. Articles are fetched into fast plugin tables; an explicit
 | Points | Each evaluated article gets **points 0–10**: `10 × (wSig·significance + wRel·relevance + wPos·(1−negativity) + wHum·humansTerm) − rule penalties`. Weights and the `min_points` reject floor are body rules; the timeline's default sort is **unread first, ranked by points** (read items sink). |
 | Ban words / penalties | Matching article → rejected bucket, hidden behind a "show rejected" toggle; never silently destroyed. Penalty points accumulate and subtract from points; ≥ threshold ⇒ rejected (threshold 0 = disabled). Evaluated items below `min_points` (default 2.0; 0 = off) ⇒ rejected — only applies to items whose classification actually carried evaluation data. |
 | Article storage | Plugin tables, not auto-notes. "Save as Note" creates a real child note (with embeddings) under the RSS note — ingest-pipeline pattern. |
+| Scoring model (v2) | **Proposed — see §15 (not yet implemented).** Articles judged by the **Jev decision model** (TypeSafe AI) through a nested Jev block in the llm_inferencer note; dimension values are expected values over Jev's calibrated probabilities; user-defined `formula:` expressions; optional `tag:` vocabulary judged as noul questions; the LLM classifier remains as the fallback path. |
 
 Out of scope for v1 in the last section.
 
@@ -767,3 +768,288 @@ textarea like `standard`).
   out of scope resolution); prompt-history per item (re-classify comparison)
 - Same-story dedupe across feeds; OPML import/export; illustrated markdown extraction
 - Scheduling windows per feed; auto-save high-quality items as notes by rule
+
+---
+
+## 15. Jev-judged scoring (v2) — PROPOSED DESIGN (pending confirmation)
+
+Status: **design only, not implemented.** Once built it supersedes parts of
+§5 (prompt contract) and §6 (points formula) **on the Jev path**; those
+sections get reconciled at implementation time. Settled with the user: the
+judge is the **actual Jev decision-model API** (not a re-implementation of
+its pattern); its config lives in a **nested Jev block inside the
+llm_inferencer note**; on the Jev path the **reflection paragraph is
+dropped** and **tags come from a body `tag:` vocabulary** judged as noul
+questions; scoring stays customizable through **user-defined `formula:`
+expressions**; rollout is **design first, then build** in tested stages.
+
+### 15.1 What Jev is (and why it judges)
+
+Jev (TypeSafe AI) is a "System One" decision model: **state in → typed
+probabilistic decisions out, no text generation**. One HTTP call:
+
+```
+POST https://api.typesafe.ai/v1/systemone
+Authorization: Bearer <key>
+{"model": "jev-1.16.0", "state": <string|object|array>,
+ "questions": {"<id>": {"type": "noul"|"score"|"choice",
+                        "instructions": "...", "criteria": ...}}}
+```
+
+- **Question types**: `noul` (yes/no → one probability, no confidence),
+  `score` (2–10 ordered levels → per-level `probabilities`, a continuous
+  expected level index, `legend`, `confidence`), `choice` (≤255 options →
+  per-option `probabilities`, argmax `choice`, `confidence`).
+- **Response**: `{model, answers: {...}, usage: {input_tokens,
+  output_tokens}}` — `model` echoes the **versioned** model that answered
+  (log it); `usage.input_tokens` is the sole billing basis (~$0.042/M input
+  tokens, output free; intro rate $0.021 until 2026-12-31). 70–500 ms per
+  call; the state is read once and all questions are evaluated in parallel.
+  Limits: ≤64k tokens/request, state + any one question ≤32k tokens.
+- **Errors**: 400/401/413/415/422 = do not retry; 429 = backoff honoring
+  `retry-after`; 529 = backoff 1s→2s→4s + jitter; overall timeout.
+- **Why it judges better than a generating LLM**: today's classifier
+  free-generates numbers (uncalibrated, scale-drifting, format-fragile).
+  Jev returns **calibrated distributions over code-owned option sets**;
+  dimension values become **expected values computed in code** — exactly
+  TypeSafe's composite-scoring guidance: the model produces atomic typed
+  judgments, code normalizes/weights/vetoes, every raw distribution is
+  retained, and composite confidence = **min across questions**.
+- **Jev generates no text**: the reflection paragraph is not produced on
+  the Jev path; the summarizer pass (factual headline + F/O/Q digest,
+  §5a) stays on the chat LLM; tags come from a body vocabulary judged as
+  noul questions (§15.3).
+
+### 15.2 Configuration: nested Jev block in the llm_inferencer note
+
+The singleton note **keeps its chat provider** (openrouter/mistral/
+compatible) untouched — archive chat, rss_summarize, titles etc. are
+unaffected. Its config gains an optional **`jev` object**:
+
+```json
+"jev": {"base_url": "https://api.typesafe.ai", "model": "jev-1.16.0",
+        "api_key": "<write-only>", "api_key_set": true}
+```
+
+- `api_key` is **write-only** with exactly the existing key's semantics
+  (empty on save keeps the stored key; removal via a new `clear_jev_key`
+  action; `api_key_set` is read-only). `base_url`/`model` default to
+  `https://api.typesafe.ai` / `jev-1.16.0` (pin versioned model IDs).
+- **UsageBinding gains a fourth mode `{jev: true}`** (exactly-one-of is now
+  tier | model | local | jev), valid **only for decision usages**:
+  `internal/llm.UsageSpec` gains a `Decision` flag and `rss_classify` is
+  marked `Decision: true`. Validation rejects `{jev: true}` on non-decision
+  usages and when the note has no `jev` block; `sanitizeConfig` resolves
+  conflicts (local > jev > tier > model) and drops inert jev bindings.
+- **Storage**: `ct_llm_inferencer_config` gains `jev_base_url`,
+  `jev_model`, `jev_api_key` columns (ALTER TABLE via a new
+  `ensureConfigColumns` helper mirroring the rss plugin's
+  `ensureItemColumns` pattern); SaveConfig/LoadConfig round-trip the block
+  like the rest of the config (plugintest covers the shape).
+- **Resolution** (additions in `pkg/notetype/llminferencer/resolve.go`):
+  - `ResolveJev(db, usage) (*llm.JevClient, ResolvedJev, error)` — singleton
+    note → usage bound `{jev: true}` + jev block present + key set →
+    `llm.NewGuardedJevClientWithKey(baseURL, model, key)` tagged source
+    `"jev"` (new `llm.ChatSourceJev`); otherwise **nil** (no binding).
+    Refuses non-decision usages.
+  - `ResolveJevForNotes(db, usage, noteIDs...)` — privacy guard mirroring
+    `ResolveChatForNotes`: any high_private content note → **nil + warning**
+    (the caller falls back to the local LLM path; Jev is remote and never
+    receives private content).
+  - `ResolveChat` **ignores** `{jev: true}` bindings (`bindsUsage` returns
+    nil for them), so chat resolution is byte-identical to today.
+  - `ResolvedJev` mirrors `ResolvedChat` (`{Usage, Source: "jev",
+    InferencerNoteID, BaseURL, Model, Warning}`).
+- **SSRF**: the note-sourced jev `base_url` is untrusted input like any
+  note-sourced provider URL — `validateBaseURL` at save time plus the
+  dial-time guard in `internal/llm/ssrf.go`; escape hatch
+  `MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1` (same as chat clients).
+- **Stats ledger**: every Jev call reports through `emitCallStats` with
+  `Source: "jev"`, `Provider: "jev"`, `Model` = the versioned model echoed
+  in the response, `PromptTokens` = `usage.input_tokens`, `DurationMS`, and
+  `OK`/`Error` on failure — the llm_inferencer view aggregates them like
+  chat calls (the local↔remote split gains a jev routing source).
+- **Actions**: `test` gains a Jev arm (one tiny noul question, reports the
+  answering model + probability); `list_models` is not applicable to Jev
+  (hidden in the UI); new `clear_jev_key` action.
+- **Frontend** (llm_inferencer component, stage 6): a "Jev (decision
+  model)" section (base URL, model, write-only key + set indicator, test
+  button) and a "Jev" option in the usage-binding picker, shown only for
+  decision usages.
+
+### 15.3 The Jev question set (`pkg/notetype/rss/jev.go`, code-owned)
+
+One `Decide` call per article; `state` = `{"title", "feed", "url",
+"content"}` (content capped at `classifyMaxRunes` = 10k runes as today;
+`url` through `safeURL`). Questions (instructions code-owned and versioned
+with the app, per TypeSafe's guidance — custom `rss_prompt` notes steer
+only the LLM fallback path):
+
+| Question id | Type | Criteria | Code-owned value mapping |
+|---|---|---|---|
+| `significance` | score | 8 levels: none, minimal, low, moderate, noticeable, high, very_high, maximum | values [0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.8, 1.0] → `sig = Σ pᵢ·vᵢ` |
+| `negativity` | noul | "the event is net-negative/harmful for humanity" | `neg` = the noul probability |
+| `relevance` | score | 5 levels: none, mild, high, very_high, extreme | values [0, 0.3, 0.6, 0.8, 1.0]; instructions embed the personal context (Germany/EU, cloud/Go/distributed systems, medical breakthroughs) moved from the default prompt |
+| `affected_now_direct` / `affected_now_indirect` / `affected_future_direct` / `affected_future_indirect` | choice | 6 options: none, thousands, millions, hundreds_of_millions, billions, everyone (with descriptions) | values in millions [0, 0.001, 1, 100, 1000, 8000] → expected millions per dimension |
+| `tag_<slug>` (one per body `tag:` rule, cap 20) | noul | "Is this article substantially about \<name\>?" | p ≥ 0.5 ⇒ tag applied; probability stored |
+
+Dimension values are **expected values over the returned probabilities**
+(no self-consistency sampling needed — Jev returns distributions natively).
+Item `conf` = **min confidence across the confidence-bearing answers**
+(score/choice carry confidence; noul does not; default 1.0 when none).
+Every raw distribution lands in `decisions_json` (audit requirement).
+
+### 15.4 Judge selection & drain integration
+
+- New body rule **`judge: auto|jev|llm`** (default `auto`): `auto` = Jev
+  when `ResolveJevForNotes` yields a client, else the LLM path; `jev` = Jev,
+  falling back to the LLM path **with a view warning** when unresolvable
+  (no binding/key, or high_private — fail-safe, the reader keeps working);
+  `llm` = today's classifier, unchanged.
+- `classifyPendingItems` resolves the judge once per drain. Jev path: one
+  `Decide` call per item, sequential, progress stream unchanged (70–500
+  ms/call fits the 8-minute budget); results stored via a new
+  `storeJevClassification` writing the same evaluation columns with the
+  expected values + points via the formula + `evaluated=1` +
+  `reflection=''` + `tags_json` from the tag vocabulary + `decisions_json`
+  + `confidence` + `judge='jev'` + `prompt_note_id=0` (the question set is
+  code-owned, no prompt note involved). API errors → `classify_status=
+  'error'` (retried next refresh; the client retries 429/529 internally
+  with backoff).
+- New `ct_rss_items` columns via `ensureItemColumns`: `decisions_json TEXT
+  NOT NULL DEFAULT ''`, `confidence REAL NOT NULL DEFAULT 1`, `judge TEXT
+  NOT NULL DEFAULT 'llm'`.
+- Re-evaluation on the Jev path **overwrites the evaluation columns**
+  (tags_json from the tag vocabulary, reflection cleared) — the same
+  "current judge owns the columns" semantics as today.
+- **Batch mode (§8a) applies to the LLM path only** — on the Jev path no
+  batch submit happens (Jev is direct and fast); the view notes it. The
+  summarizer is unchanged (chat LLM, batch-eligible as today).
+- `reclassify` / `reclassify_all` / `evaluate_missing` keep their queue
+  mechanics; the drain/action picks the judge per reader. `reapply_rules`
+  recomputes points from **stored columns** via the formula — LLM-free, and
+  works for jev-judged items.
+
+### 15.5 Custom formula (carried over from the v1 design)
+
+- Body rule **`formula: <expression>`**, evaluated by a safe interpreter
+  (`pkg/notetype/rss/formula.go`: recursive-descent parser → AST →
+  evaluator; never `eval`, no I/O, no loops; depth cap 64, length cap 500
+  runes; unknown identifiers/functions are parse errors → `rules_warning` +
+  fallback to the default formula).
+- Operators `+ - * /` (binary + unary minus) and parentheses; functions
+  `min(a,b) max(a,b) clamp(x,lo,hi) abs(x) sqrt(x) log10(x)`.
+- Variables — all derived from **stored item columns** on both paths, so
+  `reapply_rules` recomputes without any LLM call: `sig`, `neg`, `rel`,
+  `hum` (log-compressed humans term), `humans` (total millions), `penalty`,
+  `conf`. Result clamped to [0,10], rounded 2dp; non-finite results:
+  +Inf→10, −Inf→0, NaN→0 + warning.
+- No `formula:` rule ⇒ the **default formula** built from the effective
+  `weights:` exactly as today — one code path
+  (`computePoints(m, scoring, penalty)`); `formula:` wins over `weights:`
+  (the view warns).
+- `classificationWeights(db, noteID)` is replaced by
+  `classificationScoring(db, noteID) Scoring` (`{Weights, Formula, Judge}`);
+  all four points-computing call sites migrate (`storeClassificationGuarded`
+  + the new Jev store, the `reclassify` action, `actionReapplyRules`, the
+  batch apply).
+
+### 15.6 Body rules summary (reader note body — plugin read-only)
+
+```
+judge: auto                  # auto|jev|llm — which backend judges articles
+formula: 10*(0.6*sig + 0.4*rel) - penalty
+tag: cloud computing         # optional tag vocabulary → one noul question per tag (Jev path)
+weights: sig=0.5 rel=0.25 pos=0.15 hum=0.10   # default-formula weights
+ban: crypto giveaway         # unchanged
+press release: 6             # unchanged
+threshold: 8                 # unchanged
+min_points: 2                # unchanged
+summarize_min_points: 5      # unchanged
+```
+
+Malformed rule-shaped lines collect into `rules_warning` (unchanged
+pattern); prose is ignored.
+
+### 15.7 View / frontend
+
+- View gains `scoring: {judge, judge_requested, formula, custom, weights,
+  jev: {configured, model, base_url, key_set, warning}}` and per-item
+  `decisions` (raw distributions), `confidence`, `judge`.
+- Cards: judge chip (jev/llm), decision chips (top label + probability),
+  confidence badge, tag chips with probabilities; the points tooltip shows
+  the formula's variable values.
+- Settings: read-only effective judge/formula/warnings display plus Jev
+  status from the inferencer-note resolution; editing stays in the note
+  body / inferencer note per project convention (no UI editor in v2).
+- `get_item` / `reclassify` responses carry decisions + confidence + judge.
+
+### 15.8 Privacy, SSRF, stats (recap)
+
+- high_private reader or prompt note → Jev is never called
+  (`ResolveJevForNotes` → nil) → local LLM path via `ResolveChatForNotes`;
+  warning recorded; the ledger shows the routing.
+- Note-sourced Jev `base_url` → `validateBaseURL` + dial-time SSRF guard;
+  `MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1` escape hatch.
+- Every Jev call reports to the call-stats ledger (source `"jev"`, input
+  tokens, versioned model, latency, errors).
+
+### 15.9 Compatibility
+
+Existing items and points are unchanged until re-evaluated or
+`reapply_rules`; the LLM path behaves byte-identically to today (legacy
+numeric replies still parse); Mistral batch mode is unchanged for the LLM
+path; notes without a `jev` block resolve exactly as today; new columns
+default so pre-v2 rows read cleanly.
+
+### 15.10 Tests
+
+- `internal/llm/jev_test.go`: wire shapes against an httptest stub —
+  request serialization per question type, response parsing (legend,
+  probabilities, confidence, usage, versioned model echo), 429/529 backoff,
+  401/422 no-retry, timeout, stats emission with source `"jev"`.
+- `pkg/notetype/llminferencer/`: plugintest config round-trip with the jev
+  block + `{jev: true}` binding; validation errors (jev binding on a
+  non-decision usage, jev binding without a jev block); `ResolveJev` /
+  `ResolveJevForNotes` (binding, missing key, high_private downgrade,
+  non-decision refusal); `ResolveChat` unaffected by jev bindings; column
+  migration; the `test` action's Jev arm.
+- `pkg/notetype/rss/`: `jev_test.go` (question-set build incl. tag rules
+  and caps, expected-value extraction, conf = min, humans mapping, store
+  semantics incl. reflection cleared + tags from vocabulary + judge column,
+  drain judge selection auto/jev/llm + fallback warning + high_private,
+  error handling, `reapply_rules` with a formula on jev-judged rows, view
+  exposure); `formula_test.go` (grammar, errors, non-finite handling,
+  default-formula ≡ legacy golden cases); `rules_test.go` (`formula:` /
+  `judge:` / `tag:` parsing + warnings + fallback); `score_test.go`
+  equivalence; `migration_test.go` (new columns on a pre-v2 table).
+- e2e: new `frontend/scripts/e2e/lib/mockjev.mjs` (implements
+  `POST /v1/systemone` with deterministic answers incl. probabilities,
+  confidence and usage; the runner sets the SSRF escape-hatch env like for
+  mockmastodon); the rss spec configures the inferencer note's jev block
+  through the real API, sets `judge: jev`, and asserts decision chips,
+  points, and vocabulary tags; `node scripts/e2e-import-check.mjs` runs
+  (new lib file must be git-tracked; the runner's `specFiles` list is
+  updated if a spec file is added).
+- Full runs: `go build ./...`, `go test ./internal/llm/
+  ./pkg/notetype/llminferencer/ ./pkg/notetype/rss/`, frontend jest +
+  `npm run lint` (zero findings) + build, e2e `--filter rss`.
+
+### 15.11 Rollout stages (each ends green: build + package tests)
+
+1. `formula.go` interpreter + tests (pure, no LLM).
+2. `rules.go` (`formula:`, `judge:`, `tag:`) + `score.go` Scoring spec +
+   call-site migration + tests.
+3. `internal/llm/jev.go` client + `"jev"` stats source + tests.
+4. llminferencer: config schema, columns, `ResolveJev`/`ResolveJevForNotes`,
+   actions + tests.
+5. rss `jev.go`: question set, drain integration, storage, judge selection
+   + tests.
+6. `view.go` + Vue (rss reader + llminferencer note) + jest tests.
+7. mockjev e2e + spec updates + import-check + docs reconciliation
+   (§5/§6/§8a notes, `docs/LLMInferencer.md`, AGENTS.md) + full suite.
+
+Minor calls made in this design (flag if you want them changed): judge
+fallback = LLM path with a view warning (fail-safe); the Jev path clears
+`reflection` and rewrites `tags_json` on re-evaluation; tag vocabulary
+capped at 20; `clear_jev_key` is a separate action from `clear_api_key`.
