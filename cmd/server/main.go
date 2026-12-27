@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -21,44 +22,106 @@ import (
 )
 
 func main() {
-	createDB := flag.Bool("create-db", false, "create the SQLite database if it does not exist")
-	configPath := flag.String("config", "config.toml", "path to TOML config file; if absent, defaults are used")
-	flag.Parse()
+	os.Exit(runServer(os.Args[1:], defaultServerDeps()))
+}
 
-	if fi, err := os.Stat(*configPath); err == nil && fi != nil {
-		if err := config.Load(*configPath); err != nil {
-			log.Fatalf("config: %v", err)
+// serverDeps collects every side effect of the server bootstrap so tests
+// can replace them with fakes. Build one with defaultServerDeps and override
+// individual fields.
+type serverDeps struct {
+	stat          func(name string) (os.FileInfo, error)
+	loadConfig    func(path string) error
+	getConfig     func() *config.Config
+	openDB        func(path string) (*db.DB, error)
+	startServer   func(ctx context.Context, d *db.DB, addr string) error
+	notifyContext func(parent context.Context, signals ...os.Signal) (context.Context, context.CancelFunc)
+	logf          func(format string, args ...any)
+	stderr        io.Writer
+}
+
+// defaultServerDeps returns the production wiring.
+func defaultServerDeps() serverDeps {
+	return serverDeps{
+		stat:          os.Stat,
+		loadConfig:    config.Load,
+		getConfig:     config.Get,
+		openDB:        db.Open,
+		startServer:   realStartServer,
+		notifyContext: signal.NotifyContext,
+		logf:          log.Printf,
+		stderr:        os.Stderr,
+	}
+}
+
+// newServerLLMClients builds the six LLM clients the HTTP server needs.
+// Constructing them only reads configuration — no network I/O happens until
+// the first request.
+func newServerLLMClients() (embedding llm.Embedder, title llm.Generator, autoTagger llm.AutoTagger, subtask llm.SubTaskGenerator, ocr llm.OCRer, stt llm.STTer) {
+	return llm.NewEmbeddingClient(),
+		llm.NewTitleClient(),
+		llm.NewAutoTaggerClient(),
+		llm.NewSubTaskClient(),
+		llm.NewTieredOCRClient(),
+		llm.NewTieredSTTClient()
+}
+
+// realStartServer wires the LLM clients into the HTTP server and starts it.
+func realStartServer(ctx context.Context, d *db.DB, addr string) error {
+	embedding, title, autoTagger, subtask, ocr, stt := newServerLLMClients()
+	return server.New(d, addr, embedding, title, autoTagger, subtask, ocr, stt).Start(ctx)
+}
+
+// runServer bootstraps the server and returns the process exit code.
+// Behavior is identical to the original main: same flags, messages and exit
+// codes (0 clean shutdown, 1 fatal error, 2 flag parse error).
+func runServer(args []string, deps serverDeps) int {
+	fs := flag.NewFlagSet("server", flag.ContinueOnError)
+	fs.SetOutput(deps.stderr)
+	createDB := fs.Bool("create-db", false, "create the SQLite database if it does not exist")
+	configPath := fs.String("config", "config.toml", "path to TOML config file; if absent, defaults are used")
+	if err := fs.Parse(args); err != nil {
+		// Match the default CommandLine's ExitOnError semantics: usage
+		// requests (-h/-help) exit 0, parse failures exit 2.
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	if fi, err := deps.stat(*configPath); err == nil && fi != nil {
+		if err := deps.loadConfig(*configPath); err != nil {
+			deps.logf("config: %v", err)
+			return 1
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		log.Fatalf("config: stat %s: %v", *configPath, err)
+		deps.logf("config: stat %s: %v", *configPath, err)
+		return 1
 	} else {
-		log.Printf("config: %s not found; using defaults (copy config.default.toml to customize)", *configPath)
+		deps.logf("config: %s not found; using defaults (copy config.default.toml to customize)", *configPath)
 	}
 
-	dbPath := config.Get().Database.Path
+	dbPath := deps.getConfig().Database.Path
 	if err := requireExistingDBUnlessCreate(dbPath, *createDB); err != nil {
-		log.Fatal(err)
+		deps.logf("%v", err)
+		return 1
 	}
 
-	database, err := db.Open(dbPath)
+	database, err := deps.openDB(dbPath)
 	if err != nil {
-		log.Fatalf("open db: %v", err)
+		deps.logf("open db: %v", err)
+		return 1
 	}
 	defer func() { _ = database.Close() }()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := deps.notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	embeddingClient := llm.NewEmbeddingClient()
-	titleClient := llm.NewTitleClient()
-	autoTaggerClient := llm.NewAutoTaggerClient()
-	subtaskClient := llm.NewSubTaskClient()
-	ocrClient := llm.NewTieredOCRClient()
-	sttClient := llm.NewTieredSTTClient()
-	if err := server.New(database, config.Get().Server.Addr, embeddingClient, titleClient, autoTaggerClient, subtaskClient, ocrClient, sttClient).Start(ctx); err != nil {
-		log.Fatalf("server: %v", err)
+	if err := deps.startServer(ctx, database, deps.getConfig().Server.Addr); err != nil {
+		deps.logf("server: %v", err)
+		return 1
 	}
-	log.Println("server stopped, database closed")
+	deps.logf("server stopped, database closed")
+	return 0
 }
 
 func requireExistingDBUnlessCreate(dbPath string, createDB bool) error {

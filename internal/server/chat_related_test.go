@@ -335,6 +335,11 @@ func TestArchiveChatLocalIncludesPrivateNotes(t *testing.T) {
 	// The chat usage is pinned to the local config.toml system: its base URL
 	// points at the stub, and the inferencer note pins {local: true}.
 	config.Get().LLM.BaseURL = stub.server.URL
+	// No async idle-stop: the resolved local client is real (keyless), so its
+	// lease release would arm a StopDelayMS timer whose goroutine reads the
+	// config global after this test ends, racing with other tests'
+	// config.Reset (found by go test -race).
+	config.Get().LLM.StopBackendOnIdle = false
 	helperCreateNoteRaw(t, s, `{
 		"title":"Inferencer","body":"","type":"llm_inferencer",
 		"custom_data":{

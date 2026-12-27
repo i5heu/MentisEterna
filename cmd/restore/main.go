@@ -21,6 +21,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 
@@ -30,100 +31,168 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "config.toml", "path to TOML config file; if absent, defaults are used")
-	flag.Parse()
-	if flag.NArg() < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: restore [-config config.toml] <s3-backup-key> <output.db>\n")
-		fmt.Fprintf(os.Stderr, "\nConfiguration:\n")
-		fmt.Fprintf(os.Stderr, "  config.toml                    media.endpoints (endpoint definitions)\n")
-		fmt.Fprintf(os.Stderr, "  BACKUP_ENCRYPTION_KEY          hex-encoded 64-char AES-256 key\n")
-		fmt.Fprintf(os.Stderr, "  MEDIA_S3_<ID>_ACCESS_KEY_ID    per-endpoint access key\n")
-		fmt.Fprintf(os.Stderr, "  MEDIA_S3_<ID>_SECRET_ACCESS_KEY per-endpoint secret key\n")
-		os.Exit(1)
-	}
-	remoteKey := flag.Arg(0)
-	outputPath := flag.Arg(1)
+	os.Exit(runRestore(os.Args[1:], defaultRestoreDeps()))
+}
 
-	if fi, err := os.Stat(*configPath); err == nil && fi != nil {
-		if err := config.Load(*configPath); err != nil {
-			log.Fatalf("config: %v", err)
+// restoreDeps collects every side effect of the tool so tests can replace
+// them with fakes. Build one with defaultRestoreDeps and override individual
+// fields.
+type restoreDeps struct {
+	stat           func(name string) (os.FileInfo, error)
+	loadConfig     func(path string) error
+	getenv         func(key string) string
+	keyFromHex     func(hexKey string) ([]byte, error)
+	buildEndpoints func() ([]media.EndpointConfig, error)
+	newStore       func() media.ReplicaStore
+	decryptToPath  func(ctx context.Context, src io.Reader, key []byte, dstPath string) error
+	restorePayload func(ctx context.Context, bundle io.Reader, outputPath string, store media.ReplicaStore, endpoints []media.EndpointConfig) (backup.RestoreResult, error)
+	createTemp     func(dir, pattern string) (*os.File, error)
+	openFile       func(name string) (*os.File, error)
+	logf           func(format string, args ...any)
+	stdout         io.Writer
+	stderr         io.Writer
+}
+
+// defaultRestoreDeps returns the production wiring: real config, environment,
+// S3 store, backup crypto and restore pipeline.
+func defaultRestoreDeps() restoreDeps {
+	return restoreDeps{
+		stat:           os.Stat,
+		loadConfig:     config.Load,
+		getenv:         os.Getenv,
+		keyFromHex:     backup.KeyFromHex,
+		buildEndpoints: media.BuildEndpoints,
+		newStore:       func() media.ReplicaStore { return media.NewS3Store() },
+		decryptToPath:  backup.DecryptToPath,
+		restorePayload: backup.RestorePayload,
+		createTemp:     os.CreateTemp,
+		openFile:       os.Open,
+		logf:           log.Printf,
+		stdout:         os.Stdout,
+		stderr:         os.Stderr,
+	}
+}
+
+// writef writes a formatted message to w, explicitly ignoring the write
+// error in this one place: a CLI's own stdout/stderr writes are not
+// actionable (the original code wrote to os.Stdout/os.Stderr directly,
+// which errcheck exempts), and routing every message through the injected
+// writer keeps the output capturable in tests.
+func writef(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+// runRestore executes the restore tool and returns the process exit code.
+// Behavior is identical to the original main: same flags, messages and exit
+// codes (0 success, 1 error, 2 flag parse error). One invisible difference:
+// the decrypted temp file is now also removed on the reopen/restore failure
+// paths (the original leaked it because os.Exit skips deferred calls); all
+// user-visible behavior — output, messages, exit codes — is unchanged.
+func runRestore(args []string, deps restoreDeps) int {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	configPath := fs.String("config", "config.toml", "path to TOML config file; if absent, defaults are used")
+	if err := fs.Parse(args); err != nil {
+		// Match the default CommandLine's ExitOnError semantics: usage
+		// requests (-h/-help) exit 0, parse failures exit 2.
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() < 2 {
+		writef(deps.stderr, "Usage: restore [-config config.toml] <s3-backup-key> <output.db>\n")
+		writef(deps.stderr, "\nConfiguration:\n")
+		writef(deps.stderr, "  config.toml                    media.endpoints (endpoint definitions)\n")
+		writef(deps.stderr, "  BACKUP_ENCRYPTION_KEY          hex-encoded 64-char AES-256 key\n")
+		writef(deps.stderr, "  MEDIA_S3_<ID>_ACCESS_KEY_ID    per-endpoint access key\n")
+		writef(deps.stderr, "  MEDIA_S3_<ID>_SECRET_ACCESS_KEY per-endpoint secret key\n")
+		return 1
+	}
+	remoteKey := fs.Arg(0)
+	outputPath := fs.Arg(1)
+
+	if fi, err := deps.stat(*configPath); err == nil && fi != nil {
+		if err := deps.loadConfig(*configPath); err != nil {
+			deps.logf("config: %v", err)
+			return 1
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		log.Fatalf("config: stat %s: %v", *configPath, err)
+		deps.logf("config: stat %s: %v", *configPath, err)
+		return 1
 	} else {
-		log.Printf("config: %s not found; using defaults (copy config.default.toml to customize)", *configPath)
+		deps.logf("config: %s not found; using defaults (copy config.default.toml to customize)", *configPath)
 	}
 
 	// Load encryption key.
-	hexKey := os.Getenv("BACKUP_ENCRYPTION_KEY")
+	hexKey := deps.getenv("BACKUP_ENCRYPTION_KEY")
 	if hexKey == "" {
-		fmt.Fprintf(os.Stderr, "Error: BACKUP_ENCRYPTION_KEY environment variable is not set\n")
-		os.Exit(1)
+		writef(deps.stderr, "Error: BACKUP_ENCRYPTION_KEY environment variable is not set\n")
+		return 1
 	}
-	key, err := backup.KeyFromHex(hexKey)
+	key, err := deps.keyFromHex(hexKey)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: invalid BACKUP_ENCRYPTION_KEY: %v\n", err)
-		os.Exit(1)
+		writef(deps.stderr, "Error: invalid BACKUP_ENCRYPTION_KEY: %v\n", err)
+		return 1
 	}
 
 	// Load S3 endpoint configuration (definitions from config.toml, keys from env).
-	endpoints, err := media.BuildEndpoints()
+	endpoints, err := deps.buildEndpoints()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: loading S3 config: %v\n", err)
-		fmt.Fprintf(os.Stderr, "Set media.endpoints in config.toml and the matching MEDIA_S3_<ID>_* key env vars.\n")
-		os.Exit(1)
+		writef(deps.stderr, "Error: loading S3 config: %v\n", err)
+		writef(deps.stderr, "Set media.endpoints in config.toml and the matching MEDIA_S3_<ID>_* key env vars.\n")
+		return 1
 	}
 
-	store := media.NewS3Store()
+	store := deps.newStore()
 	ctx := context.Background()
 
 	// Try each configured endpoint until one succeeds.
 	for _, ep := range endpoints {
-		fmt.Printf("Trying endpoint %s...\n", ep.ID)
+		writef(deps.stdout, "Trying endpoint %s...\n", ep.ID)
 
 		rc, err := store.Get(ctx, ep, remoteKey)
 		if err != nil {
-			fmt.Printf("  %s: %v\n", ep.ID, err)
+			writef(deps.stdout, "  %s: %v\n", ep.ID, err)
 			continue
 		}
 
 		// Decrypt streaming (both the chunked format and the legacy
 		// one-shot format are auto-detected) into a temp file.
-		bundlePath, err := os.CreateTemp("", "mentis-restore-bundle-*")
+		bundlePath, err := deps.createTemp("", "mentis-restore-bundle-*")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: create temp file: %v\n", err)
+			writef(deps.stderr, "Error: create temp file: %v\n", err)
 			_ = rc.Close()
-			os.Exit(1)
+			return 1
 		}
 		bundleTmpPath := bundlePath.Name()
 		_ = bundlePath.Close()
-		if err := backup.DecryptToPath(ctx, rc, key, bundleTmpPath); err != nil {
+		if err := deps.decryptToPath(ctx, rc, key, bundleTmpPath); err != nil {
 			_ = rc.Close()
 			_ = os.Remove(bundleTmpPath)
-			fmt.Fprintf(os.Stderr, "Error: decrypt failed: %v\n", err)
-			fmt.Fprintf(os.Stderr, "The encryption key may be wrong or the backup may be corrupted.\n")
-			os.Exit(1)
+			writef(deps.stderr, "Error: decrypt failed: %v\n", err)
+			writef(deps.stderr, "The encryption key may be wrong or the backup may be corrupted.\n")
+			return 1
 		}
 		_ = rc.Close()
 		defer func() { _ = os.Remove(bundleTmpPath) }()
 
-		bundleFile, err := os.Open(bundleTmpPath)
+		bundleFile, err := deps.openFile(bundleTmpPath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: reopen decrypted bundle: %v\n", err)
-			os.Exit(1)
+			writef(deps.stderr, "Error: reopen decrypted bundle: %v\n", err)
+			return 1
 		}
-		result, err := backup.RestorePayload(ctx, bundleFile, outputPath, store, endpoints)
+		result, err := deps.restorePayload(ctx, bundleFile, outputPath, store, endpoints)
 		_ = bundleFile.Close()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: restore failed: %v\n", err)
-			os.Exit(1)
+			writef(deps.stderr, "Error: restore failed: %v\n", err)
+			return 1
 		}
 
-		fmt.Printf("Successfully restored %s (%d DB bytes, %d media file(s), %d media upload(s)) to %s\n",
+		writef(deps.stdout, "Successfully restored %s (%d DB bytes, %d media file(s), %d media upload(s)) to %s\n",
 			result.Format, result.DBBytes, result.MediaFiles, result.MediaCopies, outputPath)
-		return
+		return 0
 	}
 
-	fmt.Fprintf(os.Stderr, "Error: failed to download backup from any configured S3 endpoint\n")
-	os.Exit(1)
+	writef(deps.stderr, "Error: failed to download backup from any configured S3 endpoint\n")
+	return 1
 }

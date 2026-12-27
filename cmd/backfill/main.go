@@ -1,9 +1,11 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"time"
@@ -18,35 +20,97 @@ import (
 
 // Usage: go run ./cmd/backfill/ [--db mentis.db] [--batch 5] [--sleep 500ms]
 func main() {
-	dbPath := flag.String("db", "mentis.db", "path to the SQLite database")
-	configPath := flag.String("config", "config.toml", "path to TOML config file; if absent, defaults are used")
-	batchSize := flag.Int("batch", 5, "how many notes to index before sleeping")
-	sleepDur := flag.Duration("sleep", 500*time.Millisecond, "sleep duration between batches")
-	flag.Parse()
+	os.Exit(runBackfill(os.Args[1:], defaultBackfillDeps()))
+}
 
-	if fi, err := os.Stat(*configPath); err == nil && fi != nil {
-		if err := config.Load(*configPath); err != nil {
-			log.Fatalf("config: %v", err)
+// backfillDeps collects every side effect of the tool so tests can replace
+// them with fakes. The zero value is not usable; build one with
+// defaultBackfillDeps and override individual fields.
+type backfillDeps struct {
+	stat         func(name string) (os.FileInfo, error)
+	loadConfig   func(path string) error
+	openDB       func(path string) (*db.DB, error)
+	vssAvailable func(d *db.DB) bool
+	newEmbedder  func() llm.Embedder
+	beginUse     func(client any) func()
+	loadDocument func(db *sql.DB, noteID int64) (searchindex.Document, error)
+	replaceIndex func(db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error)
+	sleep        func(d time.Duration)
+	logf         func(format string, args ...any)
+	stdout       io.Writer
+}
+
+// defaultBackfillDeps returns the production wiring: real config, database,
+// embedding client, search index and sleep.
+func defaultBackfillDeps() backfillDeps {
+	return backfillDeps{
+		stat:         os.Stat,
+		loadConfig:   config.Load,
+		openDB:       db.Open,
+		vssAvailable: func(d *db.DB) bool { return d.VSSAvailable() },
+		newEmbedder:  func() llm.Embedder { return llm.NewEmbeddingClient() },
+		beginUse:     llm.BeginBackendUse,
+		loadDocument: searchindex.LoadDocument,
+		replaceIndex: searchindex.ReplaceNoteIndex,
+		sleep:        time.Sleep,
+		logf:         log.Printf,
+		stdout:       os.Stdout,
+	}
+}
+
+// writef writes a formatted message to w, explicitly ignoring the write
+// error in this one place: a CLI's own stdout/stderr writes are not
+// actionable (the original code wrote to os.Stdout/os.Stderr directly,
+// which errcheck exempts), and routing every message through the injected
+// writer keeps the output capturable in tests.
+func writef(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+// runBackfill executes the backfill tool and returns the process exit code.
+// Behavior is identical to the original main: same flags, messages, query
+// and exit codes (0 success, 1 fatal error, 2 flag parse error).
+func runBackfill(args []string, deps backfillDeps) int {
+	fs := flag.NewFlagSet("backfill", flag.ContinueOnError)
+	dbPath := fs.String("db", "mentis.db", "path to the SQLite database")
+	configPath := fs.String("config", "config.toml", "path to TOML config file; if absent, defaults are used")
+	batchSize := fs.Int("batch", 5, "how many notes to index before sleeping")
+	sleepDur := fs.Duration("sleep", 500*time.Millisecond, "sleep duration between batches")
+	if err := fs.Parse(args); err != nil {
+		// Match the default CommandLine's ExitOnError semantics: usage
+		// requests (-h/-help) exit 0, parse failures exit 2.
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		log.Fatalf("config: stat %s: %v", *configPath, err)
-	} else {
-		log.Printf("config: %s not found; using defaults (copy config.default.toml to customize)", *configPath)
+		return 2
 	}
 
-	database, err := db.Open(*dbPath)
+	if fi, err := deps.stat(*configPath); err == nil && fi != nil {
+		if err := deps.loadConfig(*configPath); err != nil {
+			deps.logf("config: %v", err)
+			return 1
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		deps.logf("config: stat %s: %v", *configPath, err)
+		return 1
+	} else {
+		deps.logf("config: %s not found; using defaults (copy config.default.toml to customize)", *configPath)
+	}
+
+	database, err := deps.openDB(*dbPath)
 	if err != nil {
-		log.Fatalf("open db: %v", err)
+		deps.logf("open db: %v", err)
+		return 1
 	}
 	defer func() { _ = database.Close() }()
 
-	if !database.VSSAvailable() {
-		fmt.Println("sqlite-vec is not available, so vector indexing cannot run.")
-		os.Exit(1)
+	if !deps.vssAvailable(database) {
+		writef(deps.stdout, "sqlite-vec is not available, so vector indexing cannot run.\n")
+		return 1
 	}
 
-	client := llm.NewEmbeddingClient()
-	release := llm.BeginBackendUse(client)
+	client := deps.newEmbedder()
+	release := deps.beginUse(client)
 	defer release()
 
 	rows, err := database.Query(`
@@ -58,7 +122,8 @@ func main() {
 		ORDER BY n.id ASC
 	`)
 	if err != nil {
-		log.Fatalf("query notes: %v", err)
+		deps.logf("query notes: %v", err)
+		return 1
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -66,40 +131,43 @@ func main() {
 	for rows.Next() {
 		var noteID int64
 		if err := rows.Scan(&noteID); err != nil {
-			log.Fatalf("scan note id: %v", err)
+			deps.logf("scan note id: %v", err)
+			return 1
 		}
 		noteIDs = append(noteIDs, noteID)
 	}
 	if err := rows.Err(); err != nil {
-		log.Fatalf("iterate note ids: %v", err)
+		deps.logf("iterate note ids: %v", err)
+		return 1
 	}
 
 	if len(noteIDs) == 0 {
-		fmt.Println("All notes already have search embeddings. Nothing to do.")
-		return
+		writef(deps.stdout, "All notes already have search embeddings. Nothing to do.\n")
+		return 0
 	}
 
-	fmt.Printf("Generating search embeddings for %d notes (batch size %d, sleep %s)...\n",
+	writef(deps.stdout, "Generating search embeddings for %d notes (batch size %d, sleep %s)...\n",
 		len(noteIDs), *batchSize, *sleepDur)
 
 	for i, noteID := range noteIDs {
-		doc, err := searchindex.LoadDocument(database.DB, noteID)
+		doc, err := deps.loadDocument(database.DB, noteID)
 		if err != nil {
-			log.Printf("ERROR load note %d: %v", noteID, err)
+			deps.logf("ERROR load note %d: %v", noteID, err)
 			continue
 		}
-		chunkCount, err := searchindex.ReplaceNoteIndex(database.DB, client, doc)
+		chunkCount, err := deps.replaceIndex(database.DB, client, doc)
 		if err != nil {
-			log.Printf("ERROR reindex note %d: %v", noteID, err)
+			deps.logf("ERROR reindex note %d: %v", noteID, err)
 			continue
 		}
 		_, _ = database.Exec(`DELETE FROM vss_notes WHERE rowid = ?`, noteID)
-		fmt.Printf("[%d/%d] Indexed note %d: %q (%d search chunks)\n", i+1, len(noteIDs), noteID, doc.Title, chunkCount)
+		writef(deps.stdout, "[%d/%d] Indexed note %d: %q (%d search chunks)\n", i+1, len(noteIDs), noteID, doc.Title, chunkCount)
 
 		if (i+1)%*batchSize == 0 && i+1 < len(noteIDs) {
-			time.Sleep(*sleepDur)
+			deps.sleep(*sleepDur)
 		}
 	}
 
-	fmt.Println("Backfill complete.")
+	writef(deps.stdout, "Backfill complete.\n")
+	return 0
 }
