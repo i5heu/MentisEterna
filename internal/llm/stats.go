@@ -2,15 +2,17 @@ package llm
 
 import "sync"
 
-// Routing sources of a chat call (ChatClient.Source / CallStats.Source).
-// A call is REMOTE when an llm_inferencer note bound its usage to a remote
-// provider; "local" and "config" both land on the app's config.toml
-// feature/tier system (the local LLM) — "local" is the explicit
-// {local: true} pin, "config" the plain fallback.
+// Routing sources of a model call (ChatClient.Source / JevClient.Source /
+// CallStats.Source). A call is REMOTE when an llm_inferencer note bound its
+// usage to a remote provider; "local" and "config" both land on the app's
+// config.toml feature/tier system (the local LLM) — "local" is the explicit
+// {local: true} pin, "config" the plain fallback. "jev" is the note's jev
+// block (the Jev decision model, a remote hosted API).
 const (
 	ChatSourceNote   = "note"   // llm_inferencer binding → remote provider
 	ChatSourceLocal  = "local"  // explicit {local: true} pin → config.toml
 	ChatSourceConfig = "config" // config.toml feature/tier fallback
+	ChatSourceJev    = "jev"    // llm_inferencer jev block → Jev decision model
 )
 
 // CallStats describes one chat completion call — successful or failed —

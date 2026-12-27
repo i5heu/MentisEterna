@@ -424,7 +424,7 @@ func applyBatchResults(db *sql.DB, row batchJobRow, results []llm.BatchResult) i
 }
 
 func applyClassifyBatchResults(db *sql.DB, row batchJobRow, results []llm.BatchResult) int {
-	weights := classificationWeights(db, row.NoteID)
+	scoring := classificationScoring(db, row.NoteID)
 	applied := 0
 	for _, r := range results {
 		itemID, err := strconv.ParseInt(r.CustomID, 10, 64)
@@ -441,7 +441,7 @@ func applyClassifyBatchResults(db *sql.DB, row batchJobRow, results []llm.BatchR
 			continue
 		}
 		penalty := itemPenaltyScore(db, itemID)
-		ok, serr := storeClassificationGuarded(db, itemID, row.PromptNoteID, c, weights, penalty, "queued")
+		ok, serr := storeClassificationGuarded(db, itemID, row.PromptNoteID, c, scoring, penalty, "queued")
 		if serr != nil {
 			setBatchItemError(db, batchKindClassify, itemID, serr.Error())
 			continue

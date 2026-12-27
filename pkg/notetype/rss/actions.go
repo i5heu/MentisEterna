@@ -64,11 +64,11 @@ func (p *Plugin) actionReclassify(ctx context.Context, db *sql.DB, noteID int64,
 		)
 		return nil, &notetype.BadRequestError{Message: fmt.Sprintf("rss: evaluation failed: %v", err)}
 	}
-	weights := classificationWeights(db, noteID)
-	if err := storeClassification(db, it.ID, promptRef.NoteID, classification, weights, it.Penalty); err != nil {
+	scoring := classificationScoring(db, noteID)
+	if err := storeClassification(db, it.ID, promptRef.NoteID, classification, scoring, it.Penalty); err != nil {
 		return nil, err
 	}
-	points := computePoints(classification.metrics(), weights, it.Penalty)
+	points := computePoints(classification.metrics(), scoring, it.Penalty, 1.0)
 	return map[string]any{
 		"item_id":            it.ID,
 		"reflection":         classification.EvaluationReflectionParagraph,
@@ -663,7 +663,8 @@ func (p *Plugin) actionSaveAsNote(db *sql.DB, noteID int64, params json.RawMessa
 
 // actionReapplyRules re-reads the note-body rules and re-scores all of the
 // reader's items (no LLM involved): rule penalties AND the derived points
-// (a `weights:` edit changes the points of already-evaluated items).
+// (a `weights:` or `formula:` edit changes the points of already-evaluated
+// items).
 func actionReapplyRules(db *sql.DB, noteID int64) (any, error) {
 	body, err := noteBody(db, noteID)
 	if err != nil {
@@ -677,7 +678,7 @@ func actionReapplyRules(db *sql.DB, noteID int64) (any, error) {
 	}
 	threshold := rules.effectiveThreshold(cfg.RejectThreshold)
 	minPoints := rules.effectiveMinPoints()
-	weights := rules.effectiveWeights()
+	scoring := scoringFromRules(rules)
 
 	rows, err := db.Query(`
 		SELECT i.id, i.title, COALESCE(NULLIF(i.full_content,''), i.feed_content, ''),
@@ -720,7 +721,7 @@ func actionReapplyRules(db *sql.DB, noteID int64) (any, error) {
 	applied, nowRejected := 0, 0
 	for _, it := range items {
 		res := applyRules(rules, it.title, it.content)
-		points := computePoints(it.metrics, weights, res.Score)
+		points := computePoints(it.metrics, scoring, res.Score, 1.0)
 		isRejected := res.Banned || (threshold > 0 && res.Score >= threshold) ||
 			(minPoints > 0 && it.evaluated && points < minPoints)
 		if _, err := db.Exec(

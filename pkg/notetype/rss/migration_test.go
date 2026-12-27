@@ -120,7 +120,7 @@ func TestInitSchemaUpgradesOldItemsTable(t *testing.T) {
 		EvaluationReflectionParagraph: "Upgraded row.",
 		Significance:                  0.5,
 		Tags:                          []string{"x"},
-	}, defaultScoreWeights(), 0); err != nil {
+	}, defaultScoring(), 0); err != nil {
 		t.Errorf("store after upgrade: %v", err)
 	}
 	if err := storeSummary(d.DB, 1, StructuredSummary{WhatChanged: []string{"F: works"}}); err != nil {

@@ -224,7 +224,7 @@ func TestStoreClassificationDiscardsOldSummary(t *testing.T) {
 		Significance:                  0.5,
 		Summary:                       "a legacy prompt's summary key — must be dropped",
 		Tags:                          []string{"x"},
-	}, defaultScoreWeights(), 0)
+	}, defaultScoring(), 0)
 	if err != nil {
 		t.Fatalf("storeClassification: %v", err)
 	}

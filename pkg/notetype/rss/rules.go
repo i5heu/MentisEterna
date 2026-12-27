@@ -24,6 +24,21 @@ type RulePenalty struct {
 	points float64 // per occurrence (may be negative)
 }
 
+// JudgeMode selects which backend judges a reader's articles (body rule
+// `judge:`). The Jev path itself lands with the Jev store (docs/RSSReader.md
+// §15); until then every mode resolves to the LLM classifier.
+type JudgeMode string
+
+const (
+	JudgeAuto JudgeMode = "auto" // Jev when resolvable, else the LLM classifier
+	JudgeJev  JudgeMode = "jev"  // the Jev decision model (fallback: LLM + warning)
+	JudgeLLM  JudgeMode = "llm"  // the chat-LLM classifier (today's behavior)
+)
+
+// maxTagRules caps the `tag:` vocabulary (one noul question per tag on the
+// Jev path — bounded so one note cannot explode the question list).
+const maxTagRules = 20
+
 // RulesDoc is the parsed point rules body of a reader note.
 type RulesDoc struct {
 	Bans               []string
@@ -32,6 +47,9 @@ type RulesDoc struct {
 	MinPoints          *float64      // explicit `min_points: N` override (nil when absent)
 	SummarizeMinPoints *float64      // explicit `summarize_min_points: N` override (nil when absent)
 	Weights            *ScoreWeights // explicit `weights:` overrides (nil when absent)
+	Formula            *Formula      // compiled `formula:` expression (nil = absent or invalid → default)
+	Judge              *JudgeMode    // explicit `judge:` override (nil when absent → auto)
+	Tags               []string      // `tag:` vocabulary (lowercased, deduplicated, capped)
 	Warnings           []string      // rule-shaped lines that failed to parse
 }
 
@@ -86,6 +104,57 @@ func parseRules(body string) RulesDoc {
 
 		case strings.HasPrefix(lower, "weights:"):
 			doc.parseWeightsRule(lineNo+1, line[len("weights:"):])
+
+		case strings.HasPrefix(lower, "formula:"):
+			// Custom scoring expression (formula.go). Compiled immediately so
+			// a malformed formula warns here and falls back to the default —
+			// it must never poison scoring. Last formula: rule wins.
+			raw := strings.TrimSpace(line[len("formula:"):])
+			if raw == "" {
+				doc.Warnings = append(doc.Warnings, fmt.Sprintf("line %d: empty formula rule", lineNo+1))
+				continue
+			}
+			f, err := CompileFormula(raw)
+			if err != nil {
+				doc.Warnings = append(doc.Warnings, fmt.Sprintf("line %d: invalid formula: %v", lineNo+1, err))
+				continue
+			}
+			doc.Formula = f
+
+		case strings.HasPrefix(lower, "judge:"):
+			// Which backend judges articles: auto | jev | llm (docs/RSSReader.md
+			// §15). Invalid values warn and fall back to auto. Last wins.
+			raw := strings.ToLower(strings.TrimSpace(line[len("judge:"):]))
+			switch JudgeMode(raw) {
+			case JudgeAuto, JudgeJev, JudgeLLM:
+				mode := JudgeMode(raw)
+				doc.Judge = &mode
+			default:
+				doc.Warnings = append(doc.Warnings, fmt.Sprintf("line %d: invalid judge %q (want auto, jev or llm)", lineNo+1, raw))
+			}
+
+		case strings.HasPrefix(lower, "tag:"):
+			// Tag vocabulary for the Jev path: one noul question per tag.
+			// Lowercased, deduplicated, capped at maxTagRules.
+			phrase := strings.ToLower(strings.TrimSpace(line[len("tag:"):]))
+			if phrase == "" {
+				doc.Warnings = append(doc.Warnings, fmt.Sprintf("line %d: empty tag phrase", lineNo+1))
+				continue
+			}
+			if len(doc.Tags) >= maxTagRules {
+				doc.Warnings = append(doc.Warnings, fmt.Sprintf("line %d: too many tag rules (max %d), ignoring %q", lineNo+1, maxTagRules, phrase))
+				continue
+			}
+			dup := false
+			for _, t := range doc.Tags {
+				if t == phrase {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				doc.Tags = append(doc.Tags, phrase)
+			}
 
 		default:
 			// Penalty: "<phrase>: <number>" — split at the LAST colon so
@@ -183,6 +252,15 @@ func (doc RulesDoc) effectiveWeights() ScoreWeights {
 		return doc.Weights.normalize()
 	}
 	return defaultScoreWeights()
+}
+
+// effectiveJudge resolves the judge mode: an explicit `judge:` rule wins;
+// otherwise auto (Jev when resolvable, else the LLM classifier).
+func (doc RulesDoc) effectiveJudge() JudgeMode {
+	if doc.Judge != nil {
+		return *doc.Judge
+	}
+	return JudgeAuto
 }
 
 // RulesResult is the scoring outcome for one article.

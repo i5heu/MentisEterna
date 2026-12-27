@@ -448,14 +448,14 @@ func loadPendingItemsLimit(db *sql.DB, noteID int64, limit int) ([]itemForClassi
 }
 
 // storeClassification persists a successful classification: the evaluation
-// columns and the derived points (weights from the note's body rules, minus
-// the item's rule penalties). The old summary column is CLEARED (discarded
-// from the pipeline: summary_json from the summarizer pass is the only
-// summary), so re-evaluating a legacy row drops its stale summary too. The
-// prompt's optional "error" diagnostics land in classify_error while the
-// status stays done.
-func storeClassification(db *sql.DB, itemID, promptNoteID int64, c Classification, w ScoreWeights, penalty float64) error {
-	_, err := storeClassificationGuarded(db, itemID, promptNoteID, c, w, penalty, "")
+// columns and the derived points (the reader's effective scoring — custom
+// formula or default weights — minus the item's rule penalties). The old
+// summary column is CLEARED (discarded from the pipeline: summary_json from
+// the summarizer pass is the only summary), so re-evaluating a legacy row
+// drops its stale summary too. The prompt's optional "error" diagnostics
+// land in classify_error while the status stays done.
+func storeClassification(db *sql.DB, itemID, promptNoteID int64, c Classification, s Scoring, penalty float64) error {
+	_, err := storeClassificationGuarded(db, itemID, promptNoteID, c, s, penalty, "")
 	return err
 }
 
@@ -464,12 +464,14 @@ func storeClassification(db *sql.DB, itemID, promptNoteID int64, c Classificatio
 // passes "queued": an item that was re-pended (reclassify_all) or deleted
 // while its batch job was in flight must not be overwritten by the stale
 // result. Returns whether the row was actually updated.
-func storeClassificationGuarded(db *sql.DB, itemID, promptNoteID int64, c Classification, w ScoreWeights, penalty float64, expectStatus string) (bool, error) {
+func storeClassificationGuarded(db *sql.DB, itemID, promptNoteID int64, c Classification, s Scoring, penalty float64, expectStatus string) (bool, error) {
 	tagsJSON, err := json.Marshal(c.Tags)
 	if err != nil || len(tagsJSON) == 0 {
 		tagsJSON = []byte("[]")
 	}
-	points := computePoints(c.metrics(), w, penalty)
+	// Confidence is 1.0 until the confidence column lands with the Jev
+	// store (docs/RSSReader.md §15); the default formula ignores it anyway.
+	points := computePoints(c.metrics(), s, penalty, 1.0)
 	q := `UPDATE ct_rss_items
 		 SET category = ?, summary = '', tags_json = ?, quality = ?,
 		     significance = ?, negativity = ?, personal_relevance = ?,
@@ -497,14 +499,17 @@ func storeClassificationGuarded(db *sql.DB, itemID, promptNoteID int64, c Classi
 	return n > 0, nil
 }
 
-// classificationWeights resolves the score weights for a reader: the body's
-// `weights:` rules override the defaults.
-func classificationWeights(db *sql.DB, noteID int64) ScoreWeights {
+// classificationScoring resolves the effective scoring configuration for a
+// reader from its note body: the custom `formula:` when present, otherwise
+// the default formula built from the `weights:` rules, plus the requested
+// judge mode. On a body read error the defaults apply (same degradation as
+// before).
+func classificationScoring(db *sql.DB, noteID int64) Scoring {
 	body, err := noteBody(db, noteID)
 	if err != nil {
-		return defaultScoreWeights()
+		return defaultScoring()
 	}
-	return parseRules(body).effectiveWeights()
+	return scoringFromRules(parseRules(body))
 }
 
 // classifyProgressCount returns how many items are pending evaluation for a
@@ -561,7 +566,7 @@ func classifyPendingItems(db *sql.DB, noteID int64, cfg Config) int {
 	if err != nil {
 		return 0
 	}
-	weights := classificationWeights(db, noteID)
+	scoring := classificationScoring(db, noteID)
 
 	cls := newClassifier(db, noteID, promptRef.NoteID)
 	release := cls.BeginUse()
@@ -597,7 +602,7 @@ func classifyPendingItems(db *sql.DB, noteID int64, cfg Config) int {
 					`UPDATE ct_rss_items SET classify_status = 'error', classify_error = ? WHERE id = ?`,
 					msg, it.ID,
 				)
-			} else if err := storeClassification(db, it.ID, promptRef.NoteID, classification, weights, it.Penalty); err != nil {
+			} else if err := storeClassification(db, it.ID, promptRef.NoteID, classification, scoring, it.Penalty); err != nil {
 				_, _ = db.Exec(
 					`UPDATE ct_rss_items SET classify_status = 'error', classify_error = ? WHERE id = ?`,
 					err.Error(), it.ID,

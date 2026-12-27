@@ -1,6 +1,9 @@
 package rss
 
-import "math"
+import (
+	"math"
+	"strconv"
+)
 
 // --- Significance-evaluation points ---
 //
@@ -10,11 +13,14 @@ import "math"
 // 0–10 "points" value that ranks the timeline; articles of an evaluated
 // item scoring below the body's `min_points:` floor are rejected.
 //
+// The effective formula comes from the note body: a custom `formula:` rule
+// (formula.go) wins, otherwise the default weighted sum
+//
 //	points = 10 × (wSig·significance + wRel·relevance
 //	                + wPos·(1−negativity) + wHum·humansTerm) − penalty
 //
-// The weights come from the note body (`weights:` rules, see rules.go);
-// rule penalties subtract from the raw value.
+// built from the `weights:` rules (rules.go); rule penalties subtract from
+// the raw value.
 
 const (
 	// defaultMinPoints is the reject-below floor for evaluated items when
@@ -36,8 +42,8 @@ const (
 	maxPoints = 10.0
 )
 
-// ScoreWeights are the components of the points formula. Each weight is the
-// share of the 0–10 scale its evaluation dimension contributes.
+// ScoreWeights are the components of the default points formula. Each weight
+// is the share of the 0–10 scale its evaluation dimension contributes.
 type ScoreWeights struct {
 	Significance float64 `json:"significance"` // global significance 0..1
 	Relevance    float64 `json:"relevance"`    // personal relevance 0..1
@@ -91,9 +97,104 @@ func humansTerm(m evalMetrics) float64 {
 	return clamp01(t)
 }
 
-// computePoints condenses an evaluation (+ rule penalty) into the rounded
-// 0–10 points value stored on the item and shown in the UI.
-func computePoints(m evalMetrics, w ScoreWeights, penalty float64) float64 {
+// --- Scoring resolution & evaluation ---
+
+// Scoring is the resolved scoring configuration of one reader: the effective
+// formula (a custom `formula:` rule, or the default weighted sum built from
+// `weights:`), whether it is custom, the weights behind the default, and the
+// requested judge mode. It is built once per drain/view from the note body
+// (scoringFromRules) so per-item scoring never re-parses or re-compiles.
+type Scoring struct {
+	Formula *Formula     // effective formula; nil only if the defensive fallback triggered
+	Custom  bool         // true when the body defined a `formula:` rule
+	Weights ScoreWeights // weights behind the default formula (display + fallback)
+	Judge   JudgeMode    // requested judge (honored by the drain from the Jev stage on)
+}
+
+// defaultFormulaSource renders the legacy weighted-sum formula as an
+// expression string, so the default path and custom formulas share one
+// evaluation code path (computePoints). Weights are normalized first;
+// FormatFloat's shortest round-trip form keeps the values bit-exact.
+func defaultFormulaSource(w ScoreWeights) string {
+	w = w.normalize()
+	f := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+	return "10*(" + f(w.Significance) + "*sig + " + f(w.Relevance) + "*rel + " +
+		f(w.Positivity) + "*(1-neg) + " + f(w.Humans) + "*hum) - penalty"
+}
+
+// scoringFromRules builds the effective Scoring from parsed body rules. A
+// valid `formula:` rule wins (Custom=true); otherwise the default formula is
+// compiled from the effective weights. A `formula:` that failed to compile
+// never reaches here — rules.go warns and leaves doc.Formula nil.
+func scoringFromRules(doc RulesDoc) Scoring {
+	w := doc.effectiveWeights()
+	s := Scoring{Weights: w, Judge: doc.effectiveJudge()}
+	if doc.Formula != nil {
+		s.Formula = doc.Formula
+		s.Custom = true
+		return s
+	}
+	f, err := CompileFormula(defaultFormulaSource(w))
+	if err != nil {
+		// Unreachable: the template is fixed and weights are normalized to
+		// [0,1] — but never panic a refresh over it. Formula stays nil and
+		// computePoints falls back to the legacy arithmetic path.
+		return s
+	}
+	s.Formula = f
+	return s
+}
+
+// defaultScoring is the scoring of a reader with no body rules: default
+// weights, the compiled default formula, judge auto.
+func defaultScoring() Scoring { return scoringFromRules(RulesDoc{}) }
+
+// formulaVars maps stored metrics + penalty + confidence onto the formula
+// inputs. conf is 1.0 until the confidence column lands with the Jev store
+// (docs/RSSReader.md §15); the default formula ignores it anyway.
+func formulaVars(m evalMetrics, penalty, conf float64) FormulaVars {
+	return FormulaVars{
+		Sig:     m.Significance,
+		Neg:     m.Negativity,
+		Rel:     m.Relevance,
+		Hum:     humansTerm(m),
+		Humans:  clampHumans(m.totalAffectedHumans()),
+		Penalty: penalty,
+		Conf:    conf,
+	}
+}
+
+// clampPoints maps a raw formula result onto the 0–10 points scale: NaN → 0,
+// negative/−Inf → 0, over-max/+Inf → maxPoints, else rounded to 2dp (the
+// legacy rounding). The non-finite warning from Formula.Eval is surfaced by
+// the store paths (Jev stage), not here.
+func clampPoints(raw float64) float64 {
+	if math.IsNaN(raw) || raw < 0 {
+		return 0
+	}
+	if raw > maxPoints {
+		return maxPoints
+	}
+	return math.Round(raw*100) / 100
+}
+
+// computePoints condenses an evaluation (+ rule penalty + confidence) into
+// the rounded 0–10 points value stored on the item and shown in the UI,
+// evaluating the reader's effective formula (custom or default).
+func computePoints(m evalMetrics, s Scoring, penalty, conf float64) float64 {
+	if s.Formula == nil {
+		// Defensive fallback (default-formula compile failure): the legacy
+		// arithmetic path, bit-identical to pre-formula behavior.
+		return computePointsLegacy(m, s.Weights, penalty)
+	}
+	raw, _ := s.Formula.Eval(formulaVars(m, penalty, conf))
+	return clampPoints(raw)
+}
+
+// computePointsLegacy is the pre-formula weighted-sum arithmetic, kept as
+// the defensive fallback and as the golden reference for the equivalence
+// test (default formula ≡ legacy).
+func computePointsLegacy(m evalMetrics, w ScoreWeights, penalty float64) float64 {
 	w = w.normalize()
 	raw := maxPoints*(w.Significance*m.Significance+
 		w.Relevance*m.Relevance+
