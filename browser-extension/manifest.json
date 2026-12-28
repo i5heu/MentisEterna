@@ -1,0 +1,26 @@
+{
+    "manifest_version": 3,
+    "name": "MentisEterna Web Clipper",
+    "version": "1.0.0",
+    "description": "Save selections and readable pages as MentisEterna notes.",
+    "permissions": ["storage", "contextMenus", "activeTab", "scripting"],
+    "host_permissions": ["http://*/*", "https://*/*"],
+    "background": {
+        "service_worker": "src/background.js"
+    },
+    "action": {
+        "default_title": "Save selection or page to MentisEterna"
+    },
+    "options_ui": {
+        "page": "options.html",
+        "open_in_tab": true
+    },
+    "content_scripts": [
+        {
+            "matches": ["http://*/*", "https://*/*"],
+            "js": ["src/shared.js", "src/content.js"],
+            "run_at": "document_idle",
+            "all_frames": true
+        }
+    ]
+}

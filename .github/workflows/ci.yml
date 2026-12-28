@@ -59,6 +59,10 @@ jobs:
       - name: E2E suite integrity
         run: node scripts/e2e-import-check.mjs
 
+      - name: Browser extension checks
+        working-directory: .
+        run: node browser-extension/scripts/check.mjs && node --test browser-extension/tests/*.test.js && node browser-extension/scripts/package.mjs
+
       - name: Lint
         run: npm run lint
 

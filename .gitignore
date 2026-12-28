@@ -24,3 +24,4 @@ config.toml
 mentis-data/
 chronos.py
 frontend/.e2e-features-report/
+browser-extension/dist/

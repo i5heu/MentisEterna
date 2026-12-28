@@ -651,6 +651,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/ingest/handwritten/{parent_id}", s.handleHandwrittenIngest)
 	mux.HandleFunc("/ingest/handwritten/{parent_id}/{flag}", s.handleHandwrittenIngest)
 
+	mux.HandleFunc("/ingest/web", s.handleWebIngest)
+
 	mux.Handle("/ingest/token", protected(s.handleIngestToken))
 
 	mux.Handle("/", newSPAHandler("./FrontEndDist"))

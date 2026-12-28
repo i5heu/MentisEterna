@@ -550,6 +550,18 @@ curl -s -X POST http://localhost:8080/ingest/audio/39/date \
 
 The transcript is appended to the note body **and** indexed in the file STT store (`files_stt` / `vss_files_stt`), reusing the existing STT pipeline (`RunSTTForFile` → `appendNoteTranscript` → `enqueueSTTEmbedding`). If STT fails, `files_stt.error` is set and the note body is left unchanged; the job is not retried.
 
+## Web Clipper (`POST /ingest/web`)
+
+The dependency-free Chrome/Firefox extension in [`browser-extension/`](browser-extension/README.md) saves a selection or readable page as a `standard` note with an `[Open original]` source link and a `web-clip` tag. The toolbar captures the selection first (falling back to page text); context menus force page or selection capture. Optional settings cover the parent note, tags, and opening the saved note.
+
+The endpoint uses the same `INGEST_TOKEN` bearer secret as the other ingest routes. The browser sends captured text; the server never fetches the source URL, so browser-authenticated pages work without adding a server-side fetch path. Creation reuses `createNoteCore` for tags, embeddings, configured auto-tagging, and live notifications.
+
+```bash
+make build-ext  # outputs browser-extension/dist/{chrome,firefox}
+```
+
+See the [extension README](browser-extension/README.md) for installation, settings, the JSON contract, limits, and privacy considerations. New clips are not automatically marked `high_private`.
+
 ## Creating Custom Note Types
 
 Note types are plugin-based. Each type lives in `pkg/notetype/<name>/` and implements the `Plugin` interface plus optional **capability interfaces** that tell the server what the plugin can do. The server discovers and initializes all plugins automatically at startup.

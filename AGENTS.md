@@ -22,6 +22,8 @@ pkg/notetype/    — Note type plugin interface, registry, test harness, and bui
 frontend/        — Vue 3 + Vite app (dev proxy → :8080)
 frontend/src/note-types/ — Vue components per note type + shared registry
 frontend/src/device/ — E2E device channel: crypto, identity store, pairing, teleport
+browser-extension/ — dependency-free Chrome/Firefox MV3 web clipper (selection/readable-page
+                 capture → POST /ingest/web; see browser-extension/README.md)
 FrontEndDist/    — Vite build output (served by Go server at runtime)
 lib/             — Pre-built SQLite extension: vec0.so, committed to the repo
                  (sqlite-vec, MIT OR Apache-2.0; see lib/vec0.LICENSE; do NOT regenerate)
@@ -68,6 +70,7 @@ The server populates `plugin.config` and `plugin.view` on note detail responses 
 - `POST /notes/chat` — archive chat (RAG): answers questions over your notes, NDJSON stream (see "Archive Chat & Related Notes")
 - `POST /notes/:id/actions/:actionID` — execute a plugin action
 - `POST /notes/:id/action` — legacy action route (delegates to same dispatcher)
+- `POST /ingest/web` — INGEST_TOKEN-authenticated browser clipper: create a standard note from title/source URL/plain-text content (+ optional parent/tags); the server never fetches the URL
 - `POST /mcp` — MCP (Model Context Protocol) endpoint, streamable-http transport (see "MCP Endpoint")
 
 ## LLM Inferencer Note & Usage Resolution
@@ -1074,11 +1077,19 @@ npm test         # jest suites
 npm run lint     # eslint — zero findings is the bar (config: eslint.config.js)
 ```
 
+### Browser extension
+```bash
+make test-ext    # dependency-free node:test suites
+make check-ext   # syntax + manifest/reference + git-tracking integrity
+make build-ext   # package dist/chrome and dist/firefox (dist/ is gitignored)
+make e2e-ext     # real-Chromium options UI + page/top-frame/iframe capture + API verification
+```
+
 ### Everything (mirrors CI)
 ```bash
-make check       # go build + vet + golangci-lint + go test + jest + eslint + frontend build
-make test        # go + frontend tests
-make build       # go binary + frontend production build
+make check       # go build + vet + golangci-lint + go/jest/extension tests + eslint + frontend/extension builds
+make test        # go + frontend + browser-extension tests
+make build       # go binary + frontend production build + browser-extension packages
 ```
 
 ## Live Event Stream (the app's change bus)
@@ -1207,6 +1218,7 @@ Key sections (see `config.default.toml` for all fields):
 |---|---|
 | `BACKUP_ENCRYPTION_KEY` | hex-encoded 64-char AES-256 key for encrypted backups |
 | `MEDIA_S3_<ID>_ACCESS_KEY_ID` / `MEDIA_S3_<ID>_SECRET_ACCESS_KEY` | Per-endpoint S3 API keys |
+| `INGEST_TOKEN` | shared bearer token for `/ingest/audio`, `/ingest/handwritten`, and `/ingest/web` (browser clipper) |
 | `MCP_TOKEN` | static bearer token for the `/mcp` MCP endpoint (also accepts session tokens) |
 | `MCP_TUNNEL_TOKEN` | bearer token for the outbound MCP proxy tunnel (optional: when unset, one is auto-generated and stored in the DB `secrets` table as `mcp_tunnel_token`; see docs/MCPProxy.md) |
 

@@ -1,0 +1,101 @@
+{
+    "limits": {
+        "url": 2048,
+        "title": 300,
+        "content": 100000
+    },
+    "cases": {
+        "whitespace_and_tags": {
+            "clip": {
+                "title": "  Example   Article  ",
+                "url": "HTTPS://example.com/article_(one)?x=1#part",
+                "content": "First line\r\nSecond line"
+            },
+            "settings": {
+                "parentId": null,
+                "tags": [" #Reading ", "Go", "reading"]
+            },
+            "payload": {
+                "title": "Example Article",
+                "url": "https://example.com/article_(one)?x=1#part",
+                "content": "First line\nSecond line",
+                "parent_id": null,
+                "tags": ["reading", "go"]
+            },
+            "server": {
+                "title": "Example Article",
+                "body": "[Open original](<https://example.com/article_(one)?x=1#part>)\n\nFirst line\nSecond line",
+                "tags": ["go", "reading", "web-clip"]
+            }
+        },
+        "go_space_and_hash_prefixes": {
+            "clip": {
+                "title": "\u0085Hello\u0085   world\u0085",
+                "url": "https://example.com/a%20b",
+                "content": "\u0085hello\u0085"
+            },
+            "settings": {
+                "parentId": null,
+                "tags": [" #C", "# # D"]
+            },
+            "payload": {
+                "title": "Hello world",
+                "url": "https://example.com/a%20b",
+                "content": "hello",
+                "parent_id": null,
+                "tags": ["c", "d"]
+            },
+            "server": {
+                "title": "Hello world",
+                "body": "[Open original](<https://example.com/a%20b>)\n\nhello",
+                "tags": ["c", "d", "web-clip"]
+            }
+        },
+        "feff_is_not_go_whitespace": {
+            "clip": {
+                "title": "\uFEFF",
+                "url": "https://example.com/feff",
+                "content": "\uFEFFhello\uFEFF"
+            },
+            "settings": {
+                "parentId": null,
+                "tags": []
+            },
+            "payload": {
+                "title": "\uFEFF",
+                "url": "https://example.com/feff",
+                "content": "\uFEFFhello\uFEFF",
+                "parent_id": null,
+                "tags": []
+            },
+            "server": {
+                "title": "\uFEFF",
+                "body": "[Open original](<https://example.com/feff>)\n\n\uFEFFhello\uFEFF",
+                "tags": ["web-clip"]
+            }
+        },
+        "query_bare_percent": {
+            "clip": {
+                "title": "Query percent",
+                "url": "https://example.com/search?q=100%",
+                "content": "query text"
+            },
+            "settings": {
+                "parentId": null,
+                "tags": []
+            },
+            "payload": {
+                "title": "Query percent",
+                "url": "https://example.com/search?q=100%",
+                "content": "query text",
+                "parent_id": null,
+                "tags": []
+            },
+            "server": {
+                "title": "Query percent",
+                "body": "[Open original](<https://example.com/search?q=100%>)\n\nquery text",
+                "tags": ["web-clip"]
+            }
+        }
+    }
+}
