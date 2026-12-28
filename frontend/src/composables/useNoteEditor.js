@@ -86,6 +86,12 @@ export function useNoteEditor({
     function onTypeChange() {
         const def = getNoteTypeOrDefault(noteType.value);
         customData.value = def.emptyCustomData();
+        // Keep the selected note's type in sync: NoteTypeRenderer resolves
+        // the editor component from note.type, so without this the newly
+        // picked type's editor only appears after the next save/fetch.
+        if (selected.value) {
+            selected.value = { ...selected.value, type: noteType.value };
+        }
         dirty.value = true;
     }
 

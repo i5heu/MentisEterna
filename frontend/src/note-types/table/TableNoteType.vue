@@ -2,10 +2,22 @@
     <div class="table-editor">
         <!-- Toolbar -->
         <div v-if="editing" class="table-toolbar">
-            <button class="btn-ghost btn-sm" @click="addColumn">
+            <button
+                class="btn-ghost btn-sm"
+                :disabled="localColumns.length >= MAX_COLUMNS"
+                :title="`Maximum ${MAX_COLUMNS} columns`"
+                @click="addColumn"
+            >
                 + Column
             </button>
-            <button class="btn-ghost btn-sm" @click="addRow">+ Row</button>
+            <button
+                class="btn-ghost btn-sm"
+                :disabled="localRows.length >= MAX_ROWS"
+                :title="`Maximum ${MAX_ROWS} rows`"
+                @click="addRow"
+            >
+                + Row
+            </button>
             <span class="table-toolbar-hint">
                 {{ localColumns.length }} cols · {{ localRows.length }} rows
             </span>
@@ -62,6 +74,7 @@
                                 v-if="editing"
                                 :value="row.cells[col.key] || ''"
                                 class="table-cell-input"
+                                :maxlength="MAX_CELL_LENGTH"
                                 @input="
                                     updateCell(row.key, col.key, $event)
                                 "
@@ -114,6 +127,18 @@
 
 <script setup>
 import { ref, watch } from "vue";
+import {
+    normalizeTableData,
+    serializeTableData,
+    addColumn as modelAddColumn,
+    removeColumn as modelRemoveColumn,
+    addRow as modelAddRow,
+    removeRow as modelRemoveRow,
+    setCellValue,
+    MAX_COLUMNS,
+    MAX_ROWS,
+    MAX_CELL_LENGTH,
+} from "./tableModel.js";
 
 const props = defineProps({
     note: { type: Object, default: null },
@@ -129,45 +154,14 @@ const emit = defineEmits(["selectNote", "update:customData"]);
 const localColumns = ref([]);
 const localRows = ref([]);
 
-// ID counters for generating unique keys
-let colCounter = 0;
-let rowCounter = 0;
-
-function nextColKey() {
-    return `c${++colCounter}`;
-}
-
-function nextRowKey() {
-    return `r${++rowCounter}`;
-}
-
 // Guard to break echo-back loop
 let hydrating = false;
 
 function hydrateFromProp() {
     hydrating = true;
-    const cd = props.customData;
-    if (cd && typeof cd === "object") {
-        localColumns.value = Array.isArray(cd.columns)
-            ? cd.columns.map((c) => ({
-                  key: c.key || nextColKey(),
-                  name: c.name || "",
-              }))
-            : [];
-        localRows.value = Array.isArray(cd.rows)
-            ? cd.rows.map((r) => ({
-                  key: r.key || nextRowKey(),
-                  cells:
-                      r.cells && typeof r.cells === "object" ? r.cells : {},
-              }))
-            : [];
-    } else {
-        localColumns.value = [];
-        localRows.value = [];
-    }
-    // Update counters to avoid key collisions
-    colCounter = localColumns.value.length;
-    rowCounter = localRows.value.length;
+    const { columns, rows } = normalizeTableData(props.customData);
+    localColumns.value = columns;
+    localRows.value = rows;
     hydrating = false;
 }
 
@@ -189,56 +183,46 @@ watch(
 
 function emitChange() {
     if (hydrating) return;
-    emit("update:customData", {
-        columns: localColumns.value.map((c) => ({
-            key: c.key,
-            name: c.name,
-        })),
-        rows: localRows.value.map((r) => ({
-            key: r.key,
-            cells: { ...r.cells },
-        })),
-    });
+    emit(
+        "update:customData",
+        serializeTableData(localColumns.value, localRows.value),
+    );
 }
 
 function addColumn() {
-    const key = nextColKey();
-    localColumns.value.push({
-        key,
-        name: `Column ${localColumns.value.length + 1}`,
-    });
+    localColumns.value = modelAddColumn(localColumns.value);
     emitChange();
 }
 
 function removeColumn(idx) {
-    const col = localColumns.value[idx];
-    // Remove the column and its cells from all rows
-    localColumns.value.splice(idx, 1);
-    for (const row of localRows.value) {
-        delete row.cells[col.key];
-    }
+    const next = modelRemoveColumn(
+        localColumns.value,
+        localRows.value,
+        idx,
+    );
+    localColumns.value = next.columns;
+    localRows.value = next.rows;
     emitChange();
 }
 
 function addRow() {
-    localRows.value.push({
-        key: nextRowKey(),
-        cells: {},
-    });
+    localRows.value = modelAddRow(localRows.value);
     emitChange();
 }
 
 function removeRow(idx) {
-    localRows.value.splice(idx, 1);
+    localRows.value = modelRemoveRow(localRows.value, idx);
     emitChange();
 }
 
 function updateCell(rowKey, colKey, event) {
-    const row = localRows.value.find((r) => r.key === rowKey);
-    if (row) {
-        row.cells[colKey] = event.target.value;
-        emitChange();
-    }
+    localRows.value = setCellValue(
+        localRows.value,
+        rowKey,
+        colKey,
+        event.target.value,
+    );
+    emitChange();
 }
 </script>
 

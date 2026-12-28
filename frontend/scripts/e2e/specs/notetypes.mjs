@@ -1,7 +1,8 @@
 // Note-type plugin system: type picker, one representative flow per type
-// (checklist, task + subtasks, want, index, gridfinity, recipe, overviews,
-// home, print), and the llm_inferencer singleton (create → hidden from the
-// picker → config → test connection against the mock provider).
+// (checklist, task + subtasks, want, index, gridfinity, recipe, table,
+// overviews, home, print), and the llm_inferencer singleton (create →
+// hidden from the picker → config → test connection against the mock
+// provider).
 
 import {
     clickGlyphButton,
@@ -211,6 +212,225 @@ export default {
                 ),
             );
             assert(has, "ingredient Flour not persisted");
+        });
+
+        await ctx.test("table: grid editing persists across save and reload", async () => {
+            const t = u("table");
+            await createNote(page, { title: t, type: "table", body: "a table note" });
+            await startEdit(page);
+            // Starter state from the registry's emptyCustomData: two columns,
+            // no rows yet.
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        () => document.querySelectorAll(".table-col-name-input").length === 2,
+                    ),
+                { msg: "table starter columns missing" },
+            );
+            const emptyHint = await page.evaluate(
+                () => document.querySelector(".table-empty-cell")?.textContent || "",
+            );
+            assert(
+                emptyHint.includes("No rows yet"),
+                `expected empty-row hint, got: ${emptyHint}`,
+            );
+
+            // Add two rows, then fill all four cells (inputs render row-major).
+            await page.evaluate(() => {
+                const b = [...document.querySelectorAll(".table-toolbar button")].find(
+                    (x) => x.textContent.includes("+ Row"),
+                );
+                b.click();
+                b.click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => document.querySelectorAll(".table-row").length === 2),
+                { msg: "table rows did not appear" },
+            );
+            const cellInputs = await page.$$(".table-cell-input");
+            assert(
+                cellInputs.length === 4,
+                `expected 4 cell inputs, got ${cellInputs.length}`,
+            );
+            const values = ["Widget", "9.99", "Gadget", "19.99"];
+            for (let i = 0; i < cellInputs.length; i++) {
+                await cellInputs[i].type(values[i]);
+            }
+            // Rename the first column. Set + input event rather than
+            // triple-click + type: a re-render between the clicks can drop
+            // the text selection and the typing would append instead.
+            await page.evaluate(() => {
+                const input = document.querySelector(".table-col-name-input");
+                input.value = "Item";
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+            // A third column via the toolbar; the hint tracks the shape.
+            await page.evaluate(() => {
+                const b = [...document.querySelectorAll(".table-toolbar button")].find(
+                    (x) => x.textContent.includes("+ Column"),
+                );
+                b.click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const hint =
+                            document.querySelector(".table-toolbar-hint")?.textContent || "";
+                        return hint.includes("3 cols") && hint.includes("2 rows");
+                    }),
+                { msg: "toolbar hint did not update to 3 cols / 2 rows" },
+            );
+            await saveNote(page);
+            // View mode renders the saved grid: 3 columns x 2 rows of cells.
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const cells = [...document.querySelectorAll(".table-cell-value")].map(
+                            (x) => x.textContent,
+                        );
+                        return (
+                            cells.length === 6 &&
+                            ["Widget", "9.99", "Gadget", "19.99"].every((v) =>
+                                cells.includes(v),
+                            )
+                        );
+                    }),
+                { msg: "saved table cells not rendered in view mode" },
+            );
+
+            // Full browser reload: the /note/<id> deep link must reopen the
+            // note with the grid intact from server state.
+            await page.reload({ waitUntil: "networkidle2" });
+            await page.waitForSelector(".layout", { timeout: 15000 });
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (title) =>
+                            document.querySelector("h2.title-display")?.textContent.trim() ===
+                            title,
+                        t,
+                    ),
+                { msg: "table note did not reopen after reload" },
+            );
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const headers = [
+                            ...document.querySelectorAll(".table-col-header-inner span"),
+                        ].map((x) => x.textContent.trim());
+                        const cells = [...document.querySelectorAll(".table-cell-value")].map(
+                            (x) => x.textContent,
+                        );
+                        return (
+                            headers.length === 3 &&
+                            headers[0] === "Item" &&
+                            cells.length === 6 &&
+                            ["Widget", "9.99", "Gadget", "19.99"].every((v) =>
+                                cells.includes(v),
+                            )
+                        );
+                    }),
+                { msg: "table grid did not survive a full reload" },
+            );
+
+            // Remove the second column: its cells go with it, everything
+            // else survives, and the removal persists across save + reload.
+            await startEdit(page);
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => document.querySelectorAll(".table-col-remove").length === 3),
+                { msg: "column remove buttons missing" },
+            );
+            await page.evaluate(() => {
+                document.querySelectorAll(".table-col-remove")[1].click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const hint =
+                            document.querySelector(".table-toolbar-hint")?.textContent || "";
+                        return hint.includes("2 cols") && hint.includes("2 rows");
+                    }),
+                { msg: "toolbar hint did not update after column removal" },
+            );
+            await saveNote(page);
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const headers = [
+                            ...document.querySelectorAll(".table-col-header-inner span"),
+                        ].map((x) => x.textContent.trim());
+                        const cells = [...document.querySelectorAll(".table-cell-value")].map(
+                            (x) => x.textContent,
+                        );
+                        return (
+                            headers.length === 2 &&
+                            headers[0] === "Item" &&
+                            cells.length === 4 &&
+                            cells.includes("Widget") &&
+                            cells.includes("Gadget") &&
+                            !cells.includes("9.99") &&
+                            !cells.includes("19.99")
+                        );
+                    }),
+                { msg: "column removal did not persist after save" },
+            );
+            await page.reload({ waitUntil: "networkidle2" });
+            await page.waitForSelector(".layout", { timeout: 15000 });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const headers = [
+                            ...document.querySelectorAll(".table-col-header-inner span"),
+                        ].map((x) => x.textContent.trim());
+                        const cells = [...document.querySelectorAll(".table-cell-value")].map(
+                            (x) => x.textContent,
+                        );
+                        return (
+                            headers.length === 2 &&
+                            cells.length === 4 &&
+                            !cells.includes("9.99") &&
+                            !cells.includes("19.99")
+                        );
+                    }),
+                { msg: "column removal did not survive a full reload" },
+            );
+        });
+
+        await ctx.test("table: switching a saved note's type to table shows the grid editor before saving", async () => {
+            const t = u("table-switch");
+            await createNote(page, { title: t, body: "plain note" });
+            await startEdit(page);
+            // Switch the type picker to table: the grid editor must appear
+            // immediately — the renderer resolves the component from the
+            // selected note's type, which the picker must keep in sync.
+            await page.select("select.type-select", "table");
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        () => document.querySelectorAll(".table-col-name-input").length === 2,
+                    ),
+                { msg: "table editor did not appear after switching the type picker (before save)" },
+            );
+            // The starter grid is editable right away.
+            await page.evaluate(() => {
+                const b = [...document.querySelectorAll(".table-toolbar button")].find(
+                    (x) => x.textContent.includes("+ Row"),
+                );
+                b.click();
+            });
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => document.querySelectorAll(".table-row").length === 1),
+                { msg: "could not add a row right after the type switch" },
+            );
+            await saveNote(page);
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => document.querySelectorAll(".table-cell-value").length === 2),
+                { msg: "switched table note did not render its grid after save" },
+            );
         });
 
         await ctx.test("recipe_overview: lists recipes and generates a grocery list", async () => {

@@ -471,6 +471,17 @@ type createNoteInput struct {
 	HighPrivate bool
 }
 
+// normalizeCustomData treats a JSON null custom_data as absent. null
+// decodes into the non-empty RawMessage "null", which would otherwise
+// reach a plugin's SaveConfig — and the delete-then-insert convention
+// turns that unmarshal no-op into a full wipe of the persisted config.
+func normalizeCustomData(raw json.RawMessage) json.RawMessage {
+	if string(raw) == "null" {
+		return nil
+	}
+	return raw
+}
+
 // singletonCheck enforces a note type's Singleton manifest flag: at most one
 // note of a singleton type may exist in the whole app (e.g. llm_inferencer,
 // the single global LLM provider configuration). excludeID lets updateNote
@@ -543,6 +554,7 @@ func validateParentRef(q interface {
 // reconciliation, embedding/title/auto-tag jobs, live notification). Invalid
 // plugin config yields a *notetype.BadRequestError; other errors are internal.
 func (s *Server) createNoteCore(in createNoteInput) (NoteDetail, error) {
+	in.CustomData = normalizeCustomData(in.CustomData)
 	userProvidedTitle := strings.TrimSpace(in.Title) != ""
 	if !userProvidedTitle {
 		in.Title = "Untitled"
@@ -680,6 +692,7 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeJSONBody(w, r, &in) {
 		return
 	}
+	in.CustomData = normalizeCustomData(in.CustomData)
 	userProvidedTitle := strings.TrimSpace(in.Title) != ""
 	if !userProvidedTitle {
 		in.Title = "Untitled"
@@ -762,8 +775,11 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Let the plugin persist its config.
-	if plugin, exists := notetype.Registry[in.Type]; exists {
+	// Let the plugin persist its config. Unlike create, this previously
+	// ran unconditionally — with no custom_data sent (or a JSON null,
+	// see normalizeCustomData) a plugin's delete-then-insert SaveConfig
+	// would wipe the persisted config on every unrelated note update.
+	if plugin, exists := notetype.Registry[in.Type]; exists && len(in.CustomData) > 0 {
 		if cs, ok := plugin.(notetype.ConfigSaver); ok {
 			if err := cs.SaveConfig(context.Background(), tx, 0, id, in.CustomData); err != nil {
 				writeErr(w, err)

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 )
@@ -144,9 +145,10 @@ func (p *TablePlugin) ValidateConfig(config json.RawMessage) error {
 		}
 		seenRows[key] = true
 
-		// Cell values must not exceed the length cap.
+		// Cell values must not exceed the length cap (counted in runes,
+		// not bytes — a multi-byte cell under the char cap must pass).
 		for colKey, val := range row.Cells {
-			if len(val) > maxCellLength {
+			if utf8.RuneCountInString(val) > maxCellLength {
 				return fmt.Errorf("table: row %d column %q: cell too long (max %d chars)", i+1, colKey, maxCellLength)
 			}
 		}

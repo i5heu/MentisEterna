@@ -223,6 +223,32 @@ func TestValidateConfigCellTooLong(t *testing.T) {
 	}
 }
 
+func TestValidateConfigCellLengthCountsRunesNotBytes(t *testing.T) {
+	t.Parallel()
+	p := &TablePlugin{}
+	mkPayload := func(cell string) json.RawMessage {
+		raw, _ := json.Marshal(Payload{
+			Columns: []Column{{Key: "c1", Name: "A"}},
+			Rows:    []Row{{Key: "r1", Cells: map[string]string{"c1": cell}}},
+		})
+		return raw
+	}
+
+	// 6000 two-byte runes = 12000 bytes: over the byte cap but well under
+	// the character cap — must be accepted.
+	if err := p.ValidateConfig(mkPayload(strings.Repeat("é", 6000))); err != nil {
+		t.Errorf("6000-char multi-byte cell rejected (byte counting?): %v", err)
+	}
+	// 4000 four-byte runes = 16000 bytes, 4000 chars — accepted.
+	if err := p.ValidateConfig(mkPayload(strings.Repeat("\U00010000", 4000))); err != nil {
+		t.Errorf("4000-char four-byte-rune cell rejected (byte counting?): %v", err)
+	}
+	// maxCellLength+1 runes of multi-byte text — must still be rejected.
+	if err := p.ValidateConfig(mkPayload(strings.Repeat("é", maxCellLength+1))); err == nil {
+		t.Error("expected error for cell over the rune cap")
+	}
+}
+
 // --- SaveConfig error path tests ---
 
 func TestSaveConfigEmptyConfig(t *testing.T) {

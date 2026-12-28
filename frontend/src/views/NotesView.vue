@@ -2145,9 +2145,14 @@ async function selectNote(
     try {
         const full = await fetchNote(props.token, note.id);
         applySelectedDetail(full);
-    } catch {
-        // Fallback to the sidebar data if fetch fails.
-        applySelectedDetail(note);
+    } catch (e) {
+        // Do NOT fall back to the sidebar summary: it carries no plugin
+        // config, so a table/recipe note would render empty and a save
+        // would overwrite the persisted plugin data with whatever the
+        // user types into the empty editor. Keep the current selection
+        // and surface the error instead.
+        saveError.value = `Could not load note: ${e?.message || "network error"}`;
+        return false;
     }
     dirty.value = false;
     saveError.value = "";
@@ -2188,19 +2193,11 @@ async function selectSearchResult(
     try {
         const full = await fetchNote(props.token, sr.id);
         applySelectedDetail(full);
-    } catch {
-        applySelectedDetail({
-            id: sr.id,
-            title: sr.title,
-            parent_id: sr.parent_id,
-            type: sr.type || "standard",
-            pinned: sr.pinned || false,
-            high_private: sr.high_private || false,
-            body: sr.body,
-            created_at: sr.created_at,
-            updated_at: sr.updated_at,
-            tags: sr.tags || [],
-        });
+    } catch (e) {
+        // Same reasoning as selectNote: a config-less fallback detail
+        // would render plugin notes empty and invite destructive saves.
+        saveError.value = `Could not load note: ${e?.message || "network error"}`;
+        return false;
     }
     dirty.value = false;
     saveError.value = "";

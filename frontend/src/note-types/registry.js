@@ -28,6 +28,7 @@ import { defineAsyncComponent } from "vue";
 import { fetchNoteTypes } from "../api.js";
 import { normalizeUsages as normalizeUsageBindings } from "./llm_inferencer/usages.js";
 import { normalizeGridfinityData } from "./gridfinity/normalize.js";
+import { emptyTableData, normalizeTableData } from "./table/tableModel.js";
 
 // ---------------------------------------------------------------------------
 // Standard helpers used by several types
@@ -192,40 +193,12 @@ const registry = [
         component: defineAsyncComponent(
             () => import("./table/TableNoteType.vue"),
         ),
-        emptyCustomData: () => ({
-            columns: [
-                { key: "c1", name: "Column 1" },
-                { key: "c2", name: "Column 2" },
-            ],
-            rows: [],
-        }),
+        emptyCustomData: () => emptyTableData(),
         normalizeCustomData(raw, _note) {
             if (!raw || typeof raw !== "object") {
-                return {
-                    columns: [
-                        { key: "c1", name: "Column 1" },
-                        { key: "c2", name: "Column 2" },
-                    ],
-                    rows: [],
-                };
+                return emptyTableData();
             }
-            return {
-                columns: Array.isArray(raw.columns)
-                    ? raw.columns.map((c, i) => ({
-                          key: c?.key || `c${i + 1}`,
-                          name: c?.name || "",
-                      }))
-                    : [],
-                rows: Array.isArray(raw.rows)
-                    ? raw.rows.map((r, i) => ({
-                          key: r?.key || `r${i + 1}`,
-                          cells:
-                              r?.cells && typeof r.cells === "object"
-                                  ? r.cells
-                                  : {},
-                      }))
-                    : [],
-            };
+            return normalizeTableData(raw);
         },
         supportsSchemaFallback: false,
     },

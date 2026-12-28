@@ -6,6 +6,11 @@ import {
     isLazyChildren,
     fetchAndMergeManifests,
 } from "../note-types/registry.js";
+import {
+    emptyTableData,
+    normalizeTableData,
+    serializeTableData,
+} from "../note-types/table/tableModel.js";
 import { fetchNoteTypes } from "../api.js";
 
 jest.mock("vue", () => ({
@@ -73,5 +78,69 @@ describe("note-types registry", () => {
         fetchNoteTypes.mockRejectedValue(new Error("network down"));
         await expect(fetchAndMergeManifests("token")).resolves.toBeUndefined();
         expect(getNoteType("task")).not.toBeNull();
+    });
+});
+
+describe("table registry entry", () => {
+    const entry = getNoteType("table");
+
+    test("is registered with the expected shape", () => {
+        expect(entry).not.toBeNull();
+        expect(entry.label).toBe("Table");
+        expect(entry.supportsSchemaFallback).toBe(false);
+        // vue is mocked: defineAsyncComponent returns the loader itself.
+        expect(typeof entry.component).toBe("function");
+    });
+
+    test("emptyCustomData returns the starter grid, fresh each call", () => {
+        const a = entry.emptyCustomData();
+        expect(a).toEqual(emptyTableData());
+        const b = entry.emptyCustomData();
+        expect(a).not.toBe(b);
+        expect(a.columns).not.toBe(b.columns);
+    });
+
+    test("normalizeCustomData falls back to the starter grid for invalid input", () => {
+        for (const raw of [null, undefined, 42, "x"]) {
+            expect(entry.normalizeCustomData(raw, null)).toEqual(
+                emptyTableData(),
+            );
+        }
+    });
+
+    test("normalizeCustomData maps a valid object without arrays to an empty grid", () => {
+        expect(entry.normalizeCustomData({}, null)).toEqual({
+            columns: [],
+            rows: [],
+        });
+    });
+
+    test("normalizeCustomData generates collision-free keys", () => {
+        // Regression: positional key generation handed out c2 twice here.
+        const out = entry.normalizeCustomData(
+            {
+                columns: [{ key: "c2", name: "A" }, { name: "B" }],
+                rows: [],
+            },
+            null,
+        );
+        const keys = out.columns.map((c) => c.key);
+        expect(new Set(keys).size).toBe(keys.length);
+        expect(keys).toContain("c2");
+    });
+
+    test("normalizeCustomData round-trips the component payload", () => {
+        const state = normalizeTableData({
+            columns: [
+                { key: "c1", name: "Item" },
+                { key: "c3", name: "Price" },
+            ],
+            rows: [{ key: "r1", cells: { c1: "Widget", c3: "9.99" } }],
+        });
+        const restored = entry.normalizeCustomData(
+            serializeTableData(state.columns, state.rows),
+            null,
+        );
+        expect(restored).toEqual(state);
     });
 });
