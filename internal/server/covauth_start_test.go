@@ -318,7 +318,7 @@ func TestCovauthServerStartWithAllClients(t *testing.T) {
 	})
 
 	// The conditional job definitions must have been registered.
-	for _, want := range []string{"generate_title", "generate_auto_tags", "generate_subtasks", "encrypted_backup", "retention_purge", "repair_replicas"} {
+	for _, want := range []string{"generate_title", "generate_auto_tags", "generate_subtasks", "encrypted_backup", "retention_purge", "repair_replicas", "cleanup_expired_uploads"} {
 		var n int
 		if err := d.QueryRow(`SELECT COUNT(*) FROM job_definitions WHERE name = ?`, want).Scan(&n); err != nil {
 			t.Fatalf("count job definition %q: %v", want, err)
@@ -326,6 +326,13 @@ func TestCovauthServerStartWithAllClients(t *testing.T) {
 		if n == 0 {
 			t.Errorf("job definition %q was not registered", want)
 		}
+	}
+	var cleanupSchedule string
+	if err := d.QueryRow(`SELECT schedule FROM job_definitions WHERE plugin_id = '_system' AND name = 'cleanup_expired_uploads'`).Scan(&cleanupSchedule); err != nil {
+		t.Fatalf("load cleanup schedule: %v", err)
+	}
+	if cleanupSchedule != "@every 1h" {
+		t.Errorf("cleanup schedule = %q, want @every 1h", cleanupSchedule)
 	}
 	if s.db.VSSAvailable() {
 		for _, want := range []string{"vss_index", "sync_ocr_embedding", "sync_stt_embedding"} {

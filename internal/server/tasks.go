@@ -157,6 +157,19 @@ func (s *Server) purgeTask(_ context.Context, _ *jobs.RunContext) (string, error
 	return summary, nil
 }
 
+// cleanupExpiredUploadSessionsTask removes expired chunked upload sessions
+// and their temporary chunk files.
+func (s *Server) cleanupExpiredUploadSessionsTask(_ context.Context, _ *jobs.RunContext) (string, error) {
+	count, err := s.CleanupExpiredUploadSessions()
+	if err != nil {
+		return "", err
+	}
+	if count == 0 {
+		return "No expired chunked upload sessions to clean up", nil
+	}
+	return fmt.Sprintf("Cleaned up %d expired chunked upload session(s)", count), nil
+}
+
 // ocrFileTask is the job task handler for OCR on uploaded files.
 // It accepts a JSON payload with "file_id" field.
 func (s *Server) ocrFileTask(_ context.Context, rt *jobs.RunContext) (string, error) {

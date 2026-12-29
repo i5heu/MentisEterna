@@ -926,14 +926,13 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// CleanupExpiredUploadSessions removes expired upload sessions and their chunks.
-// Call this at startup or periodically.
-func (s *Server) CleanupExpiredUploadSessions() {
+// CleanupExpiredUploadSessions removes expired upload sessions and their
+// chunks, returning the number removed.
+func (s *Server) CleanupExpiredUploadSessions() (int, error) {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	rows, err := s.db.Query(`SELECT upload_id FROM upload_sessions WHERE expires_at < ?`, now)
 	if err != nil {
-		log.Printf("chunked upload: cleanup query: %v", err)
-		return
+		return 0, fmt.Errorf("chunked upload cleanup query: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -941,15 +940,16 @@ func (s *Server) CleanupExpiredUploadSessions() {
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			log.Printf("chunked upload: cleanup scan: %v", err)
-			continue
+			return 0, fmt.Errorf("chunked upload cleanup scan: %w", err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf("chunked upload: cleanup iterate: %v", err)
+		return 0, fmt.Errorf("chunked upload cleanup iterate: %w", err)
 	}
-	_ = rows.Close()
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("chunked upload cleanup close: %w", err)
+	}
 
 	for _, id := range ids {
 		s.cleanupUploadSession(id)
@@ -957,4 +957,5 @@ func (s *Server) CleanupExpiredUploadSessions() {
 	if len(ids) > 0 {
 		log.Printf("chunked upload: cleaned up %d expired session(s)", len(ids))
 	}
+	return len(ids), nil
 }

@@ -343,6 +343,15 @@ func (s *Server) Start(ctx context.Context) error {
 		log.Printf("plugin %s: %d job(s) registered", plugin.ID(), len(jobsForPlugin))
 	}
 
+	// Remove abandoned chunked uploads while the server stays running. Sessions
+	// expire after 12 h; the hourly sweep bounds how long their chunks persist.
+	if err := s.jobManager.UpsertDefinitions("_system", []jobs.CronJob{{
+		Name: "cleanup_expired_uploads", Schedule: "@every 1h", Timeout: 5 * time.Minute, MaxRetries: 3,
+		Task: s.cleanupExpiredUploadSessionsTask,
+	}}); err != nil {
+		log.Fatalf("Failed to register chunked upload cleanup job: %v", err)
+	}
+
 	// Register ad-hoc maintenance jobs (on-demand, not cron).
 	// High priority + generous parallelism: these are per-note jobs the
 	// UI actively waits on. Must happen before Start() so workers see
@@ -463,7 +472,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	// Clean up any expired chunked upload sessions from a previous run.
-	s.CleanupExpiredUploadSessions()
+	if _, err := s.CleanupExpiredUploadSessions(); err != nil {
+		log.Printf("chunked upload: startup cleanup: %v", err)
+	}
 
 	mux := http.NewServeMux()
 	protected := func(h http.HandlerFunc) http.Handler {

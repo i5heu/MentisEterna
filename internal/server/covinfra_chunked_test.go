@@ -1435,7 +1435,13 @@ func TestCovinfraCleanupExpiredUploadSessions(t *testing.T) {
 	})
 	covinfraWriteChunkFile(t, activeID, 0, []byte("fresh"))
 
-	s.CleanupExpiredUploadSessions()
+	removed, err := s.CleanupExpiredUploadSessions()
+	if err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
 
 	var expiredCount, activeCount int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM upload_sessions WHERE upload_id = ?`, expiredID).Scan(&expiredCount); err != nil {

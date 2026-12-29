@@ -430,14 +430,16 @@ func TestCovinfraHandleChunkedPendingQueryError(t *testing.T) {
 	}
 }
 
-// TestCovinfraCleanupExpiredUploadSessionsQueryError covers the log-and-return
-// branch on a failing cleanup query (must not panic).
+// TestCovinfraCleanupExpiredUploadSessionsQueryError covers the error returned
+// on a failing cleanup query.
 func TestCovinfraCleanupExpiredUploadSessionsQueryError(t *testing.T) {
 	s, _ := newTestServerWithMedia(t)
 	if err := s.db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	s.CleanupExpiredUploadSessions() // logs and returns; no panic
+	if _, err := s.CleanupExpiredUploadSessions(); err == nil {
+		t.Fatal("expected cleanup query error")
+	}
 }
 
 // --- ingest.go: insertIngestNote error branches ---
