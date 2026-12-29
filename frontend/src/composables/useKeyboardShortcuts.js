@@ -287,11 +287,15 @@ export function useKeyboardShortcuts(shortcutDefinitions, options = {}) {
 
     function runShortcut(shortcut, event, source = "direct") {
         if (!canRunShortcut(shortcut)) return false;
-        if (shortcut.preventDefault && event?.preventDefault) {
+        const handled = shortcut.handler(event, { source, shortcut });
+        if (
+            handled !== false &&
+            shortcut.preventDefault &&
+            event?.preventDefault
+        ) {
             event.preventDefault();
         }
-        shortcut.handler(event, { source, shortcut });
-        return true;
+        return handled !== false;
     }
 
     function findDirectShortcut(event) {
@@ -330,7 +334,6 @@ export function useKeyboardShortcuts(shortcutDefinitions, options = {}) {
                 canRunShortcut(directShortcut) &&
                 (event.ctrlKey || event.metaKey || normalizedKey === "Escape")
             ) {
-                event.preventDefault();
                 runShortcut(directShortcut, event, "direct");
                 return;
             }

@@ -1561,7 +1561,8 @@ const shortcutDefinitions = computed(() =>
             toggleEdit,
             newChildNote,
             onAttachFile,
-            save: () => (threadEditNoteID.value ? saveThreadEdit() : save()),
+            save: (target) =>
+                target === "thread" ? saveThreadEdit() : save(),
             toggleHistory,
             togglePin,
             confirmDelete,
@@ -1581,6 +1582,18 @@ const shortcutDefinitions = computed(() =>
         fetchNote,
         token: tokenRef,
         requestAnimationFrameFn: (fn) => requestAnimationFrame(fn),
+        getSaveTarget: () => {
+            const active = document.activeElement;
+            if (active?.closest?.(".thread-inline-editor")) return "thread";
+            if (active?.closest?.(".editor-pane")) return "main";
+            if (
+                active?.closest?.(".thread-sidebar") &&
+                threadEditNoteID.value != null
+            ) {
+                return "thread";
+            }
+            return threadEditNoteID.value != null ? "thread" : "main";
+        },
     }),
 );
 

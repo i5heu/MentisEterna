@@ -1,5 +1,9 @@
 <template>
-    <aside class="thread-sidebar">
+    <aside
+        ref="sidebarEl"
+        class="thread-sidebar"
+        :class="{ 'thread-edit-open': threadEditNoteId !== null }"
+    >
         <div class="thread-sidebar-header">
             <button
                 class="btn-ghost icon-btn shortcut-anchor"
@@ -58,7 +62,10 @@
         <!-- Chat feed (same structure as main) -->
         <div :ref="chatFeedRef" class="chat-feed" @scroll="onFeedScroll">
             <!-- Root message: the thread note -->
-            <div class="chat-message chat-message-root">
+            <div
+                class="chat-message chat-message-root"
+                :data-thread-note-id="note.id"
+            >
                 <div class="message-meta">
                     <span class="message-author">{{
                         note.title || "Untitled"
@@ -71,7 +78,7 @@
                         v-if="threadEditNoteId !== note.id"
                         class="btn-ghost btn-sm thread-edit-button"
                         :disabled="threadSaving"
-                        @click="startThreadEdit(note)"
+                        @click="beginThreadEdit(note)"
                     >
                         Edit
                     </button>
@@ -113,6 +120,7 @@
                 v-for="tc in children"
                 :key="tc.id"
                 class="chat-message chat-message-child"
+                :data-thread-note-id="tc.id"
             >
                 <div class="message-meta">
                     <span
@@ -128,7 +136,7 @@
                         v-if="threadEditNoteId !== tc.id"
                         class="btn-ghost btn-sm thread-edit-button"
                         :disabled="threadSaving"
-                        @click="startThreadEdit(tc)"
+                        @click="beginThreadEdit(tc)"
                     >
                         Edit
                     </button>
@@ -255,6 +263,7 @@
 // NotesView.vue; all state stays in the view's composables and flows in via
 // props. The [[ link-search popup state is shared with the main view
 // (useNoteLinkSearch); only the popup's render lives here.
+import { nextTick, ref, watch } from "vue";
 import { fmtDateFull } from "../format.js";
 import { renderMarkdown } from "../views/noteMarkdown.js";
 import { isLazyChildren } from "../note-types/registry.js";
@@ -264,7 +273,7 @@ import NoteAttachments from "./NoteAttachments.vue";
 import NoteLinkSearchPopup from "./NoteLinkSearchPopup.vue";
 import ThreadInlineEditor from "./ThreadInlineEditor.vue";
 
-defineProps({
+const props = defineProps({
     // The note whose thread is shown
     note: { type: Object, required: true },
     token: { type: String, default: "" },
@@ -329,6 +338,29 @@ defineProps({
 });
 
 defineEmits(["link-hover-index"]);
+
+const sidebarEl = ref(null);
+
+async function beginThreadEdit(note) {
+    const started = await props.startThreadEdit(note);
+    if (!started) return;
+    await nextTick();
+    sidebarEl.value
+        ?.querySelector(".thread-inline-editor .thread-edit-title")
+        ?.focus();
+}
+
+watch(
+    () => props.threadEditNoteId,
+    async (noteID, previousID) => {
+        if (previousID == null || noteID != null) return;
+        await nextTick();
+        const button = sidebarEl.value?.querySelector(
+            `[data-thread-note-id="${previousID}"] .thread-edit-button`,
+        );
+        button?.focus();
+    },
+);
 
 const replyTitle = defineModel("replyTitle", { type: String, default: "" });
 const replyBody = defineModel("replyBody", { type: String, default: "" });
@@ -418,6 +450,18 @@ const editBody = defineModel("editBody", { type: String, default: "" });
 @media (max-width: 767px) {
     .thread-sidebar {
         display: none;
+    }
+
+    .thread-sidebar.thread-edit-open {
+        display: flex;
+        position: fixed;
+        inset: 0;
+        z-index: 2000;
+        width: 100%;
+        min-width: 0;
+        max-width: none;
+        border-left: 0;
+        background: var(--body-bg);
     }
 }
 </style>

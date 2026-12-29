@@ -52,6 +52,9 @@ export function useSearchListKeyboard({
     selectSearchResult,
 }) {
     function handleEscapeShortcut(event) {
+        const active = document.activeElement;
+        const inSearch = active?.classList.contains("search-input");
+
         if (linkHintMode.value) {
             event.preventDefault();
             closeLinkHintMode();
@@ -74,6 +77,21 @@ export function useSearchListKeyboard({
             showHistory.value = false;
             return;
         }
+        if (
+            threadEditNoteID?.value != null &&
+            active?.closest?.(".editor-pane") &&
+            !active?.closest?.(".thread-inline-editor")
+        ) {
+            return false;
+        }
+        if (
+            threadEditNoteID?.value != null &&
+            inSearch &&
+            searchQuery.value.trim()
+        ) {
+            clearSearchInput();
+            return;
+        }
         if (threadEditNoteID?.value != null) {
             event.preventDefault();
             cancelThreadEdit?.();
@@ -83,9 +101,6 @@ export function useSearchListKeyboard({
             closeThreadSidebar();
             return;
         }
-
-        const active = document.activeElement;
-        const inSearch = active?.classList.contains("search-input");
 
         if (inSearch && searchQuery.value.trim()) {
             clearSearchInput();

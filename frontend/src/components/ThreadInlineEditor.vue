@@ -17,7 +17,11 @@
             @keydown.enter.ctrl.exact="save"
             @keydown.enter.meta.exact="save"
         />
-        <div v-if="editingElsewhere" class="thread-edit-conflict">
+        <div
+            v-if="editingElsewhere"
+            class="thread-edit-conflict"
+            role="status"
+        >
             Another device is editing this note. Saving may overwrite its changes.
         </div>
         <div v-if="error" class="thread-edit-error" role="alert">{{ error }}</div>
@@ -93,5 +97,16 @@ function cancel() {
 .thread-edit-actions {
     display: flex;
     gap: 0.4rem;
+}
+
+@media (max-width: 767px) {
+    .thread-edit-title,
+    .thread-edit-body {
+        font-size: 16px;
+    }
+
+    .thread-edit-actions .btn-sm {
+        min-height: 40px;
+    }
 }
 </style>

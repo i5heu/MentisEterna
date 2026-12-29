@@ -26,7 +26,7 @@ const SIMPLE_HANDLER_BY_SHORTCUT = {
     "close-context": "handleEscapeShortcut",
 };
 
-function createHarness() {
+function createHarness({ getSaveTarget = null } = {}) {
     const state = {
         selected: ref({ id: 1, parent_id: null }),
         threadNote: ref(null),
@@ -61,6 +61,7 @@ function createHarness() {
         fetchNote,
         token: ref("secret"),
         requestAnimationFrameFn,
+        getSaveTarget,
     });
     return { state, handlers, fetchNote, requestAnimationFrameFn, definitions };
 }
@@ -165,6 +166,28 @@ describe("createNotesViewShortcutDefinitions", () => {
         expect(save.enabled()).toBe(false);
         save.handler();
         expect(h.handlers.save).toHaveBeenCalledTimes(1);
+    });
+
+    it("routes save using the focused editor target", () => {
+        let target = "main";
+        const h = createHarness({ getSaveTarget: () => target });
+        h.state.dirty.value = true;
+        h.state.threadEditNoteID.value = 3;
+        h.state.threadDirty.value = true;
+        const save = definition(h, "save-note");
+
+        save.handler();
+        expect(h.handlers.save).toHaveBeenLastCalledWith("main");
+        target = "thread";
+        save.handler();
+        expect(h.handlers.save).toHaveBeenLastCalledWith("thread");
+
+        h.state.threadDirty.value = false;
+        target = "main";
+        expect(save.enabled()).toBe(true);
+        save.handler();
+        expect(h.handlers.save).toHaveBeenLastCalledWith("main");
+        expect(h.handlers.save).toHaveBeenCalledTimes(3);
     });
 
     it("opens the thread note in the main view", () => {

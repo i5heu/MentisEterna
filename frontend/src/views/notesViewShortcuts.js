@@ -8,7 +8,12 @@ export function createNotesViewShortcutDefinitions({
     fetchNote,
     token,
     requestAnimationFrameFn,
+    getSaveTarget = null,
 }) {
+    const saveTarget = () =>
+        getSaveTarget?.() ||
+        (state.threadEditNoteID.value != null ? "thread" : "main");
+
     return [
         {
             ...catalogEntry("show-shortcuts"),
@@ -65,19 +70,30 @@ export function createNotesViewShortcutDefinitions({
         {
             ...catalogEntry("save-note"),
             enabled: () => {
-                if (state.threadEditNoteID.value != null) {
-                    return state.threadDirty.value && !state.threadSaving.value;
+                if (saveTarget() === "thread") {
+                    return (
+                        state.threadEditNoteID.value != null &&
+                        state.threadDirty.value &&
+                        !state.threadSaving.value
+                    );
                 }
                 return Boolean(state.selected.value) && state.dirty.value && !state.saving.value;
             },
             handler: () => {
-                if (state.threadEditNoteID.value != null) {
-                    if (state.threadDirty.value && !state.threadSaving.value) {
-                        handlers.save();
+                const target = saveTarget();
+                if (target === "thread") {
+                    if (
+                        state.threadEditNoteID.value != null &&
+                        state.threadDirty.value &&
+                        !state.threadSaving.value
+                    ) {
+                        handlers.save(target);
                     }
                     return;
                 }
-                if (state.dirty.value && state.selected.value) handlers.save();
+                if (state.dirty.value && state.selected.value) {
+                    handlers.save(target);
+                }
             },
         },
         {

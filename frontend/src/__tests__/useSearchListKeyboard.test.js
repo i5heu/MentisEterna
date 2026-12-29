@@ -197,6 +197,42 @@ describe("useSearchListKeyboard", () => {
         expect(ctx.closeThreadSidebar).not.toHaveBeenCalled();
     });
 
+    it("escape leaves the main editor alone while a thread draft is active", () => {
+        const ctx = setup();
+        ctx.threadNote.value = { id: 9 };
+        ctx.threadEditNoteID.value = 9;
+        global.document = {
+            activeElement: {
+                classList: { contains: () => false },
+                closest: (selector) => (selector === ".editor-pane" ? {} : null),
+            },
+            querySelector: () => null,
+        };
+        const event = { ...esc, preventDefault: jest.fn() };
+
+        expect(ctx.keyboard.handleEscapeShortcut(event)).toBe(false);
+        expect(ctx.cancelThreadEdit).not.toHaveBeenCalled();
+        expect(ctx.closeThreadSidebar).not.toHaveBeenCalled();
+        expect(event.preventDefault).not.toHaveBeenCalled();
+    });
+
+    it("escape clears a nonempty search before cancelling a thread draft", () => {
+        const ctx = setup({ sidebarQuery: "foo" });
+        ctx.threadNote.value = { id: 9 };
+        ctx.threadEditNoteID.value = 9;
+        global.document = {
+            activeElement: {
+                classList: { contains: (c) => c === "search-input" },
+                closest: () => null,
+            },
+            querySelector: () => null,
+        };
+
+        ctx.keyboard.handleEscapeShortcut({ ...esc });
+        expect(ctx.clearSearchInput).toHaveBeenCalledTimes(1);
+        expect(ctx.cancelThreadEdit).not.toHaveBeenCalled();
+    });
+
     it("escape closes panels in priority order: thread sidebar before search", () => {
         const ctx = setup({ sidebarQuery: "foo" });
         // focus the sidebar search input (as the real app does when typing)

@@ -1,7 +1,7 @@
 // Thread sidebar: open from a child's → button, reply inside the thread,
 // Ctrl-double-tap brings the thread note to the main view, Escape closes.
 
-import { createNote } from "../lib/app.mjs";
+import { createNote, saveNote, startEdit } from "../lib/app.mjs";
 import { assert, assertEventually } from "../lib/report.mjs";
 
 async function setEditorValue(page, selector, value) {
@@ -11,6 +11,19 @@ async function setEditorValue(page, selector, value) {
         el.value = val;
         el.dispatchEvent(new Event("input", { bubbles: true }));
     }, selector, value);
+}
+
+async function openRootInlineEditor(page) {
+    await page.click(".thread-sidebar .chat-message-root .thread-edit-button");
+    await page.waitForSelector(
+        ".thread-sidebar .chat-message-root .thread-inline-editor",
+    );
+}
+
+async function pressModS(page) {
+    await page.keyboard.down("Control");
+    await page.keyboard.press("s");
+    await page.keyboard.up("Control");
 }
 
 export default {
@@ -214,6 +227,226 @@ export default {
                     }),
                 { msg: "Mod+S did not save the inline draft" },
             );
+        });
+
+        await ctx.test("inline editor focuses the title and restores Edit focus", async () => {
+            await openRootInlineEditor(page);
+            await assertEventually(
+                async () =>
+                    page.evaluate(() =>
+                        document.activeElement?.classList.contains("thread-edit-title"),
+                    ),
+                { msg: "inline editor did not focus its title" },
+            );
+            await page.keyboard.press("Escape");
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const active = document.activeElement;
+                        return (
+                            active?.classList.contains("thread-edit-button") &&
+                            active?.closest(".chat-message-root")
+                        );
+                    }),
+                { msg: "inline editor did not restore Edit button focus" },
+            );
+
+            await page.evaluate((title) => {
+                const message = [...document.querySelectorAll(
+                    ".thread-sidebar .chat-message-child",
+                )].find((m) => m.textContent.includes(title));
+                message?.querySelector(".thread-edit-button")?.click();
+            }, editedGrandchild);
+            await page.waitForSelector(
+                ".thread-sidebar .chat-message-child .thread-inline-editor",
+            );
+            await assertEventually(
+                async () =>
+                    page.evaluate(() =>
+                        document.activeElement?.classList.contains("thread-edit-title"),
+                    ),
+                { msg: "child inline editor did not focus its title" },
+            );
+            await page.keyboard.press("Escape");
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const active = document.activeElement;
+                        return (
+                            active?.classList.contains("thread-edit-button") &&
+                            active?.closest(".chat-message-child")
+                        );
+                    }),
+                { msg: "child inline editor did not restore Edit focus" },
+            );
+        });
+
+        await ctx.test("Mod+S follows main editor focus", async () => {
+            const mainTitle = `${parent}-main-draft`;
+            await startEdit(page);
+            await setEditorValue(page, "input.title-input", mainTitle);
+            await openRootInlineEditor(page);
+            await setEditorValue(
+                page,
+                ".thread-sidebar .chat-message-root .thread-edit-body",
+                "thread focus draft",
+            );
+            await page.click("input.title-input");
+            await pressModS(page);
+
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (title) =>
+                            document.querySelector("h2.title-display")?.textContent.trim() ===
+                                title &&
+                            !!document.querySelector(
+                                ".thread-sidebar .thread-inline-editor",
+                            ),
+                        mainTitle,
+                    ),
+                { msg: "Mod+S did not save the focused main editor" },
+            );
+            const threadDraft = await page.evaluate(
+                () =>
+                    document.querySelector(
+                        ".thread-sidebar .thread-edit-body",
+                    )?.value,
+            );
+            assert(
+                threadDraft === "thread focus draft",
+                "Mod+S discarded the unfocused thread draft",
+            );
+            await page.click(".thread-sidebar .thread-edit-body");
+            await page.keyboard.press("Escape");
+            await page.waitForFunction(
+                () => !document.querySelector(".thread-sidebar .thread-inline-editor"),
+            );
+        });
+
+        await ctx.test("Escape leaves the focused main editor alone", async () => {
+            const mainTitle = `${parent}-escape-draft`;
+            await startEdit(page);
+            await setEditorValue(page, "input.title-input", mainTitle);
+            await openRootInlineEditor(page);
+            await page.click("input.title-input");
+            await page.keyboard.press("Escape");
+
+            const state = await page.evaluate(() => ({
+                threadEditorOpen: !!document.querySelector(
+                    ".thread-sidebar .thread-inline-editor",
+                ),
+                mainTitle: document.querySelector("input.title-input")?.value,
+            }));
+            assert(state.threadEditorOpen, "Escape closed the unfocused thread draft");
+            assert(
+                state.mainTitle === mainTitle,
+                "Escape changed the focused main editor",
+            );
+
+            await page.click(".thread-sidebar .thread-edit-title");
+            await page.keyboard.press("Escape");
+            await page.waitForFunction(
+                () => !document.querySelector(".thread-sidebar .thread-inline-editor"),
+            );
+            await saveNote(page);
+        });
+
+        await ctx.test("dirty inline editor stays visible after a phone resize", async () => {
+            const desktop = page.viewport();
+            try {
+                await openRootInlineEditor(page);
+                await setEditorValue(
+                    page,
+                    ".thread-sidebar .chat-message-root .thread-edit-body",
+                    "mobile draft",
+                );
+                await page.setViewport({ width: 375, height: 812 });
+                await assertEventually(
+                    async () =>
+                        page.evaluate(() => {
+                            const sidebar = document.querySelector(".thread-sidebar");
+                            const editor = document.querySelector(
+                                ".thread-inline-editor",
+                            );
+                            const cancel = document.querySelector(
+                                ".thread-inline-editor .btn-ghost",
+                            );
+                            if (!sidebar || !editor || !cancel) return false;
+                            const rect = editor.getBoundingClientRect();
+                            return (
+                                getComputedStyle(sidebar).display !== "none" &&
+                                rect.left >= 0 &&
+                                rect.right <= window.innerWidth &&
+                                cancel.getBoundingClientRect().height >= 40 &&
+                                document.querySelector(".thread-edit-body")?.value ===
+                                    "mobile draft"
+                            );
+                        }),
+                    { msg: "dirty inline editor did not fit the phone viewport" },
+                );
+                await page.click(".thread-inline-editor .btn-ghost");
+                await page.waitForFunction(
+                    () => !document.querySelector(".thread-inline-editor"),
+                );
+                const display = await page.evaluate(
+                    () =>
+                        getComputedStyle(
+                            document.querySelector(".thread-sidebar"),
+                        ).display,
+                );
+                assert(display === "none", "closed mobile thread editor stayed visible");
+            } finally {
+                await page.setViewport(desktop);
+            }
+        });
+
+        await ctx.test("two devices share inline presence and live body frames", async () => {
+            const other = await ctx.openDevice();
+            try {
+                await other.page.goto(page.url(), { waitUntil: "networkidle2" });
+                await other.page.waitForSelector(".thread-sidebar");
+                await openRootInlineEditor(other.page);
+                await openRootInlineEditor(page);
+                await assertEventually(
+                    async () =>
+                        (await page.evaluate(
+                            () => !!document.querySelector(".thread-edit-conflict"),
+                        )) &&
+                        (await other.page.evaluate(
+                            () => !!document.querySelector(".thread-edit-conflict"),
+                        )),
+                    { msg: "inline editing presence did not reach both devices" },
+                );
+
+                await setEditorValue(
+                    page,
+                    ".thread-sidebar .chat-message-root .thread-edit-body",
+                    "remote thread body",
+                );
+                await assertEventually(
+                    async () =>
+                        other.page.evaluate(
+                            () =>
+                                document.querySelector(
+                                    ".thread-sidebar .thread-edit-body",
+                                )?.value === "remote thread body",
+                        ),
+                    { msg: "remote inline body frame did not arrive" },
+                );
+            } finally {
+                await other.context.close();
+                if (await page.$(".thread-sidebar .thread-inline-editor")) {
+                    await page.click(".thread-sidebar .thread-edit-body");
+                    await page.keyboard.press("Escape");
+                    await page.waitForFunction(
+                        () =>
+                            !document.querySelector(
+                                ".thread-sidebar .thread-inline-editor",
+                            ),
+                    );
+                }
+            }
         });
 
         await ctx.test("Ctrl-double-tap opens the thread note in the main view", async () => {
