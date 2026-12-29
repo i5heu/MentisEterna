@@ -591,7 +591,11 @@ frontend/src/note-types/
 │   ├── RecipeNoteType.vue               # Ingredient table + detail fields
 │   └── index.js
 ├── recipe_overview/
-│   ├── RecipeOverviewNoteType.vue       # Grocery list dashboard
+│   ├── RecipeOverviewNoteType.vue       # Grocery dashboard template + API/state orchestration
+│   ├── grocery.js                       # Pure grocery transformations (unit-tested)
+│   ├── ingredientReview.js              # Pure ingredient-review drafts (unit-tested)
+│   ├── shared.js                        # Normalization + rating helpers (unit-tested)
+│   ├── RecipeOverviewNoteType.css       # Scoped dashboard styles
 │   └── index.js
 ├── example/
 │   ├── ChecklistNoteType.vue            # Checklist editor
