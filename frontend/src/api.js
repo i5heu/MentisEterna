@@ -94,6 +94,14 @@ export async function updateNote(
     });
 }
 
+export async function updateNoteContent(token, id, title, body) {
+    return request(`/notes/${id}`, {
+        method: "PATCH",
+        headers: authHeaders(token),
+        body: JSON.stringify({ title, body }),
+    });
+}
+
 export async function deleteNote(token, id) {
     return request(`/notes/${id}`, {
         method: "DELETE",

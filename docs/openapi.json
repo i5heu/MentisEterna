@@ -467,6 +467,20 @@
                     }
                 ]
             },
+            "UpdateNoteContentRequest": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Note title (defaults to 'Untitled' if empty/blank)"
+                    },
+                    "body": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Markdown body text"
+                    }
+                }
+            },
             "LoginRequest": {
                 "type": "object",
                 "required": [
@@ -1139,6 +1153,53 @@
                     },
                     "400": {
                         "description": "Invalid JSON or plugin validation failed"
+                    },
+                    "404": {
+                        "description": "Note not found"
+                    }
+                }
+            },
+            "patch": {
+                "summary": "Update note content",
+                "operationId": "updateNoteContent",
+                "tags": [
+                    "Notes"
+                ],
+                "description": "Updates only a note's title and body and creates a new history entry. Metadata fields are ignored, so concurrent parent, type, tag, privacy, and plugin-config changes are preserved. Returns the latest full note detail.",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/UpdateNoteContentRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "Note content updated",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/NoteDetail"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid JSON"
                     },
                     "404": {
                         "description": "Note not found"

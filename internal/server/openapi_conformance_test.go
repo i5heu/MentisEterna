@@ -64,6 +64,9 @@ func TestOpenAPI_Conformance(t *testing.T) {
 	authPut := func(path, body string) *httptest.ResponseRecorder {
 		return do(http.MethodPut, path, body, map[string]string{"Authorization": "Bearer " + token})
 	}
+	authPatch := func(path, body string) *httptest.ResponseRecorder {
+		return do(http.MethodPatch, path, body, map[string]string{"Authorization": "Bearer " + token})
+	}
 	authDelete := func(path string) *httptest.ResponseRecorder {
 		return do(http.MethodDelete, path, "", map[string]string{"Authorization": "Bearer " + token})
 	}
@@ -320,6 +323,26 @@ func TestOpenAPI_Conformance(t *testing.T) {
 
 	t.Run("PUT /notes/:id → 404", func(t *testing.T) {
 		w := authPut("/notes/99999", `{"title":"X","body":""}`)
+		assertStatus(t, w, http.StatusNotFound)
+	})
+
+	t.Run("PATCH /notes/:id → NoteDetail", func(t *testing.T) {
+		w := authPost("/notes", `{"title":"Orig","body":"old"}`)
+		var created NoteDetail
+		mustDecode(t, w, &created)
+
+		w2 := authPatch(fmt.Sprintf("/notes/%d", created.ID),
+			`{"title":"Content updated","body":"new body"}`)
+		assertStatus(t, w2, http.StatusOK)
+		var updated NoteDetail
+		mustDecode(t, w2, &updated)
+		if updated.Title != "Content updated" || updated.Body != "new body" {
+			t.Errorf("unexpected content update: %+v", updated)
+		}
+	})
+
+	t.Run("PATCH /notes/:id → 404", func(t *testing.T) {
+		w := authPatch("/notes/99999", `{"title":"X","body":""}`)
 		assertStatus(t, w, http.StatusNotFound)
 	})
 
@@ -680,6 +703,8 @@ func (s *Server) getMuxForTest() *http.ServeMux {
 			s.getNote(w, r)
 		case http.MethodPut:
 			s.updateNote(w, r)
+		case http.MethodPatch:
+			s.updateNoteContent(w, r)
 		case http.MethodDelete:
 			s.deleteNote(w, r)
 		default:

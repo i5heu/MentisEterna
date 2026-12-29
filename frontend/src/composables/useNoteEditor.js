@@ -17,6 +17,7 @@ export function useNoteEditor({
     typeOptions,
     notes,
     updateNote,
+    updateNoteContent,
     createNote,
     loadNotes,
     refreshHistoryAfterSave,
@@ -35,6 +36,16 @@ export function useNoteEditor({
     const saveError = ref("");
     const isEditing = ref(false);
     const selectedRendererKey = ref(0);
+    let savedMetadataSignature = null;
+
+    function metadataSignature() {
+        return JSON.stringify({
+            parentID: selected.value?.parent_id ?? null,
+            type: noteType.value || "standard",
+            tags: Array.isArray(editTags.value) ? editTags.value : [],
+            customData: customData.value ?? null,
+        });
+    }
 
     // Singleton note types (one per app, e.g. llm_inferencer): track which
     // already exist so pickers stop offering them once taken.
@@ -73,6 +84,7 @@ export function useNoteEditor({
         noteType.value = detail.type || "standard";
         customData.value = detail.plugin?.config || detail.custom_data || null;
         hydrateTags(detail);
+        savedMetadataSignature = metadataSignature();
         onNoteApplied?.();
         if (remount) {
             selectedRendererKey.value += 1;
@@ -152,23 +164,22 @@ export function useNoteEditor({
         }
     }
 
-    // Silently persists the body when a placeholder markdown link has been
+    // Silently persists title/body when a placeholder markdown link has been
     // replaced with a real file URL. Unlike save(), this doesn't exit edit
-    // mode or reload history — only the body is sent to the server.
+    // mode or reload history. Metadata drafts stay dirty for an explicit save.
     async function saveReplacedPlaceholder() {
         if (!selected.value?.id || saving.value) return;
+        const noteID = selected.value.id;
+        const title = editTitle.value;
+        const body = editBody.value;
         try {
-            await updateNote(
-                token.value,
-                selected.value.id,
-                editTitle.value,
-                editBody.value,
-                selected.value.parent_id,
-                noteType.value,
-                customData.value,
-                editTags.value,
-            );
-            dirty.value = false;
+            await updateNoteContent(token.value, noteID, title, body);
+            if (selected.value?.id !== noteID || saving.value) return;
+            const contentChanged =
+                editTitle.value !== title || editBody.value !== body;
+            const metadataChanged =
+                metadataSignature() !== savedMetadataSignature;
+            dirty.value = contentChanged || metadataChanged;
         } catch {
             // Silently ignore — the placeholder will be replaced on next
             // explicit save or the user can save manually.

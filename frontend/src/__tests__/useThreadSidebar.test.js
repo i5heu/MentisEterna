@@ -7,13 +7,10 @@ function setup() {
     const fetchChildren = jest.fn().mockResolvedValue([]);
     const fetchAncestors = jest.fn().mockResolvedValue([]);
     const createNote = jest.fn();
-    const updateNote = jest.fn(async (_token, id, title, body, parentID, type, _custom, tags) => ({
+    const updateNoteContent = jest.fn(async (_token, id, title, body) => ({
         id,
         title,
         body,
-        parent_id: parentID,
-        type,
-        tags,
         attachments: [],
     }));
     const loadNotes = jest.fn().mockResolvedValue();
@@ -26,7 +23,7 @@ function setup() {
         fetchChildren,
         fetchAncestors,
         createNote,
-        updateNote,
+        updateNoteContent,
         loadNotes,
         afterThreadSave,
         children,
@@ -41,7 +38,7 @@ function setup() {
         fetchNote,
         fetchChildren,
         fetchAncestors,
-        updateNote,
+        updateNoteContent,
         loadNotes,
         afterThreadSave,
     };
@@ -52,7 +49,7 @@ beforeEach(() => {
 });
 
 describe("useThreadSidebar inline editing", () => {
-    it("hydrates a full root note and saves title/body without replacing plugin config or tags", async () => {
+    it("saves only title/body and applies the latest server metadata", async () => {
         const h = setup();
         h.sidebar.threadNote.value = { id: 1, type: "task" };
         h.fetchNote.mockResolvedValue({
@@ -65,6 +62,16 @@ describe("useThreadSidebar inline editing", () => {
             plugin: { config: { private: true } },
         });
         h.fetchAncestors.mockResolvedValue([{ id: 1, title: "New title" }]);
+        h.updateNoteContent.mockResolvedValue({
+            id: 1,
+            title: "New title",
+            body: "New body",
+            parent_id: 42,
+            type: "table",
+            tags: ["concurrent"],
+            plugin: { config: { private: false } },
+            attachments: [],
+        });
 
         expect(await h.sidebar.startThreadEdit({ id: 1 })).toBe(true);
         expect(h.fetchNote).toHaveBeenCalledWith("tok", 1);
@@ -73,23 +80,31 @@ describe("useThreadSidebar inline editing", () => {
         expect(h.sidebar.threadDirty.value).toBe(true);
 
         expect(await h.sidebar.saveThreadEdit()).toBe(true);
-        expect(h.updateNote).toHaveBeenCalledWith(
+        expect(h.updateNoteContent).toHaveBeenCalledWith(
             "tok",
             1,
             "New title",
             "New body",
-            null,
-            "task",
-            null,
-            ["keep"],
         );
-        expect(h.sidebar.threadNote.value.title).toBe("New title");
+        expect(h.sidebar.threadNote.value).toMatchObject({
+            id: 1,
+            title: "New title",
+            parent_id: 42,
+            type: "table",
+            tags: ["concurrent"],
+            plugin: { config: { private: false } },
+        });
         expect(h.sidebar.threadAncestors.value).toEqual([{ id: 1, title: "New title" }]);
         expect(h.sidebar.threadEditNoteID.value).toBeNull();
         expect(h.sidebar.threadSaving.value).toBe(false);
         expect(h.loadNotes).toHaveBeenCalled();
         expect(h.afterThreadSave).toHaveBeenCalledWith(
-            expect.objectContaining({ id: 1, title: "New title" }),
+            expect.objectContaining({
+                id: 1,
+                title: "New title",
+                parent_id: 42,
+                type: "table",
+            }),
         );
     });
 
@@ -112,15 +127,11 @@ describe("useThreadSidebar inline editing", () => {
         h.sidebar.threadEditBody.value = "Edited child";
         expect(await h.sidebar.saveThreadEdit()).toBe(true);
 
-        expect(h.updateNote).toHaveBeenCalledWith(
+        expect(h.updateNoteContent).toHaveBeenCalledWith(
             "tok",
             2,
             "Child",
             "Edited child",
-            1,
-            "standard",
-            null,
-            ["child-tag"],
         );
         expect(h.sidebar.threadChildren.value[0]).toMatchObject({
             id: 2,
@@ -134,7 +145,7 @@ describe("useThreadSidebar inline editing", () => {
         const h = setup();
         h.sidebar.threadNote.value = { id: 1 };
         h.fetchNote.mockResolvedValue({ id: 1, title: "T", body: "B", tags: [] });
-        h.updateNote.mockRejectedValue(new Error("boom"));
+        h.updateNoteContent.mockRejectedValue(new Error("boom"));
         await h.sidebar.startThreadEdit({ id: 1 });
         h.sidebar.threadEditBody.value = "Changed";
 
@@ -199,7 +210,7 @@ describe("useThreadSidebar inline editing", () => {
         h.fetchNote.mockResolvedValue({ id: 1, title: "T", body: "B", tags: [] });
         await h.sidebar.startThreadEdit({ id: 1 });
         let resolveUpdate;
-        h.updateNote.mockImplementation(
+        h.updateNoteContent.mockImplementation(
             () => new Promise((resolve) => { resolveUpdate = resolve; }),
         );
         const saving = h.sidebar.saveThreadEdit();
@@ -244,7 +255,7 @@ describe("useThreadSidebar inline editing", () => {
         await h.sidebar.startThreadEdit({ id: 2 });
 
         let resolveUpdate;
-        h.updateNote.mockImplementation(
+        h.updateNoteContent.mockImplementation(
             () => new Promise((resolve) => { resolveUpdate = resolve; }),
         );
         let resolveChildren;

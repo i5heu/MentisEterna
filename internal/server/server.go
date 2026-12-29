@@ -595,6 +595,8 @@ func (s *Server) Start(ctx context.Context) error {
 			s.getNote(w, r)
 		case http.MethodPut:
 			s.updateNote(w, r)
+		case http.MethodPatch:
+			s.updateNoteContent(w, r)
 		case http.MethodDelete:
 			s.deleteNote(w, r)
 		default:

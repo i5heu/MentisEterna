@@ -16,7 +16,7 @@ export function useThreadSidebar({
     fetchChildren,
     fetchAncestors,
     createNote,
-    updateNote,
+    updateNoteContent,
     loadNotes,
     afterThreadSave,
     children,
@@ -36,8 +36,8 @@ export function useThreadSidebar({
     const threadReplyBody = ref("");
     const threadSendingReply = ref(false);
 
-    // One inline title/body draft at a time. Plugin config is deliberately
-    // not edited here; saves send custom_data=null so the server preserves it.
+    // One inline title/body draft at a time. Saves send only content so the
+    // server cannot overwrite concurrent metadata changes from a stale draft.
     const threadEditNoteID = ref(null);
     const threadEditTitle = ref("");
     const threadEditBody = ref("");
@@ -100,8 +100,7 @@ export function useThreadSidebar({
         invalidateThreadEdit();
         const sequence = threadEditSequence;
         try {
-            // Child feed rows are summaries. Fetch the full detail so tags and
-            // plugin-owned fields survive the title/body-only update.
+            // Child feed rows are summaries. Fetch the full detail before editing.
             const full = await fetchNote(token.value, note.id);
             if (sequence !== threadEditSequence) return false;
             threadEditTitle.value = full.title || "";
@@ -110,9 +109,6 @@ export function useThreadSidebar({
                 rootID: threadNote.value?.id ?? full.id,
                 originalTitle: full.title || "",
                 originalBody: full.body || "",
-                parentID: full.parent_id ?? null,
-                type: full.type || "standard",
-                tags: Array.isArray(full.tags) ? [...full.tags] : [],
             };
             // Set the id last so live-sync watches see a fully hydrated draft.
             threadEditNoteID.value = full.id;
@@ -141,15 +137,11 @@ export function useThreadSidebar({
         threadSaving.value = true;
         threadSaveError.value = "";
         try {
-            const updated = await updateNote(
+            const updated = await updateNoteContent(
                 token.value,
                 noteID,
                 threadEditTitle.value,
                 threadEditBody.value,
-                metadata.parentID,
-                metadata.type,
-                null,
-                metadata.tags,
             );
             await loadNotes();
             if (sequence !== threadEditSequence) return true;

@@ -191,6 +191,7 @@ func TestCovauthServerStartServesHealthAndShutsDown(t *testing.T) {
 		notePath := fmt.Sprintf("/notes/%d", created.ID)
 		expect("GET", notePath, "", token, http.StatusOK)
 		expect("PUT", notePath, `{"title":"T1b","body":"b2"}`, token, http.StatusOK)
+		expect("PATCH", notePath, `{"title":"T1c","body":"b3"}`, token, http.StatusOK)
 		expect("POST", notePath+"/pin", `{"pinned":true}`, token, http.StatusOK)
 		expect("GET", notePath+"/history", "", token, http.StatusOK)
 		expect("GET", notePath+"/children", "", token, http.StatusOK)
@@ -233,7 +234,7 @@ func TestCovauthServerStartServesHealthAndShutsDown(t *testing.T) {
 		expect("POST", notePath+"/history", "", token, http.StatusMethodNotAllowed)
 		expect("POST", notePath+"/children", "", token, http.StatusMethodNotAllowed)
 		expect("POST", notePath+"/ancestors", "", token, http.StatusMethodNotAllowed)
-		expect("PATCH", notePath, `{}`, token, http.StatusMethodNotAllowed)
+		expect("POST", notePath, `{}`, token, http.StatusMethodNotAllowed)
 		expect("POST", "/note-types", "", token, http.StatusMethodNotAllowed)
 		// The /files/ closure's own fallthrough 404:
 		b = expect("GET", "/files/1/other", "", token, http.StatusNotFound)

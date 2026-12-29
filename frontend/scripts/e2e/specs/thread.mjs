@@ -510,6 +510,110 @@ export default {
             }
         });
 
+        await ctx.test("inline save preserves concurrent metadata changes", async () => {
+            const noteID = await page.evaluate(() =>
+                Number(
+                    document
+                        .querySelector(".thread-sidebar .chat-message-root")
+                        ?.getAttribute("data-thread-note-id"),
+                ),
+            );
+            assert(noteID > 0, "thread root note id is missing");
+            await openRootInlineEditor(page);
+            const body = "content saved without stale metadata";
+            await setEditorValue(
+                page,
+                ".thread-sidebar .chat-message-root .thread-edit-body",
+                body,
+            );
+
+            const concurrent = await page.evaluate(async (id) => {
+                const response = await fetch(`/notes/${id}`, {
+                    method: "PUT",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        title: "Concurrent metadata title",
+                        body: "concurrent body",
+                        parent_id: null,
+                        type: "table",
+                        custom_data: {
+                            columns: [{ key: "c1", name: "Concurrent" }],
+                            rows: [
+                                {
+                                    key: "r1",
+                                    cells: { c1: "keep-config" },
+                                },
+                            ],
+                        },
+                        tags: ["concurrent-tag"],
+                    }),
+                });
+                return {
+                    status: response.status,
+                    body: await response.text(),
+                };
+            }, noteID);
+            assert(
+                concurrent.status === 200,
+                `concurrent metadata PUT failed: ${concurrent.status} ${concurrent.body}`,
+            );
+
+            await page.click(
+                ".thread-sidebar .chat-message-root .thread-inline-editor .btn-primary",
+            );
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (expected) => {
+                            const root = document.querySelector(
+                                ".thread-sidebar .chat-message-root",
+                            );
+                            return (
+                                root &&
+                                !root.querySelector(".thread-inline-editor") &&
+                                root.textContent.includes(expected)
+                            );
+                        },
+                        body,
+                    ),
+                { msg: "inline content save did not finish" },
+            );
+
+            const final = await page.evaluate(async (id) => {
+                const response = await fetch(`/notes/${id}`, {
+                    credentials: "include",
+                });
+                return {
+                    status: response.status,
+                    note: await response.json(),
+                };
+            }, noteID);
+            assert(final.status === 200, "could not reload the inline-edited note");
+            assert(
+                final.note.title === editedChild && final.note.body === body,
+                "inline title/body draft did not win the content update",
+            );
+            assert(
+                final.note.parent_id === null,
+                `stale inline save restored the old parent: ${final.note.parent_id}`,
+            );
+            assert(
+                final.note.type === "table",
+                `stale inline save reverted the concurrent type: ${final.note.type}`,
+            );
+            assert(
+                JSON.stringify(final.note.tags) ===
+                    JSON.stringify(["concurrent-tag"]),
+                `stale inline save reverted concurrent tags: ${JSON.stringify(final.note.tags)}`,
+            );
+            assert(
+                final.note.plugin?.config?.rows?.[0]?.cells?.c1 ===
+                    "keep-config",
+                "stale inline save reverted concurrent plugin config",
+            );
+        });
+
         await ctx.test("Ctrl-double-tap opens the thread note in the main view", async () => {
             await page.keyboard.down("Control");
             await page.keyboard.up("Control");

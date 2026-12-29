@@ -135,6 +135,19 @@ describe("api", () => {
         });
     });
 
+    test("updateNoteContent PATCHes only title and body", async () => {
+        fetch.mockResolvedValue(okJson({ id: 3 }));
+
+        await api.updateNoteContent("t", 3, "T", "B");
+
+        expect(fetch.mock.calls[0][0]).toBe("/notes/3");
+        expect(fetch.mock.calls[0][1].method).toBe("PATCH");
+        expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+            title: "T",
+            body: "B",
+        });
+    });
+
     test("pluginActionV2 POSTs params to the action endpoint", async () => {
         fetch.mockResolvedValue(okJson({}));
 

@@ -14,6 +14,7 @@ const TYPE_OPTIONS = [
 function setup({ notes = [] } = {}) {
     const notesRef = ref(notes);
     const updateNote = jest.fn().mockResolvedValue({ id: 5, title: "T", tags: [] });
+    const updateNoteContent = jest.fn().mockResolvedValue({ id: 5, title: "T", body: "B", tags: [] });
     const createNote = jest.fn().mockResolvedValue({ id: 9, title: "N", tags: [] });
     const loadNotes = jest.fn().mockResolvedValue();
     const refreshHistoryAfterSave = jest.fn().mockResolvedValue();
@@ -25,6 +26,7 @@ function setup({ notes = [] } = {}) {
         typeOptions: TYPE_OPTIONS,
         notes: notesRef,
         updateNote,
+        updateNoteContent,
         createNote,
         loadNotes,
         refreshHistoryAfterSave,
@@ -35,6 +37,7 @@ function setup({ notes = [] } = {}) {
     return {
         editor,
         updateNote,
+        updateNoteContent,
         createNote,
         loadNotes,
         refreshHistoryAfterSave,
@@ -42,6 +45,13 @@ function setup({ notes = [] } = {}) {
         hydrateTags,
         onNoteApplied,
     };
+}
+
+function applyFullDetail(h, detail) {
+    h.hydrateTags.mockImplementation((d) => {
+        h.editor.editTags.value = Array.isArray(d?.tags) ? [...d.tags] : [];
+    });
+    h.editor.applySelectedDetail(detail);
 }
 
 describe("useNoteEditor", () => {
@@ -77,8 +87,15 @@ describe("useNoteEditor", () => {
     });
 
     it("save() updates an existing note with all fields and runs the afterSave pipeline", async () => {
-        const { editor, updateNote, createNote, loadNotes, refreshHistoryAfterSave, afterSave } =
-            setup();
+        const {
+            editor,
+            updateNote,
+            updateNoteContent,
+            createNote,
+            loadNotes,
+            refreshHistoryAfterSave,
+            afterSave,
+        } = setup();
         editor.applySelectedDetail({ id: 5, title: "T", body: "B", parent_id: 3, tags: ["x"] });
         editor.dirty.value = true;
         editor.isEditing.value = true;
@@ -87,6 +104,7 @@ describe("useNoteEditor", () => {
         expect(updateNote).toHaveBeenCalledWith(
             "tok", 5, "T", "B", 3, "standard", null, [],
         );
+        expect(updateNoteContent).not.toHaveBeenCalled();
         expect(refreshHistoryAfterSave).toHaveBeenCalledWith(5);
         expect(loadNotes).toHaveBeenCalled();
         expect(afterSave).toHaveBeenCalled();
@@ -116,6 +134,98 @@ describe("useNoteEditor", () => {
         expect(editor.saveError.value).toBe("boom");
         expect(editor.saving.value).toBe(false);
         expect(editor.dirty.value).toBe(true);
+    });
+
+    it("saveReplacedPlaceholder uses content PATCH and clears a clean content draft", async () => {
+        const h = setup();
+        applyFullDetail(h, {
+            id: 5,
+            title: "T",
+            body: "B",
+            parent_id: 3,
+            type: "task",
+            tags: ["old"],
+            plugin: { config: { version: 1 } },
+        });
+        const body = "B [file](/file/5/8)";
+        h.editor.editBody.value = body;
+        h.editor.dirty.value = true;
+
+        await h.editor.saveReplacedPlaceholder();
+
+        expect(h.updateNoteContent).toHaveBeenCalledWith("tok", 5, "T", body);
+        expect(h.updateNote).not.toHaveBeenCalled();
+        expect(h.editor.editBody.value).toBe(body);
+        expect(h.editor.dirty.value).toBe(false);
+    });
+
+    it("saveReplacedPlaceholder keeps intentional metadata edits dirty", async () => {
+        const h = setup();
+        applyFullDetail(h, {
+            id: 5,
+            title: "T",
+            body: "B",
+            parent_id: 3,
+            type: "task",
+            tags: ["old"],
+            plugin: { config: { version: 1 } },
+        });
+        const body = "B [file](/file/5/8)";
+        h.editor.editBody.value = body;
+        h.editor.customData.value = { version: 2 };
+        h.editor.dirty.value = true;
+        h.updateNoteContent.mockResolvedValue({
+            id: 5,
+            title: "T",
+            body,
+            parent_id: 99,
+            type: "table",
+            tags: ["new"],
+            plugin: { config: { version: 3 } },
+        });
+
+        await h.editor.saveReplacedPlaceholder();
+
+        expect(h.updateNoteContent).toHaveBeenCalledWith("tok", 5, "T", body);
+        expect(h.updateNote).not.toHaveBeenCalled();
+        expect(h.editor.selected.value.parent_id).toBe(3);
+        expect(h.editor.noteType.value).toBe("task");
+        expect(h.editor.customData.value).toEqual({ version: 2 });
+        expect(h.editor.dirty.value).toBe(true);
+    });
+
+    it("saveReplacedPlaceholder does not clobber typing during the request", async () => {
+        const h = setup();
+        applyFullDetail(h, {
+            id: 5,
+            title: "T",
+            body: "B",
+            parent_id: 3,
+            type: "task",
+            tags: [],
+        });
+        let resolveUpdate;
+        h.updateNoteContent.mockImplementation(
+            () => new Promise((resolve) => { resolveUpdate = resolve; }),
+        );
+        h.editor.editBody.value = "sent body";
+        h.editor.dirty.value = true;
+
+        const pending = h.editor.saveReplacedPlaceholder();
+        h.editor.editBody.value = "typed while saving";
+        resolveUpdate({
+            id: 5,
+            title: "T",
+            body: "sent body",
+            parent_id: 99,
+            type: "table",
+            tags: ["new"],
+        });
+        await pending;
+
+        expect(h.editor.editBody.value).toBe("typed while saving");
+        expect(h.editor.selected.value.parent_id).toBe(3);
+        expect(h.editor.dirty.value).toBe(true);
     });
 
     it("singleton types disappear from editableTypeOptions once another note holds them", () => {
