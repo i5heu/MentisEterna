@@ -54,6 +54,7 @@ type Server struct {
 	// upload_sessions.chunks_done (addChunkDone); without it two concurrent
 	// chunk uploads can each append to a stale snapshot and lose a chunk.
 	chunkDoneMu sync.Mutex
+	uploadLocks chunkedUploadLocks
 }
 
 // newWebAuthn builds the WebAuthn relying-party instance from the derived
@@ -471,6 +472,10 @@ func (s *Server) Start(ctx context.Context) error {
 		log.Fatalf("Failed to start job manager: %v", err)
 	}
 
+	// No finalizer survives a restart; do not leave interrupted sessions active.
+	if err := s.failInterruptedUploadFinalizations(); err != nil {
+		log.Printf("chunked upload: startup finalization reset: %v", err)
+	}
 	// Clean up any expired chunked upload sessions from a previous run.
 	if _, err := s.CleanupExpiredUploadSessions(); err != nil {
 		log.Printf("chunked upload: startup cleanup: %v", err)

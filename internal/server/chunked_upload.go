@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +24,34 @@ import (
 
 // Chunked upload temporary directory under os.TempDir().
 const chunkTempDirName = "mentis-chunked"
+const uploadSessionTTL = 12 * time.Hour
+const uploadLockStripes = 64
+
+var uploadHeartbeatInterval = 5 * time.Minute
+
+// chunkedUploadLocks lets chunk writes and finalization share an upload while
+// excluding cleanup and cancellation. Striping bounds lock memory without
+// serializing unrelated uploads except during rare hash collisions.
+type chunkedUploadLocks struct {
+	stripes [uploadLockStripes]sync.RWMutex
+}
+
+func (l *chunkedUploadLocks) forID(uploadID string) *sync.RWMutex {
+	hash := uint32(2166136261)
+	for i := 0; i < len(uploadID); i++ {
+		hash ^= uint32(uploadID[i])
+		hash *= 16777619
+	}
+	return &l.stripes[hash%uploadLockStripes]
+}
+
+func (s *Server) uploadLock(uploadID string) *sync.RWMutex {
+	return s.uploadLocks.forID(uploadID)
+}
+
+func nextUploadExpiry() string {
+	return time.Now().UTC().Add(uploadSessionTTL).Format("2006-01-02T15:04:05.000Z")
+}
 
 // uploadSessionRow mirrors a row in the upload_sessions table.
 type uploadSessionRow struct {
@@ -188,7 +217,7 @@ func (s *Server) handleChunkedStart(w http.ResponseWriter, r *http.Request, note
 	}
 
 	uploadID := uuid.New().String()
-	expiresAt := time.Now().UTC().Add(12 * time.Hour)
+	expiresAt := nextUploadExpiry()
 	inlineVal := 0
 	if req.Inline {
 		inlineVal = 1
@@ -198,7 +227,7 @@ func (s *Server) handleChunkedStart(w http.ResponseWriter, r *http.Request, note
 		`INSERT INTO upload_sessions (upload_id, note_id, filename, mime_type, total_size, chunk_size, total_chunks, file_sha256, inline, expires_at, placeholder_token)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		uploadID, noteID, req.Filename, req.MimeType, req.TotalSize, req.ChunkSize, req.TotalChunks,
-		fileSHA256, inlineVal, expiresAt.UTC().Format("2006-01-02T15:04:05.000Z"), placeholderToken,
+		fileSHA256, inlineVal, expiresAt, placeholderToken,
 	)
 	if err != nil {
 		writeErr(w, err)
@@ -247,6 +276,10 @@ func (s *Server) handleChunkedChunk(w http.ResponseWriter, r *http.Request, note
 		return
 	}
 
+	lock := s.uploadLock(uploadID)
+	lock.RLock()
+	defer lock.RUnlock()
+
 	row, err := s.loadUploadSession(uploadID, noteID)
 	if err != nil {
 		http.Error(w, "upload session not found", http.StatusNotFound)
@@ -273,6 +306,10 @@ func (s *Server) handleChunkedChunk(w http.ResponseWriter, r *http.Request, note
 	_ = json.Unmarshal([]byte(row.ChunksDone), &chunksDone)
 	for _, idx := range chunksDone {
 		if idx == chunkIndex {
+			if err := s.touchUploadSession(uploadID); err != nil {
+				writeErr(w, err)
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]interface{}{
 				"index":    chunkIndex,
 				"received": true,
@@ -413,9 +450,9 @@ func (s *Server) claimChunkedUploadFinalization(noteID int64, uploadID string, r
 
 	res, err := s.db.Exec(
 		`UPDATE upload_sessions
-		 SET status = 'assembling'
+		 SET status = 'assembling', expires_at = ?
 		 WHERE upload_id = ? AND note_id = ? AND (status = 'uploading' OR status = '')`,
-		uploadID, noteID,
+		nextUploadExpiry(), uploadID, noteID,
 	)
 	if err != nil {
 		return err
@@ -445,16 +482,27 @@ func (s *Server) finalizeChunkedUploadSession(noteID int64, uploadID string) (ma
 		return nil, nil, fmt.Errorf("media not configured")
 	}
 
-	row, err := s.loadUploadSession(uploadID, noteID)
+	var row *uploadSessionRow
+	err := func() error {
+		lock := s.uploadLock(uploadID)
+		lock.RLock()
+		defer lock.RUnlock()
+
+		var err error
+		row, err = s.loadUploadSession(uploadID, noteID)
+		if err != nil {
+			return errChunkedUploadNotFound
+		}
+		if t := parseTime(row.ExpiresAt); t.IsZero() || time.Now().UTC().After(t) {
+			return errChunkedUploadExpired
+		}
+		return s.claimChunkedUploadFinalization(noteID, uploadID, row)
+	}()
 	if err != nil {
-		return nil, nil, errChunkedUploadNotFound
-	}
-	if t := parseTime(row.ExpiresAt); t.IsZero() || time.Now().UTC().After(t) {
-		return nil, nil, errChunkedUploadExpired
-	}
-	if err := s.claimChunkedUploadFinalization(noteID, uploadID, row); err != nil {
 		return nil, nil, err
 	}
+	stopHeartbeat := s.startUploadHeartbeat(uploadID)
+	defer stopHeartbeat()
 
 	var chunksDone []int
 	_ = json.Unmarshal([]byte(row.ChunksDone), &chunksDone)
@@ -552,8 +600,15 @@ func (s *Server) finalizeChunkedUploadSession(noteID int64, uploadID string) (ma
 	}
 
 	respBytes, _ := json.Marshal(resp)
-	if _, err := s.db.Exec(`UPDATE upload_sessions SET status = 'done', finish_result = ? WHERE upload_id = ?`, string(respBytes), uploadID); err != nil {
-		log.Printf("chunked upload: persist finish result for %s: %v", uploadID, err)
+	result, err := s.db.Exec(`UPDATE upload_sessions SET status = 'done', finish_result = ?, expires_at = ? WHERE upload_id = ?`, string(respBytes), nextUploadExpiry(), uploadID)
+	if err == nil {
+		affected, _ := result.RowsAffected()
+		if affected == 0 {
+			err = fmt.Errorf("upload session disappeared before completion")
+		}
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("persist finish result for %s: %w", uploadID, err)
 	}
 
 	if row.Inline {
@@ -570,7 +625,9 @@ func (s *Server) finalizeChunkedUploadSession(noteID int64, uploadID string) (ma
 		s.notifyNotesChanged("attachment_uploaded", noteID)
 	}
 
-	_ = os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		log.Printf("chunked upload: remove completed chunks for %s: %v", uploadID, err)
+	}
 	return resp, nf, nil
 }
 
@@ -685,13 +742,24 @@ func (s *Server) handleChunkedCancel(w http.ResponseWriter, r *http.Request, not
 		return
 	}
 
-	_, err := s.loadUploadSession(uploadID, noteID)
+	lock := s.uploadLock(uploadID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	row, err := s.loadUploadSession(uploadID, noteID)
 	if err != nil {
 		http.Error(w, "upload session not found", http.StatusNotFound)
 		return
 	}
+	if uploadFinalizationActive(row.Status) && parseTime(row.ExpiresAt).After(time.Now().UTC()) {
+		http.Error(w, errChunkedUploadAlreadyFinalizing.Error(), http.StatusConflict)
+		return
+	}
 
-	s.cleanupUploadSession(uploadID)
+	if err := s.cleanupUploadSessionLocked(uploadID); err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
 }
 
@@ -881,22 +949,94 @@ func (s *Server) addChunkDone(uploadID string, chunkIndex int, totalChunks int) 
 		return nil, err
 	}
 
-	_, err = s.db.Exec(`UPDATE upload_sessions SET chunks_done = ? WHERE upload_id = ?`, string(newJSON), uploadID)
+	result, err := s.db.Exec(`UPDATE upload_sessions SET chunks_done = ?, expires_at = ? WHERE upload_id = ?`, string(newJSON), nextUploadExpiry(), uploadID)
+	if err == nil {
+		affected, _ := result.RowsAffected()
+		if affected == 0 {
+			err = sql.ErrNoRows
+		}
+	}
 	return done, err
 }
 
-// updateUploadStatus updates the status column of an upload session.
+// updateUploadStatus updates the status column of an upload session and
+// keeps the session alive through each finalization stage.
 func (s *Server) updateUploadStatus(uploadID, status string) {
-	if _, err := s.db.Exec(`UPDATE upload_sessions SET status = ? WHERE upload_id = ?`, status, uploadID); err != nil {
+	result, err := s.db.Exec(`UPDATE upload_sessions SET status = ?, expires_at = ? WHERE upload_id = ?`, status, nextUploadExpiry(), uploadID)
+	if err == nil {
+		affected, _ := result.RowsAffected()
+		if affected == 0 {
+			err = sql.ErrNoRows
+		}
+	}
+	if err != nil {
 		log.Printf("updateUploadStatus(%q, %q): %v", uploadID, status, err)
 	}
 }
 
+func (s *Server) touchUploadSession(uploadID string) error {
+	result, err := s.db.Exec(`UPDATE upload_sessions SET expires_at = ? WHERE upload_id = ?`, nextUploadExpiry(), uploadID)
+	if err == nil {
+		affected, _ := result.RowsAffected()
+		if affected == 0 {
+			err = sql.ErrNoRows
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("touch upload session: %w", err)
+	}
+	return nil
+}
+
+// startUploadHeartbeat keeps a live finalization from looking abandoned during
+// slow replica writes. Once the process or finalizer dies, expiry stops moving
+// and the normal cleanup path can recover the session.
+func (s *Server) startUploadHeartbeat(uploadID string) func() {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(uploadHeartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if err := s.touchUploadSession(uploadID); err != nil {
+					if stderrors.Is(err, sql.ErrNoRows) {
+						return
+					}
+					log.Printf("chunked upload: heartbeat for %s: %v", uploadID, err)
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		wg.Wait()
+	}
+}
+
 // cleanupUploadSession removes the upload session row and all its chunk files.
-func (s *Server) cleanupUploadSession(uploadID string) {
-	dir := chunksDir(uploadID)
-	_ = os.RemoveAll(dir)
-	_, _ = s.db.Exec(`DELETE FROM upload_sessions WHERE upload_id = ?`, uploadID)
+func (s *Server) cleanupUploadSession(uploadID string) error {
+	lock := s.uploadLock(uploadID)
+	lock.Lock()
+	defer lock.Unlock()
+	return s.cleanupUploadSessionLocked(uploadID)
+}
+
+// cleanupUploadSessionLocked requires the caller to hold the upload's write
+// lock. Files are removed first; a failure leaves the row for a later retry.
+func (s *Server) cleanupUploadSessionLocked(uploadID string) error {
+	if err := os.RemoveAll(chunksDir(uploadID)); err != nil {
+		return fmt.Errorf("remove chunks for upload %s: %w", uploadID, err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM upload_sessions WHERE upload_id = ?`, uploadID); err != nil {
+		return fmt.Errorf("delete upload session %s: %w", uploadID, err)
+	}
+	return nil
 }
 
 // parseTime parses an SQLite datetime string in the format used by the app.
@@ -926,10 +1066,36 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+func uploadFinalizationActive(status string) bool {
+	switch status {
+	case "assembling", "verifying", "processing":
+		return true
+	default:
+		return false
+	}
+}
+
+// failInterruptedUploadFinalizations marks work interrupted by a restart as
+// failed. No finalizer survives a process restart, so these rows must not stay
+// permanently active; their chunks remain available until normal expiry.
+func (s *Server) failInterruptedUploadFinalizations() error {
+	result, err := s.db.Exec(`UPDATE upload_sessions SET status = 'failed'
+		WHERE status IN ('assembling', 'verifying', 'processing')`)
+	if err != nil {
+		return fmt.Errorf("reset interrupted upload finalizations: %w", err)
+	}
+	if affected, _ := result.RowsAffected(); affected > 0 {
+		log.Printf("chunked upload: marked %d interrupted finalization(s) as failed", affected)
+	}
+	return nil
+}
+
 // CleanupExpiredUploadSessions removes expired upload sessions and their
-// chunks, returning the number removed.
+// chunks, returning the number removed. Active requests hold read locks; the
+// write lock and second expiry check prevent cleanup from racing them.
 func (s *Server) CleanupExpiredUploadSessions() (int, error) {
-	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	nowTime := time.Now().UTC()
+	now := nowTime.Format("2006-01-02T15:04:05.000Z")
 	rows, err := s.db.Query(`SELECT upload_id FROM upload_sessions WHERE expires_at < ?`, now)
 	if err != nil {
 		return 0, fmt.Errorf("chunked upload cleanup query: %w", err)
@@ -951,11 +1117,103 @@ func (s *Server) CleanupExpiredUploadSessions() (int, error) {
 		return 0, fmt.Errorf("chunked upload cleanup close: %w", err)
 	}
 
+	removed := 0
+	var errs []error
 	for _, id := range ids {
-		s.cleanupUploadSession(id)
+		cleaned, err := s.cleanupExpiredUploadSession(id, nowTime)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if cleaned {
+			removed++
+		}
 	}
-	if len(ids) > 0 {
-		log.Printf("chunked upload: cleaned up %d expired session(s)", len(ids))
+	orphaned, err := s.cleanupOrphanedChunkDirs()
+	if err != nil {
+		errs = append(errs, err)
 	}
-	return len(ids), nil
+	if removed > 0 {
+		log.Printf("chunked upload: cleaned up %d expired session(s)", removed)
+	}
+	if orphaned > 0 {
+		noun := "directories"
+		if orphaned == 1 {
+			noun = "directory"
+		}
+		log.Printf("chunked upload: cleaned up %d orphaned chunk %s", orphaned, noun)
+	}
+	return removed, stderrors.Join(errs...)
+}
+
+var cleanupUploadBeforeLock = func(string) {}
+
+func (s *Server) cleanupExpiredUploadSession(uploadID string, now time.Time) (bool, error) {
+	cleanupUploadBeforeLock(uploadID)
+	lock := s.uploadLock(uploadID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	var expiresAt string
+	err := s.db.QueryRow(`SELECT expires_at FROM upload_sessions WHERE upload_id = ?`, uploadID).Scan(&expiresAt)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("recheck upload session %s: %w", uploadID, err)
+	}
+	if parseTime(expiresAt).After(now) {
+		return false, nil
+	}
+	if err := s.cleanupUploadSessionLocked(uploadID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// cleanupOrphanedChunkDirs removes directories left without a session row by
+// older cleanup races. The per-upload write lock excludes live chunk writers.
+func (s *Server) cleanupOrphanedChunkDirs() (int, error) {
+	root := filepath.Join(os.TempDir(), chunkTempDirName)
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read chunk temp directory: %w", err)
+	}
+
+	removed := 0
+	var errs []error
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("inspect chunk directory %s: %w", entry.Name(), err))
+			continue
+		}
+		// A missing row can also come from a note-delete cascade. Give any
+		// in-flight writer a full TTL to finish before collecting its directory.
+		if info.ModTime().Add(uploadSessionTTL).After(time.Now().UTC()) {
+			continue
+		}
+		uploadID := entry.Name()
+		lock := s.uploadLock(uploadID)
+		lock.Lock()
+		var exists bool
+		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM upload_sessions WHERE upload_id = ?)`, uploadID).Scan(&exists)
+		if err == nil && !exists {
+			if removeErr := os.RemoveAll(chunksDir(uploadID)); removeErr != nil {
+				errs = append(errs, fmt.Errorf("remove orphaned chunks for %s: %w", uploadID, removeErr))
+			} else {
+				removed++
+			}
+		} else if err != nil {
+			errs = append(errs, fmt.Errorf("check orphaned chunks for %s: %w", uploadID, err))
+		}
+		lock.Unlock()
+	}
+	return removed, stderrors.Join(errs...)
 }
