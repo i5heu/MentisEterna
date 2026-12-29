@@ -15,6 +15,7 @@ import (
 
 	"github.com/i5heu/MentisEterna/internal/jobs"
 	"github.com/i5heu/MentisEterna/internal/llm"
+	"github.com/i5heu/MentisEterna/internal/media"
 	"github.com/i5heu/MentisEterna/internal/searchindex"
 	internaltags "github.com/i5heu/MentisEterna/internal/tags"
 )
@@ -160,8 +161,8 @@ func (s *Server) purgeTask(_ context.Context, _ *jobs.RunContext) (string, error
 // It accepts a JSON payload with "file_id" field.
 func (s *Server) ocrFileTask(_ context.Context, rt *jobs.RunContext) (string, error) {
 	payload := rt.Payload
-	if s.ocrClient == nil || s.mediaService == nil {
-		return "", fmt.Errorf("ocr_file: OCR client or media service not configured")
+	if s.mediaService == nil {
+		return "", fmt.Errorf("ocr_file: media service not configured")
 	}
 	var p struct {
 		FileID int64 `json:"file_id"`
@@ -185,10 +186,18 @@ func (s *Server) ocrFileTask(_ context.Context, rt *jobs.RunContext) (string, er
 	return fmt.Sprintf("OCR for file %d completed: %d chars", p.FileID, len(result.OCRText)), nil
 }
 
-// enqueueOCR enqueues an OCR job for the given file ID, if it's an image type.
+// enqueueOCR enqueues image OCR or direct text extraction for the given file.
+// Plain text and PDFs do not require an OCR client; image jobs still do.
 func (s *Server) enqueueOCR(fileID int64) {
-	if s.jobManager == nil || s.mediaService == nil || s.ocrClient == nil {
+	if s.jobManager == nil || s.mediaService == nil {
 		return
+	}
+	if s.ocrClient == nil {
+		var mimeType string
+		err := s.db.QueryRow(`SELECT mime_type FROM files WHERE id = ? AND deleted_at IS NULL`, fileID).Scan(&mimeType)
+		if err != nil || !media.IsTextExtractable(mimeType) {
+			return
+		}
 	}
 	s.mediaService.EnqueueOCR(fileID)
 }

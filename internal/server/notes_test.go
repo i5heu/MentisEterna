@@ -1185,7 +1185,20 @@ func TestSearchStreamEmitsLiteralSectionsBeforeSemantic(t *testing.T) {
 
 	tagged := helperCreateNoteRaw(t, s, `{"title":"Ops Review","body":"Operations checklist","tags":["urgent"]}`)
 	helperSyncSearchIndex(t, s, tagged.ID)
-	semantic := helperCreateNoteSync(t, s, "Release Follow Up", "urgent release follow up", nil)
+	semantic := helperCreateNoteSync(t, s, "Release Follow Up", "release follow up", nil)
+	// Give the semantic note the query vector without putting the literal
+	// query in its title, tags, or body; exact sections must not consume it.
+	vec, err := s.llm.GenerateEmbedding("urgent")
+	if err != nil {
+		t.Fatalf("generate query embedding: %v", err)
+	}
+	vecJSON := llm.EmbeddingToJSON(vec)
+	if _, err := s.db.Exec(`DELETE FROM vss_note_search WHERE rowid IN (SELECT id FROM note_search_chunks WHERE note_id = ?)`, semantic.ID); err != nil {
+		t.Fatalf("replace semantic vectors: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO vss_note_search(rowid, embedding) SELECT id, ? FROM note_search_chunks WHERE note_id = ?`, vecJSON, semantic.ID); err != nil {
+		t.Fatalf("insert semantic vectors: %v", err)
+	}
 
 	r := httptest.NewRequest(http.MethodGet, "/notes/search?q=urgent&stream=1", nil)
 	w := httptest.NewRecorder()

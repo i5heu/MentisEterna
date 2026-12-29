@@ -421,13 +421,18 @@ func TestCovinfraHandleReindexOCR(t *testing.T) {
 			t.Fatalf("status = %d, want 503", w.Code)
 		}
 	})
-	t.Run("ocr client not configured", func(t *testing.T) {
+	t.Run("text extraction without ocr client", func(t *testing.T) {
 		s := newTestServer(t)
 		covinfraAttachMedia(t, s)
+		covinfraRegisterJob(t, s, "_media", "ocr_file")
+		covinfraInsertFileRowFull(t, s, "notes.txt", "text/plain", false)
 		w := httptest.NewRecorder()
 		s.handleReindexOCR(w, httptest.NewRequest(http.MethodPost, "/maintenance/reindex-ocr", nil))
-		if w.Code != http.StatusServiceUnavailable {
-			t.Fatalf("status = %d, want 503", w.Code)
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202 (body %s)", w.Code, w.Body.String())
+		}
+		if n := covinfraCountRuns(t, s, "ocr_file", jobs.StatusPlanned); n != 1 {
+			t.Fatalf("planned ocr_file runs = %d, want 1", n)
 		}
 	})
 	t.Run("nothing to do", func(t *testing.T) {
@@ -471,7 +476,7 @@ func TestCovinfraHandleReindexOCR(t *testing.T) {
 		if _, err := s.db.Exec(`INSERT INTO files_ocr (file_id, ocr_text, model) VALUES (?, '', 'm')`, fileDone); err != nil {
 			t.Fatalf("insert files_ocr: %v", err)
 		}
-		// Non-image file -> NOT selected.
+		// PDF with no extracted text -> full extraction re-queue.
 		covinfraInsertFileRowFull(t, s, "doc.pdf", "application/pdf", false)
 		// Deleted image -> NOT selected.
 		covinfraInsertFileRowFull(t, s, "deleted.png", "image/png", true)
@@ -487,11 +492,11 @@ func TestCovinfraHandleReindexOCR(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if resp.Count != 2 {
-			t.Fatalf("count = %d, want 2", resp.Count)
+		if resp.Count != 3 {
+			t.Fatalf("count = %d, want 3", resp.Count)
 		}
-		if n := covinfraCountRuns(t, s, "ocr_file", jobs.StatusPlanned); n != 1 {
-			t.Fatalf("planned ocr_file runs = %d, want 1 (file %d)", n, fileNoOCR)
+		if n := covinfraCountRuns(t, s, "ocr_file", jobs.StatusPlanned); n != 2 {
+			t.Fatalf("planned ocr_file runs = %d, want 2 (image %d plus PDF)", n, fileNoOCR)
 		}
 		if n := covinfraCountRuns(t, s, "sync_ocr_embedding", jobs.StatusPlanned); n != 1 {
 			t.Fatalf("planned sync_ocr_embedding runs = %d, want 1 (file %d)", n, fileNoEmb)
@@ -593,7 +598,7 @@ func TestCovinfraHandleReindexAllOCR(t *testing.T) {
 			t.Fatalf("status = %d, want 503", w.Code)
 		}
 	})
-	t.Run("enqueues every live image", func(t *testing.T) {
+	t.Run("enqueues every live supported file", func(t *testing.T) {
 		s := newTestServer(t)
 		covinfraAttachMedia(t, s)
 		s.ocrClient = mockOCR{text: "x"}
@@ -602,7 +607,7 @@ func TestCovinfraHandleReindexAllOCR(t *testing.T) {
 		covinfraInsertFileRowFull(t, s, "a.png", "image/png", false)
 		covinfraInsertFileRowFull(t, s, "b.jpg", "image/jpeg", false)
 		covinfraInsertFileRowFull(t, s, "gone.png", "image/png", true)     // deleted: skipped
-		covinfraInsertFileRowFull(t, s, "c.pdf", "application/pdf", false) // not an image: skipped
+		covinfraInsertFileRowFull(t, s, "c.pdf", "application/pdf", false) // direct text extraction
 
 		w := httptest.NewRecorder()
 		s.handleReindexAllOCR(w, httptest.NewRequest(http.MethodPost, "/maintenance/reindex-ocr-all", nil))
@@ -615,11 +620,11 @@ func TestCovinfraHandleReindexAllOCR(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if resp.Count != 2 {
-			t.Fatalf("count = %d, want 2", resp.Count)
+		if resp.Count != 3 {
+			t.Fatalf("count = %d, want 3", resp.Count)
 		}
-		if n := covinfraCountRuns(t, s, "ocr_file", jobs.StatusPlanned); n != 2 {
-			t.Fatalf("planned ocr_file runs = %d, want 2", n)
+		if n := covinfraCountRuns(t, s, "ocr_file", jobs.StatusPlanned); n != 3 {
+			t.Fatalf("planned ocr_file runs = %d, want 3", n)
 		}
 	})
 }

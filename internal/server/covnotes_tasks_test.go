@@ -382,17 +382,25 @@ func TestCovnotesOCRFileTask(t *testing.T) {
 		t.Fatal("unknown file must error")
 	}
 
-	// Non-image file → result.Error set → "completed with error" message.
+	// Plain text is extracted directly and persisted without calling OCR.
 	textRec, _, err := svc.CreateAttachment(context.Background(), n.ID, "notes.txt", "text/plain", strings.NewReader("plain text content"))
 	if err != nil {
 		t.Fatalf("create text attachment: %v", err)
 	}
 	result, err := s.ocrFileTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(fmt.Sprintf(`{"file_id":%d}`, textRec.ID))})
 	if err != nil {
-		t.Fatalf("non-image OCR: %v", err)
+		t.Fatalf("text extraction: %v", err)
 	}
-	if !strings.Contains(result, "completed with error") {
-		t.Fatalf("result = %q, want the completed-with-error message", result)
+	wantTextResult := fmt.Sprintf("OCR for file %d completed: %d chars", textRec.ID, len("plain text content"))
+	if result != wantTextResult {
+		t.Fatalf("result = %q, want %q", result, wantTextResult)
+	}
+	var extracted string
+	if err := s.db.QueryRow(`SELECT ocr_text FROM files_ocr WHERE file_id = ?`, textRec.ID).Scan(&extracted); err != nil {
+		t.Fatalf("load extracted text: %v", err)
+	}
+	if extracted != "plain text content" {
+		t.Fatalf("extracted text = %q", extracted)
 	}
 
 	// Image file → success message with the char count; result persisted.

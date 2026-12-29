@@ -81,12 +81,12 @@ func TestCovmediaRunOCRUnsupportedMIME(t *testing.T) {
 	ctx := context.Background()
 	noteID := covmediaCreateNote(t, svc, "ocr note")
 
-	rec, _, err := svc.CreateAttachment(ctx, noteID, "doc.txt", "text/plain", strings.NewReader("plain text content"))
+	rec, _, err := svc.CreateAttachment(ctx, noteID, "blob.bin", "application/octet-stream", bytes.NewReader([]byte{0, 1, 2, 3, 4, 5}))
 	if err != nil {
 		t.Fatalf("CreateAttachment: %v", err)
 	}
-	if rec.MimeType != "text/plain" {
-		t.Fatalf("sniffed mime = %q, want text/plain", rec.MimeType)
+	if rec.MimeType != "application/octet-stream" {
+		t.Fatalf("sniffed mime = %q, want application/octet-stream", rec.MimeType)
 	}
 
 	fake := &covmediaFakeOCRer{text: "should never be returned"}
@@ -94,8 +94,9 @@ func TestCovmediaRunOCRUnsupportedMIME(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunOCRForFile: %v", err)
 	}
-	if !strings.Contains(res.Error, "unsupported MIME type for OCR: text/plain") {
-		t.Errorf("result.Error = %q, want unsupported MIME", res.Error)
+	wantErr := "unsupported MIME type for OCR: " + rec.MimeType
+	if !strings.Contains(res.Error, wantErr) {
+		t.Errorf("result.Error = %q, want %q", res.Error, wantErr)
 	}
 	if res.Model != "GLM-OCR-GGUF" {
 		t.Errorf("default model = %q, want GLM-OCR-GGUF", res.Model)

@@ -37,8 +37,15 @@ func IsOCRable(mimeType string) bool {
 	return imageMIMETypes[mimeType]
 }
 
-// RunOCRForFile runs OCR on a file. It decrypts the file, sends the plaintext
-// to the OCR model, and stores the result in files_ocr.
+// OCRMIMETypeList returns the image MIME types as a single-quoted,
+// comma-separated SQL IN-list.
+func OCRMIMETypeList() string {
+	return "'image/jpeg','image/png','image/gif','image/webp','image/bmp','image/tiff','image/svg+xml'"
+}
+
+// RunOCRForFile runs OCR on an image or extracts text directly from a
+// supported plain-text/PDF file. It decrypts the file and stores the resulting
+// text in files_ocr, which also feeds the attachment search indexes.
 func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm.OCRer) (*OCRResult, error) {
 	// Load file record to check MIME type and get keys.
 	rec, err := s.loadFileRecord(fileID)
@@ -46,13 +53,18 @@ func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm
 		return nil, fmt.Errorf("ocr: load file %d: %w", fileID, err)
 	}
 
+	directText := IsTextExtractable(rec.MimeType)
 	model := "GLM-OCR-GGUF"
-	if oc, ok := ocrClient.(*llm.OCRClient); ok {
+	if directText {
+		model = "plain-text"
+		if rec.MimeType == "application/pdf" {
+			model = "pdf-text"
+		}
+	} else if oc, ok := ocrClient.(*llm.OCRClient); ok {
 		model = oc.Model
 	}
 
-	// Check if this is an image type that can be OCR'd
-	if !IsOCRable(rec.MimeType) {
+	if !IsOCRable(rec.MimeType) && !directText {
 		return &OCRResult{
 			FileID:  fileID,
 			OCRText: "",
@@ -95,6 +107,18 @@ func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm
 		if !fetched {
 			return s.saveOCRError(fileID, model, fmt.Errorf("ocr: file %d unavailable from any replica", fileID))
 		}
+	}
+
+	if directText {
+		text, err := ExtractSearchText(plainBuf.Bytes(), rec.MimeType)
+		if err != nil {
+			return s.saveOCRError(fileID, model, fmt.Errorf("text extraction: %w", err))
+		}
+		return s.saveOCRResult(fileID, text, model)
+	}
+
+	if ocrClient == nil {
+		return nil, fmt.Errorf("ocr: client not configured")
 	}
 
 	// Send to OCR model
@@ -235,7 +259,7 @@ func (s *Service) FindNoteIDsByFileID(fileID int64) ([]int64, error) {
 	return ids, rows.Err()
 }
 
-// EnqueueOCR enqueues an OCR job for a given file ID, if it's an image.
+// EnqueueOCR enqueues an image OCR or direct text-extraction job for a file.
 func (s *Service) EnqueueOCR(fileID int64) {
 	if s.EnqueueFunc == nil {
 		return

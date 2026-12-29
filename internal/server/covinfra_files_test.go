@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/i5heu/MentisEterna/internal/jobs"
 	"pgregory.net/rapid"
 )
 
@@ -376,12 +377,32 @@ func TestCovinfraHandleTriggerOCR(t *testing.T) {
 			t.Fatalf("status = %d, want 503", w.Code)
 		}
 	})
-	t.Run("ocr client not configured", func(t *testing.T) {
-		s, _ := newTestServerWithMedia(t)
+	t.Run("image requires ocr client", func(t *testing.T) {
+		s := newTestServer(t)
+		covinfraAttachMedia(t, s)
+		covinfraRegisterJob(t, s, "_media", "ocr_file")
+		fileID := covinfraInsertFileRow(t, s, "scan.png", "image/png")
 		w := httptest.NewRecorder()
-		s.handleTriggerOCR(w, httptest.NewRequest(http.MethodPost, "/files/1/ocr", nil))
+		s.handleTriggerOCR(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/files/%d/ocr", fileID), nil))
 		if w.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", w.Code)
+		}
+		if n := covinfraCountRuns(t, s, "ocr_file", jobs.StatusPlanned); n != 0 {
+			t.Fatalf("planned ocr_file runs = %d, want 0", n)
+		}
+	})
+	t.Run("text extraction without ocr client", func(t *testing.T) {
+		s := newTestServer(t)
+		covinfraAttachMedia(t, s)
+		covinfraRegisterJob(t, s, "_media", "ocr_file")
+		fileID := covinfraInsertFileRow(t, s, "notes.txt", "text/plain")
+		w := httptest.NewRecorder()
+		s.handleTriggerOCR(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/files/%d/ocr", fileID), nil))
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202 (body %s)", w.Code, w.Body.String())
+		}
+		if n := covinfraCountRuns(t, s, "ocr_file", jobs.StatusPlanned); n != 1 {
+			t.Fatalf("planned ocr_file runs = %d, want 1", n)
 		}
 	})
 

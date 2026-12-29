@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -15,13 +16,15 @@ import (
 )
 
 const (
-	searchResultLimit         = 10
-	searchCandidateLimit      = 30
-	searchChunkQueryLimit     = 80
-	searchAttachmentQueryK    = 20
-	searchStreamTagLimit      = 6
-	searchStreamTitleLimit    = 8
-	searchStreamSemanticLimit = 10
+	searchResultLimit           = 10
+	searchCandidateLimit        = 30
+	searchChunkQueryLimit       = 80
+	searchAttachmentQueryK      = 20
+	searchStreamTagLimit        = 6
+	searchStreamTitleLimit      = 8
+	searchStreamContentLimit    = 8
+	searchStreamSemanticLimit   = 10
+	searchContentCandidateLimit = 100
 )
 
 // SearchResult extends NoteSummary with ranked search metadata.
@@ -70,8 +73,8 @@ func (s *noteSearchScore) Average() float64 {
 	return s.sum / float64(s.count)
 }
 
-// searchNotes performs a hybrid semantic search over note paragraphs, titles,
-// paths, tags, and attachment OCR/STT embeddings.
+// searchNotes performs hybrid exact + semantic search over note titles, tags,
+// bodies, paths, and attachment OCR/extracted/STT text.
 // GET /notes/search?q=your+query[&types=standard,recipe][&stream=1]
 func (s *Server) searchNotes(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -108,10 +111,10 @@ func (s *Server) searchNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query = llm.TruncateForEmbedding(query)
+	embeddingQuery := llm.TruncateForEmbedding(query)
 	release := llm.BeginBackendUse(s.llm)
 	defer release()
-	vec, err := s.llm.GenerateEmbedding(query)
+	vec, err := s.llm.GenerateEmbedding(embeddingQuery)
 	if err != nil {
 		log.Printf("semantic search embedding error: %v", err)
 		http.Error(w, "semantic search system error", http.StatusInternalServerError)
@@ -138,7 +141,12 @@ func (s *Server) searchNotes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, results)
+	contentResults, err := s.searchContentResults(query, allowedTypes, nil, searchResultLimit)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mergeSearchResults(searchResultLimit, contentResults, results))
 }
 
 func wantsStreamedSearch(r *http.Request) bool {
@@ -176,7 +184,7 @@ func (s *Server) streamSearchNotes(w http.ResponseWriter, r *http.Request, query
 	if !send(searchStreamEvent{
 		Type:    "status",
 		Phase:   "literal",
-		Message: "Searching tags…",
+		Message: "Searching exact matches…",
 	}) {
 		return
 	}
@@ -202,9 +210,16 @@ func (s *Server) streamSearchNotes(w http.ResponseWriter, r *http.Request, query
 			limit:       searchStreamTagLimit,
 			search:      s.searchTagResults,
 		},
+		{
+			key:         "content",
+			label:       "Content matches",
+			description: "FTS4 note body and attachment text hits with prefix-token fuzzy matching.",
+			limit:       searchStreamContentLimit,
+			search:      s.searchContentResults,
+		},
 	}
 	if tagOnly {
-		phases = phases[1:] // keep only the "tags" phase
+		phases = phases[1:2] // keep only the "tags" phase
 	}
 	for _, phase := range phases {
 		if err := r.Context().Err(); err != nil {
@@ -696,6 +711,103 @@ func (s *Server) searchTagResults(query string, allowedTypes []string, exclude m
 		return nil, err
 	}
 	return s.buildLiteralResults(matchesFromMap(best), limit)
+}
+
+// searchContentResults searches exact text in note bodies and attachment
+// OCR/extracted/STT content. Attachment hits are mapped through files_refs at
+// query time so shared files, new refs, type filters, and soft deletes need no
+// additional index maintenance.
+func (s *Server) searchContentResults(query string, allowedTypes []string, exclude map[int64]bool, limit int) ([]SearchResult, error) {
+	match := ftsColumnQuery(query, "body")
+	if match == "" {
+		return []SearchResult{}, nil
+	}
+
+	best := map[int64]literalMatch{}
+	order := 0
+	typeClause, typeArgs := buildTypeFilterClause("n", allowedTypes)
+	rows, err := s.db.Query(`
+		SELECT f.note_id, COALESCE(f.body, '')
+		FROM note_body_fts f
+		JOIN notes n ON n.id = f.note_id
+		LEFT JOIN updates u ON u.id = (
+			SELECT id FROM updates WHERE note_id = n.id ORDER BY id DESC LIMIT 1
+		)
+		WHERE f.body MATCH ? AND f.body != ''`+typeClause+`
+		ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, f.note_id ASC
+		LIMIT `+fmt.Sprint(searchContentCandidateLimit),
+		append([]any{match}, typeArgs...)...)
+	if err != nil {
+		return nil, err
+	}
+	if err := collectContentMatches(rows, query, exclude, best, &order); err != nil {
+		return nil, err
+	}
+
+	attachmentMatch := ftsColumnQuery(query, "content")
+	if attachmentMatch != "" {
+		rows, err = s.db.Query(`
+			SELECT fr.note_id, COALESCE(aft.content, '')
+			FROM attachment_text_fts aft
+			JOIN files_refs fr ON fr.file_id = aft.file_id
+			JOIN files f ON f.id = aft.file_id AND f.deleted_at IS NULL
+			JOIN notes n ON n.id = fr.note_id
+			LEFT JOIN updates u ON u.id = (
+				SELECT id FROM updates WHERE note_id = n.id ORDER BY id DESC LIMIT 1
+			)
+			WHERE aft.content MATCH ? AND aft.content != ''`+typeClause+`
+			ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, fr.note_id ASC
+			LIMIT `+fmt.Sprint(searchContentCandidateLimit),
+			append([]any{attachmentMatch}, typeArgs...)...)
+		if err != nil {
+			return nil, err
+		}
+		if err := collectContentMatches(rows, query, exclude, best, &order); err != nil {
+			return nil, err
+		}
+	}
+
+	return s.buildLiteralResults(matchesFromMap(best), limit)
+}
+
+func collectContentMatches(rows *sql.Rows, query string, exclude map[int64]bool, best map[int64]literalMatch, order *int) error {
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var noteID int64
+		var content string
+		if err := rows.Scan(&noteID, &content); err != nil {
+			return err
+		}
+		if exclude != nil && exclude[noteID] {
+			continue
+		}
+		score, ok := fuzzySearchScore(query, content)
+		if !ok {
+			// Keep loose FTS prefix hits below stronger fuzzy matches.
+			score = 0.5
+		}
+		upsertLiteralMatch(best, noteID, score, *order)
+		*order = *order + 1
+	}
+	return rows.Err()
+}
+
+func mergeSearchResults(limit int, groups ...[]SearchResult) []SearchResult {
+	merged := make([]SearchResult, 0)
+	seen := map[int64]bool{}
+	for _, group := range groups {
+		for _, result := range group {
+			if seen[result.ID] {
+				continue
+			}
+			seen[result.ID] = true
+			merged = append(merged, result)
+			if limit > 0 && len(merged) >= limit {
+				return merged
+			}
+		}
+	}
+	return merged
 }
 
 // searchTitleResults uses the FTS4 `title` column to find notes whose title

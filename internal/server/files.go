@@ -303,8 +303,8 @@ func (s *Server) handleFileSTT(w http.ResponseWriter, r *http.Request) {
 // handleTriggerOCR handles POST /files/:fileID/ocr
 // Triggers a new ocr_file job for the given file.
 func (s *Server) handleTriggerOCR(w http.ResponseWriter, r *http.Request) {
-	if s.mediaService == nil || s.ocrClient == nil {
-		http.Error(w, "OCR service not configured", http.StatusServiceUnavailable)
+	if s.mediaService == nil {
+		http.Error(w, "media service not configured", http.StatusServiceUnavailable)
 		return
 	}
 
@@ -316,9 +316,13 @@ func (s *Server) handleTriggerOCR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var exists bool
-	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM files WHERE id = ? AND deleted_at IS NULL)`, fileID).Scan(&exists); err != nil || !exists {
+	var mimeType string
+	if err := s.db.QueryRow(`SELECT mime_type FROM files WHERE id = ? AND deleted_at IS NULL`, fileID).Scan(&mimeType); err != nil {
 		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	if s.ocrClient == nil && !media.IsTextExtractable(mimeType) {
+		http.Error(w, "OCR service not configured for this file", http.StatusServiceUnavailable)
 		return
 	}
 

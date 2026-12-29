@@ -190,9 +190,9 @@ in `config.toml` to a reachable endpoint for your LocalAI instance.
     - [x] Note titles
     - [x] Note Paths
     - [x] Note tags
-    - [ ] Uploaded text files (.txt, .srt, .vtt) should be added to embedding search and SQLite FTS4 search
-    - [ ] Uploaded pdfs should be added to embedding search and SQLite FTS4 search
-    - [ ] OCR and STT should be added to SQLite FTS4 search.
+    - [x] Uploaded text files (.txt, .srt, .vtt) should be added to embedding search and SQLite FTS4 search
+    - [x] Uploaded text-based pdfs should be added to embedding search and SQLite FTS4 search (scanned/image-only PDFs still need page rendering + OCR)
+    - [x] OCR and STT should be added to SQLite FTS4 search.
   - [x] Filter by note type
     - [x] Default exclution: Anything but default notes
     - [x] Include notes types: if '.i' is written in the search bar, allow for selecting multiple note types.

@@ -191,7 +191,10 @@ func (d *DB) migrate() error {
 	if err := d.migrateTags(); err != nil {
 		return err
 	}
-	return d.ensureNotesFTS()
+	if err := d.ensureNotesFTS(); err != nil {
+		return err
+	}
+	return d.ensureContentFTS()
 }
 
 func (d *DB) tableColumns(table string) (map[string]bool, error) {

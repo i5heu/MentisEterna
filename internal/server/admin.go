@@ -192,15 +192,19 @@ func (s *Server) handleReindexNotes(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleReindexOCR enqueues ocr_file jobs for image files that are missing OCR
-// text OR have OCR text but are missing embeddings in vss_files_ocr.
+// handleReindexOCR enqueues ocr_file jobs for images and directly extractable
+// text/PDF files that are missing text OR have text but no embedding.
 func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
-	if s.mediaService == nil || s.ocrClient == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OCR service not configured"})
+	if s.mediaService == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "media service not configured"})
 		return
+	}
+	mimeTypes := media.TextExtractableMIMETypeList()
+	if s.ocrClient != nil {
+		mimeTypes += "," + media.OCRMIMETypeList()
 	}
 
 	// Same VSS degradation as handleReindexSTT: without the vec0 extension
@@ -218,13 +222,13 @@ func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN files_ocr focr ON focr.file_id = f.id
 		%s
 		WHERE f.deleted_at IS NULL
-		  AND f.mime_type IN ('image/jpeg','image/png','image/gif','image/webp','image/bmp','image/tiff','image/svg+xml')
+		  AND f.mime_type IN (%s)
 		  AND (
 		    focr.file_id IS NULL
 		    OR focr.error IS NOT NULL%s
 		  )
 		ORDER BY f.id ASC
-	`, vssJoin, vssBranch))
+	`, vssJoin, mimeTypes, vssBranch))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
 		return
@@ -336,24 +340,28 @@ func (s *Server) handleReindexSTT(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleReindexAllOCR enqueues ocr_file jobs for ALL image files, regardless of
-// whether they have already been OCR'd or have embeddings.
+// handleReindexAllOCR enqueues ocr_file jobs for ALL supported image and
+// text/PDF files, regardless of whether they already have text or embeddings.
 func (s *Server) handleReindexAllOCR(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
-	if s.mediaService == nil || s.ocrClient == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OCR service not configured"})
+	if s.mediaService == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "media service not configured"})
 		return
 	}
+	mimeTypes := media.TextExtractableMIMETypeList()
+	if s.ocrClient != nil {
+		mimeTypes += "," + media.OCRMIMETypeList()
+	}
 
-	rows, err := s.db.Query(`
+	rows, err := s.db.Query(fmt.Sprintf(`
 		SELECT f.id
 		FROM files f
 		WHERE f.deleted_at IS NULL
-		  AND f.mime_type IN ('image/jpeg','image/png','image/gif','image/webp','image/bmp','image/tiff','image/svg+xml')
+		  AND f.mime_type IN (%s)
 		ORDER BY f.id ASC
-	`)
+	`, mimeTypes))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
 		return
