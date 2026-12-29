@@ -635,31 +635,36 @@ frontend/src/note-types/
 
 `views/NotesView.vue` is the orchestration shell; its responsibilities live
 in composables (state + logic, all API functions injected via options for
-testability) and two components (template + scoped CSS):
+testability) and child components (templates + scoped CSS):
 
 ```
 frontend/src/
-├── views/NotesView.vue                  # shell: notes list, selectNote/newNote/save wiring,
-│                                        #   shortcut definitions, live-sync wiring, layout
+├── views/NotesView.vue                  # shell: selectNote/newNote/save wiring, shortcut
+│                                        #   wiring, live-sync wiring, layout
 │                                        #   (styles live in views/styles/notesview/*.css)
 ├── views/styles/notesview/              # NotesView's scoped styles, split by UI region:
-│   ├── layout.css                       #   .layout shell + anchors
+│   ├── layout.css                       #   .layout shell + anchors (shared with the sidebar)
 │   ├── sidebar.css                      #   notes list, search, type picker
 │   ├── editor.css                       #   privacy toggle, related panel, editor, title,
 │   │                                    #   parent selector
 │   ├── note-body.css                    #   monaco surface, markdown view
 │   ├── panels.css                       #   children panel, modal, history
+│   ├── mobile.css                       #   responsive layout + phone tap-target floor
+│   │                                    #   (shared with NotesSidebar)
 │   ├── chat-composer.css                #   quick reply bar
-│   └── theme-overrides.css              #   terminal aesthetic overrides
+│   └── theme-overrides.css              #   terminal aesthetic overrides (shared with the sidebar)
 ├── views/notesViewSearch.js             # pure search helpers + streamed search runner
+├── views/notesViewShortcuts.js          # shortcut catalog definitions + dispatch factory
 ├── views/noteMarkdown.js                # shared markdown renderer + media-tag post-processing
 ├── format.js                            # fmtDate / fmtDateFull / formatBytes
 ├── styles/chat.css                      # GLOBAL chat/message/composer/markdown styles shared by
 │                                        #   the main pane and ThreadSidebar.vue (imported in main.js)
+├── components/NotesSidebar.vue          # left sidebar: header, search, note list
 ├── components/ThreadSidebar.vue         # right thread pane (state via props from the shell)
 ├── components/NoteLinkSearchPopup.vue   # the [[ link popup (one component, was 3 template copies)
 └── composables/
     ├── useNoteEditor.js                 # selected note + editable fields + save/create
+    ├── useNoteRefresh.js                # note-list, ancestor, selected/thread refresh workflows
     ├── useNoteSearch.js                 # sidebar search state/type picker/keyboard mode
     ├── useParentSearch.js               # parent picker state + streamed search
     ├── useSearchListKeyboard.js         # shared arrow/enter/escape dispatch (sidebar/parent/link)
@@ -678,6 +683,16 @@ frontend/src/
         useUploadQueue, useLiveStatus)
 ```
 
+`NotesSidebar.vue` receives state and callbacks through props; `searchQuery`
+and `showArchiveChat` use `defineModel`, and `registerSearchInput` preserves
+the parent's input ref. It imports the shared scoped `layout.css`,
+`sidebar.css`, `mobile.css`, and `theme-overrides.css` itself because a
+parent's scoped CSS does not reach a child component's inner elements.
+`notesViewShortcuts.js` receives late-bound keyboard handlers to avoid setup
+cycles. The view keeps a hoisted `loadNotes()` delegate because earlier
+composables receive that function during setup, before the `useNoteRefresh`
+store exists.
+
 Composable convention: each factory takes a plain options object — `token` as
 a ref, API functions injected (never imported inside the composable), refs it
 does not own passed in, and cross-composable callbacks as late-bound wrappers
@@ -685,7 +700,8 @@ does not own passed in, and cross-composable callbacks as late-bound wrappers
 constrained by cycles. New composables get Jest tests in
 `src/__tests__` (node env, no DOM). `scripts/audit-vue-bindings.mjs` checks
 that every template identifier resolves against script setup — run it after
-template surgery: `node scripts/audit-vue-bindings.mjs src/views/*.vue`.
+template surgery: `node scripts/audit-vue-bindings.mjs src/views/*.vue
+src/components/NotesSidebar.vue`.
 
 ### Options view decomposition
 
@@ -934,7 +950,7 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
 - **`.btn-sm` is deliberately exempt** from the mobile tap-target floor
   (dense list rows); audit warnings for it in OptionsView are expected.
   The floor itself lives in the `@media (max-width: 767px)` block of
-  `views/styles/notesview/panels.css` (+ a ≤600px block in
+  `views/styles/notesview/mobile.css` (+ a ≤600px block in
   `views/styles/optionsview.css`) and covers every button class family, inputs,
   selects and textareas — not just `.btn`.
 

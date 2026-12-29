@@ -1,0 +1,115 @@
+@media (max-width: 767px) {
+    .layout {
+        height: 100vh;
+        height: 100dvh;
+    }
+    /* No selection: the note list is the mobile landing screen (fullscreen). */
+    .layout.mobile:not(.has-selection) .sidebar {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        min-width: 0;
+        z-index: 40;
+        border-right: none;
+        transform: none;
+        box-shadow: none;
+    }
+    /* With a note open: the sidebar is a left drawer, hidden by default and
+       slid in by the ☰ menu button in the editor header. */
+    .layout.mobile.has-selection .sidebar {
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: min(85vw, 320px);
+        min-width: 0;
+        z-index: 40;
+        transform: translateX(-100%);
+        transition: transform 0.28s ease;
+        box-shadow: 2px 0 14px rgba(0, 0, 0, 0.25);
+    }
+    .layout.mobile.has-selection.sidebar-open .sidebar {
+        transform: translateX(0);
+    }
+
+    /* Mobile header: still a grid, but with areas suited to a narrow column
+       instead of the desktop 3-column map — back button + title on the first
+       row, actions wrapping on their own row, then the metadata rows stacked.
+       The grid-area names below are the same ones assigned per-block in the
+       base styles, so they map in automatically; reposition by editing those. */
+    .layout.mobile .editor-header {
+        display: grid;
+        grid-template-columns: 3rem auto auto;
+        grid-template-areas:
+            "back  bread bread"
+            "title title title"
+            "actions actions actions"
+            "type type type"
+            "tags tags tags"
+            "tagsauto tagsauto tagsauto"
+            "auto auto auto"
+            "parent parent parent";
+        align-items: start;
+        gap: 0.5rem;
+        padding: 0.7rem 0.85rem;
+        min-height: 0;
+        align-items: baseline;
+        position: inherit;
+    }
+    .layout.mobile .editor-actions {
+        flex-wrap: wrap;
+    }
+    /* With the pane scrolling, let the chat feed grow naturally and keep the
+       composer pinned to the bottom. */
+    .layout.mobile .chat-feed {
+        flex: 0 0 auto;
+        overflow: visible;
+    }
+    .layout.mobile .chat-composer {
+        position: sticky;
+        bottom: 0;
+        z-index: 6;
+        background: var(--panel-bg);
+    }
+    .mobile-back-btn,
+    .layout.mobile .sidebar-close-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 2.5rem;
+        height: 2.5rem;
+        padding: 0;
+    }
+
+    /* Tap-target sizing for phones. The button classes in this app are a
+       family (btn, btn-ghost, btn-amber, btn-danger, btn-primary, icon-btn)
+       — only `.btn` carried the floor before, leaving e.g. the sidebar ⚡/⚙
+       at 27px and + New Note at 28px. Give every non-compact button and
+       form control at least 2.5rem (40px); chips get 2.25rem. `.btn-sm`
+       stays compact on purpose (dense list rows). */
+    .note-item {
+        min-height: 3rem;
+    }
+    .layout.mobile .btn,
+    .layout.mobile .btn-ghost,
+    .layout.mobile .btn-amber,
+    .layout.mobile .btn-danger,
+    .layout.mobile .btn-primary,
+    .layout.mobile .icon-btn,
+    .layout.mobile button:not(.btn-sm) {
+        min-height: 2.5rem;
+    }
+    /* The app title now shrinks with ellipsis at every width (sidebar.css
+       .app-title) — the mobile-specific duplicate is gone. */
+    .layout.mobile .icon-btn {
+        min-width: 2.5rem;
+    }
+    .layout.mobile .related-chip {
+        min-height: 2.25rem;
+    }
+    .layout.mobile input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+    .layout.mobile select,
+    .layout.mobile textarea {
+        min-height: 2.5rem;
+    }
+}

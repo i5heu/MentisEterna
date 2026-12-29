@@ -8,323 +8,50 @@
         }"
     >
         <!-- Sidebar -->
-        <aside class="sidebar">
-            <div class="sidebar-header">
-                <div class="shortcut-anchor sidebar-logo-anchor">
-                    <img
-                        src="../assets/MentisEterna_logo.svg"
-                        alt="Logo"
-                        class="app-logo"
-                        title="Mastodon — open the Mastodon client note"
-                        @click="openMastodonNote"
-                    />
-                </div>
-                <span
-                    class="app-title"
-                    title="Device Teleport"
-                    @click="openTeleportModal"
-                    >MentisEterna</span
-                >
-                <span class="ws-indicator" :class="{ connected: wsConnected, disconnected: !wsConnected }" :title="wsIndicatorTitle">
-                    <span class="ws-dot"></span>
-                    <span v-if="wsLatency != null" class="ws-latency">{{ wsLatency }} ms</span>
-                </span>
-                <button
-                    class="btn-ghost icon-btn shortcut-anchor"
-                    title="Archive chat — ask questions over your notes (RAG)"
-                    @click="showArchiveChat = true"
-                >
-                    ⚡
-                </button>
-                <button
-                    class="btn-ghost icon-btn shortcut-anchor"
-                    :title="getShortcutLabel('open-options')"
-                    @click="openOptions"
-                >
-                    ⚙
-                    <ShortcutHint
-                        v-if="shortcutHintsVisible"
-                        :label="getHintLabel('open-options')"
-                    />
-                </button>
-                <button
-                    v-if="isMobile && selected"
-                    type="button"
-                    class="btn-ghost icon-btn sidebar-close-btn"
-                    aria-label="Close sidebar"
-                    title="Close sidebar"
-                    @click="closeMobileSidebar"
-                >
-                    ✕
-                </button>
-            </div>
-            <button
-                class="btn-amber new-btn shortcut-anchor"
-                :title="getShortcutLabel('new-note')"
-                @click="newNote"
-            >
-                + New Note
-                <ShortcutHint
-                    v-if="shortcutHintsVisible"
-                    :label="getHintLabel('new-note')"
-                />
-            </button>
-            <div class="search-box shortcut-anchor">
-                <div class="search-input-row">
-                    <input
-                        v-model="searchQuery"
-                        ref="searchInputEl"
-                        type="text"
-                        placeholder="Search notes… (.i filters, .a all, .t tags)"
-                        class="search-input"
-                        :title="getShortcutLabel('focus-search')"
-                        @input="onSearchInput"
-                        @focus="closeLinkSearch()"
-                        @keydown="onSearchFieldKeydown"
-                    />
-                    <button
-                        v-if="searchQuery.trim()"
-                        type="button"
-                        class="search-clear-btn"
-                        :class="{ spinning: searching }"
-                        title="Clear search"
-                        aria-label="Clear search"
-                        @click="clearSearchInput({ focus: true })"
-                    >
-                        ✕
-                    </button>
-                </div>
-                <div class="search-box-meta">
-                    <div v-if="searchFilterSummary" class="search-filter-summary">
-                        {{ searchFilterSummary }}
-                    </div>
-                    <div v-if="searchStatusMessage" class="search-stream-status">
-                        {{ searchStatusMessage }}
-                    </div>
-                </div>
-                <div v-if="searchTypePickerVisible" class="search-type-panel">
-                    <div class="search-type-panel-header">
-                        <span class="search-type-panel-title"
-                            >Include note types</span
-                        >
-                        <div class="search-type-panel-actions">
-                            <button
-                                type="button"
-                                class="btn-ghost btn-sm search-type-action"
-                                @click="setSearchTypes(['standard'])"
-                            >
-                                Standard
-                            </button>
-                            <button
-                                type="button"
-                                class="btn-ghost btn-sm search-type-action"
-                                @click="setSearchTypes(allSearchTypeValues)"
-                            >
-                                All
-                            </button>
-                        </div>
-                    </div>
-                    <label
-                        v-for="opt in typeOptions"
-                        :key="opt.value"
-                        class="search-type-option"
-                    >
-                        <input
-                            type="checkbox"
-                            :checked="searchSelectedTypes.includes(opt.value)"
-                            @change="
-                                toggleSearchType(
-                                    opt.value,
-                                    $event.target.checked,
-                                )
-                            "
-                        />
-                        <span>{{ opt.label }}</span>
-                    </label>
-                </div>
-                <ShortcutHint
-                    v-if="shortcutHintsVisible"
-                    :label="getHintLabel('focus-search')"
-                    position="top-left"
-                />
-            </div>
-            <div class="note-list shortcut-anchor">
-                <ShortcutHint
-                    v-if="shortcutHintsVisible"
-                    label="↑↓"
-                    position="top-left"
-                />
-                <ShortcutHint
-                    v-if="shortcutHintsVisible"
-                    label="↵"
-                    position="top-right"
-                />
-                <div class="note-list-scroll">
-                <!-- Search results mode -->
-                <template v-if="hasSidebarSearch">
-                    <div
-                        v-for="section in searchSectionGroups"
-                        :key="section.key"
-                        class="search-section"
-                        :class="{
-                            collapsed: section.collapsed,
-                            highlighted:
-                                searchKeyboardMode &&
-                                highlightedIndex >= 0 &&
-                                searchSelectableEntries[highlightedIndex]?.kind ===
-                                    'section' &&
-                                searchSelectableEntries[highlightedIndex]?.key ===
-                                    section.key,
-                        }"
-                    >
-                        <button
-                            type="button"
-                            class="search-section-header"
-                            :class="{
-                                collapsed: section.collapsed,
-                                highlighted:
-                                    searchKeyboardMode &&
-                                    highlightedIndex >= 0 &&
-                                    searchSelectableEntries[highlightedIndex]?.kind ===
-                                        'section' &&
-                                    searchSelectableEntries[highlightedIndex]?.key ===
-                                        section.key,
-                            }"
-                            @click="toggleSearchSection(section.key)"
-                        >
-                            <span class="search-section-heading">
-                                <span class="search-section-caret">{{
-                                    section.collapsed ? '▸' : '▾'
-                                }}</span>
-                                <span class="search-section-title">{{ section.label }}</span>
-                            </span>
-                            <span class="search-section-count">{{
-                                section.items.length
-                            }}</span>
-                        </button>
-                        <div
-                            v-if="section.description && !section.collapsed"
-                            class="search-section-description"
-                        >
-                            {{ section.description }}
-                        </div>
-                        <template v-for="item in section.items" :key="item.key">
-                        <div
-                            v-if="!section.collapsed"
-                            class="note-item search-note-item"
-                            :class="{
-                                active: selected?.id === item.result.id,
-                                highlighted:
-                                    searchKeyboardMode &&
-                                    highlightedIndex >= 0 &&
-                                    searchSelectableEntries[highlightedIndex]?.kind ===
-                                        'result' &&
-                                    searchSelectableEntries[highlightedIndex]?.item?.key ===
-                                        item.key,
-                            }"
-                            @click="selectSearchResult(item.result)"
-                        >
-                            <span class="note-title-row">
-                                <span class="note-title">{{
-                                    item.result.title || "Untitled"
-                                }}</span>
-                                <span
-                                    v-if="
-                                        item.result.type &&
-                                        item.result.type !== 'standard'
-                                    "
-                                    class="search-result-type"
-                                >
-                                    {{
-                                        noteTypeLabel(
-                                            item.result.type,
-                                            typeOptions,
-                                        )
-                                    }}
-                                </span>
-                            </span>
-                            <span
-                                v-if="item.result.path"
-                                class="search-result-path"
-                                >{{ item.result.path }}</span
-                            >
-                            <span
-                                v-if="item.result.tags && item.result.tags.length"
-                                class="search-result-tags"
-                                >{{ formatSearchTags(item.result.tags) }}</span
-                            >
-                            <span class="note-date"
-                                >{{ fmtDate(item.result.updated_at) }} —
-                                {{ relevancePct(item.result.distance) }}</span
-                            >
-                        </div>
-                        </template>
-                    </div>
-                    <div v-if="searchError && !searching" class="empty-list">
-                        {{ searchError }}
-                    </div>
-                    <div
-                        v-else-if="searchResults.length === 0 && searching"
-                        class="empty-list"
-                    >
-                        {{ searchStatusMessage || "Searching…" }}
-                    </div>
-                    <div
-                        v-else-if="searchResults.length === 0 && !searching"
-                        class="empty-list"
-                    >
-                        No results
-                    </div>
-                </template>
-                <!-- Standard list mode (root notes only) -->
-                <template v-else>
-                    <div
-                        v-for="(note, idx) in rootNotes"
-                        :key="note.id"
-                        class="note-item"
-                        :class="{
-                            active: selected?.id === note.id,
-                            highlighted: highlightedIndex === idx,
-                        }"
-                        @click="selectNote(note)"
-                    >
-                        <span class="note-title">{{
-                            note.title || "Untitled"
-                        }}</span>
-                        <span class="note-date">{{
-                            fmtDate(note.updated_at)
-                        }}</span>
-                        <span
-                            v-if="note.pinned"
-                            class="pin-indicator"
-                            title="Pinned"
-                        >
-                            📌
-                        </span>
-                        <span
-                            v-if="note.high_private"
-                            class="pin-indicator private-lock"
-                            title="Highly private — remote LLMs never read this"
-                        >
-                            🔒
-                        </span>
-                    </div>
-                    <div
-                        v-if="rootNotes.length === 0 && !loading"
-                        class="empty-list"
-                    >
-                        No notes yet
-                    </div>
-                </template>
-                <div v-if="loading && !hasSidebarSearch" class="empty-list">
-                    Loading…
-                </div>
-                <div v-if="loadError" class="empty-list load-error">
-                    {{ loadError }}
-                </div>
-                </div>
-            </div>
-        </aside>
+        <NotesSidebar
+            v-model:search-query="searchQuery"
+            v-model:show-archive-chat="showArchiveChat"
+            :selected="selected"
+            :is-mobile="isMobile"
+            :ws-connected="wsConnected"
+            :ws-indicator-title="wsIndicatorTitle"
+            :ws-latency="wsLatency"
+            :shortcut-hints-visible="shortcutHintsVisible"
+            :get-shortcut-label="getShortcutLabel"
+            :get-hint-label="getHintLabel"
+            :open-mastodon-note="openMastodonNote"
+            :open-teleport-modal="openTeleportModal"
+            :open-options="openOptions"
+            :close-mobile-sidebar="closeMobileSidebar"
+            :new-note="newNote"
+            :register-search-input="registerSearchInput"
+            :on-search-input="onSearchInput"
+            :close-link-search="closeLinkSearch"
+            :on-search-field-keydown="onSearchFieldKeydown"
+            :searching="searching"
+            :clear-search-input="clearSearchInput"
+            :search-filter-summary="searchFilterSummary"
+            :search-status-message="searchStatusMessage"
+            :search-type-picker-visible="searchTypePickerVisible"
+            :set-search-types="setSearchTypes"
+            :all-search-type-values="allSearchTypeValues"
+            :type-options="typeOptions"
+            :search-selected-types="searchSelectedTypes"
+            :toggle-search-type="toggleSearchType"
+            :has-sidebar-search="hasSidebarSearch"
+            :search-section-groups="searchSectionGroups"
+            :search-keyboard-mode="searchKeyboardMode"
+            :highlighted-index="highlightedIndex"
+            :search-selectable-entries="searchSelectableEntries"
+            :toggle-search-section="toggleSearchSection"
+            :select-search-result="selectSearchResult"
+            :search-error="searchError"
+            :search-results="searchResults"
+            :root-notes="rootNotes"
+            :select-note="selectNote"
+            :loading="loading"
+            :load-error="loadError"
+        />
 
         <!-- Editor / Chat Pane -->
         <main class="editor-pane" @scroll="scheduleLinkHintRefresh">
@@ -1228,6 +955,7 @@ import {
 } from "../api.js";
 import { sendLiveMessage } from "../liveEvents.js";
 import NoteTypeRenderer from "../components/NoteTypeRenderer.vue";
+import NotesSidebar from "../components/NotesSidebar.vue";
 import NoteAttachments from "../components/NoteAttachments.vue";
 import ShortcutHint from "../components/ShortcutHint.vue";
 import LinkHintOverlay from "../components/LinkHintOverlay.vue";
@@ -1249,7 +977,7 @@ import {
     isLazyChildren,
     fetchAndMergeManifests,
 } from "../note-types/registry.js";
-import { catalogEntry } from "../shortcutCatalog.js";
+import { createNotesViewShortcutDefinitions } from "./notesViewShortcuts.js";
 import {
     isEditableElement,
     useKeyboardShortcuts,
@@ -1257,10 +985,9 @@ import {
 import {
     formatSearchTags,
     noteTypeLabel,
-    relevancePct,
 } from "./notesViewSearch.js";
 import { useNoteEditor } from "../composables/useNoteEditor.js";
-import { fmtDate, fmtDateFull } from "../format.js";
+import { fmtDateFull } from "../format.js";
 import { useNoteTags } from "../composables/useNoteTags.js";
 import { useReplyComposer } from "../composables/useReplyComposer.js";
 import { useThreadSidebar } from "../composables/useThreadSidebar.js";
@@ -1275,6 +1002,7 @@ import {
     useNoteLinkSearch,
 } from "../composables/useNoteLinkSearch.js";
 import { useNotesLiveSync } from "../composables/useNotesLiveSync.js";
+import { useNoteRefresh } from "../composables/useNoteRefresh.js";
 // Monaco is a heavy dependency: load it lazily so it lands in its own chunk.
 const MonacoEditor = defineAsyncComponent(
     () => import("../components/MonacoEditor.vue"),
@@ -1353,6 +1081,10 @@ const {
 } = editor;
 const editTitleInput = ref(null);
 const searchInputEl = ref(null);
+
+function registerSearchInput(el) {
+    searchInputEl.value = el;
+}
 const monacoBody = ref(null);
 const bodyEditorWrapper = ref(null);
 const newReplyTitleInput = ref(null);
@@ -1757,171 +1489,53 @@ function toggleHotkeysHelp() {
     showHotkeys.value = !showHotkeys.value;
 }
 
-const shortcutDefinitions = computed(() => [
-    {
-        ...catalogEntry("show-shortcuts"),
-        handler: () => toggleHotkeysHelp(),
-    },
-    {
-        ...catalogEntry("show-link-hints"),
-        enabled: () => Boolean(selected.value || threadNote.value),
-        handler: () => toggleLinkHintMode(),
-    },
-    {
-        ...catalogEntry("open-options"),
-        handler: () => openOptions(),
-    },
-    {
-        ...catalogEntry("new-note"),
-        handler: () => newNote(),
-    },
-    {
-        ...catalogEntry("focus-search"),
-        handler: () => focusSearchInput(),
-    },
-    {
-        ...catalogEntry("focus-note-title"),
-        enabled: () => Boolean(selected.value) && isEditing.value,
-        handler: () => focusNoteTitle(),
-    },
-    {
-        ...catalogEntry("focus-note-body"),
-        enabled: () => Boolean(selected.value) && isEditing.value,
-        handler: () => focusBodyEditor(),
-    },
-    {
-        ...catalogEntry("toggle-edit"),
-        enabled: () => Boolean(selected.value),
-        handler: () => {
-            if (!selected.value) return;
-            toggleEdit();
-            if (isEditing.value) {
-                requestAnimationFrame(() => focusBodyEditor());
-            }
+const shortcutDefinitions = computed(() =>
+    createNotesViewShortcutDefinitions({
+        state: {
+            selected,
+            threadNote,
+            isEditing,
+            dirty,
+            saving,
+            canSendReply,
+            canSendThreadReply,
+            showDeleteModal,
+            deleting,
+            notes,
         },
-    },
-    {
-        ...catalogEntry("new-child-note"),
-        enabled: () => Boolean(selected.value?.id),
-        handler: () => newChildNote(),
-    },
-    {
-        ...catalogEntry("attach-file"),
-        enabled: () => Boolean(selected.value?.id),
-        handler: () => onAttachFile(),
-    },
-    {
-        ...catalogEntry("save-note"),
-        enabled: () => Boolean(selected.value) && dirty.value && !saving.value,
-        handler: () => {
-            if (dirty.value && selected.value) save();
+        handlers: {
+            toggleHotkeysHelp,
+            toggleLinkHintMode,
+            openOptions,
+            newNote,
+            focusSearchInput,
+            focusNoteTitle,
+            focusBodyEditor,
+            toggleEdit,
+            newChildNote,
+            onAttachFile,
+            save,
+            toggleHistory,
+            togglePin,
+            confirmDelete,
+            focusReplyTitle,
+            focusReplyBody,
+            sendReply,
+            focusThreadReplyTitle,
+            focusThreadReplyBody,
+            closeThreadSidebar,
+            selectNote,
+            sendThreadReply,
+            doDelete,
+            handleArrowShortcut: (event) => handleArrowShortcut(event),
+            handleEnterShortcut: (event) => handleEnterShortcut(event),
+            handleEscapeShortcut: (event) => handleEscapeShortcut(event),
         },
-    },
-    {
-        ...catalogEntry("toggle-history"),
-        enabled: () => Boolean(selected.value?.id),
-        handler: () => toggleHistory(),
-    },
-    {
-        ...catalogEntry("toggle-pin"),
-        enabled: () => Boolean(selected.value?.id),
-        handler: () => togglePin(selected.value),
-    },
-    {
-        ...catalogEntry("delete-note"),
-        enabled: () => Boolean(selected.value?.id),
-        handler: () => confirmDelete(),
-    },
-    {
-        ...catalogEntry("focus-reply-title"),
-        enabled: () => Boolean(selected.value),
-        handler: () => focusReplyTitle(),
-    },
-    {
-        ...catalogEntry("focus-reply-body"),
-        enabled: () => Boolean(selected.value),
-        handler: () => focusReplyBody(),
-    },
-    {
-        ...catalogEntry("send-reply"),
-        enabled: () => canSendReply.value,
-        handler: () => sendReply(),
-    },
-    {
-        ...catalogEntry("focus-thread-reply-title"),
-        enabled: () => Boolean(threadNote.value),
-        handler: () => focusThreadReplyTitle(),
-    },
-    {
-        ...catalogEntry("focus-thread-reply-body"),
-        enabled: () => Boolean(threadNote.value),
-        handler: () => focusThreadReplyBody(),
-    },
-    {
-        ...catalogEntry("close-thread"),
-        enabled: () => Boolean(threadNote.value),
-        handler: () => closeThreadSidebar(),
-    },
-    {
-        ...catalogEntry("open-thread-main-view"),
-        enabled: () => Boolean(threadNote.value),
-        handler: () => {
-            if (threadNote.value) selectNote(threadNote.value);
-        },
-    },
-    {
-        ...catalogEntry("send-thread-reply"),
-        enabled: () => canSendThreadReply.value,
-        handler: () => sendThreadReply(),
-    },
-    {
-        ...catalogEntry("open-parent"),
-        enabled: () => Boolean(selected.value?.parent_id),
-        handler: async () => {
-            const parentId = selected.value?.parent_id;
-            if (!parentId) return;
-            let parent = notes.value.find((n) => n.id === parentId);
-            if (!parent) {
-                try {
-                    parent = await fetchNote(props.token, parentId);
-                } catch {
-                    return;
-                }
-            }
-            if (parent) selectNote(parent);
-        },
-    },
-    {
-        ...catalogEntry("cancel-delete"),
-        visible: () => showDeleteModal.value,
-        enabled: () => !deleting.value,
-        handler: () => {
-            showDeleteModal.value = false;
-        },
-    },
-    {
-        ...catalogEntry("confirm-delete"),
-        visible: () => showDeleteModal.value,
-        enabled: () => !deleting.value,
-        handler: () => doDelete(),
-    },
-    {
-        ...catalogEntry("sidebar-up"),
-        handler: (event) => handleArrowShortcut(event),
-    },
-    {
-        ...catalogEntry("sidebar-down"),
-        handler: (event) => handleArrowShortcut(event),
-    },
-    {
-        ...catalogEntry("sidebar-open"),
-        handler: (event) => handleEnterShortcut(event),
-    },
-    {
-        ...catalogEntry("close-context"),
-        handler: (event) => handleEscapeShortcut(event),
-    },
-]);
+        fetchNote,
+        token: tokenRef,
+        requestAnimationFrameFn: (fn) => requestAnimationFrame(fn),
+    }),
+);
 
 const {
     showHelp: showHotkeys,
@@ -2026,65 +1640,45 @@ function onChatSelectNote(id) {
     selectNoteById(id);
 }
 
-async function refreshSelectedCollections(noteId, typeValue = null) {
-    if (!noteId) return;
-    populateParentSearch(selected.value);
-    await loadAncestors(noteId);
-    if (showHistory.value) {
-        await loadHistory(noteId);
-    }
-    const effectiveType = typeValue || selected.value?.type || noteType.value;
-    if (childrenLoaded.value || !isLazyChildren(effectiveType || "standard")) {
-        await loadChildren(noteId);
-    }
-}
+const {
+    loadNotes: loadNotesData,
+    loadAncestors,
+    refreshSelectedCollections,
+    refreshSelectedInPlace,
+    refreshThreadNoteInPlace,
+} = useNoteRefresh({
+    token: tokenRef,
+    notes,
+    loading,
+    loadError,
+    ancestors,
+    threadAncestors,
+    selected,
+    threadNote,
+    noteType,
+    children,
+    childrenLoaded,
+    threadChildrenLoaded,
+    history,
+    showHistory,
+    activeUploads,
+    fetchNotes,
+    fetchNote,
+    fetchAncestors,
+    populateParentSearch,
+    loadHistory,
+    loadChildren,
+    loadThreadChildren,
+    applySelectedDetail,
+    applyThreadDetail,
+    closeThreadSidebar,
+    pushURL: () => pushURL(),
+});
 
-async function refreshSelectedInPlace(noteId = selected.value?.id) {
-    if (!noteId) return;
-    // If uploads are in progress, skip the refresh to avoid replacing
-    // the attachments array that active uploads are pushing to.
-    if (activeUploads.value && activeUploads.value.length > 0) return;
-    try {
-        const full = await fetchNote(props.token, noteId);
-        if (selected.value?.id !== noteId) return;
-        applySelectedDetail(full);
-        await refreshSelectedCollections(noteId, full.type);
-    } catch (e) {
-        if (selected.value?.id !== noteId) return;
-        if ((e?.message || "").includes("not found")) {
-            selected.value = null;
-            children.value = [];
-            ancestors.value = [];
-            history.value = [];
-            showHistory.value = false;
-            pushURL();
-        }
-    }
-}
-
-async function refreshThreadNoteInPlace(noteId = threadNote.value?.id) {
-    if (!noteId) return;
-    try {
-        const full = await fetchNote(props.token, noteId);
-        if (threadNote.value?.id !== noteId) return;
-        applyThreadDetail(full);
-        if (
-            threadChildrenLoaded.value ||
-            !isLazyChildren((full.type || "standard") ?? "standard")
-        ) {
-            await loadThreadChildren();
-        }
-        try {
-            threadAncestors.value = await fetchAncestors(props.token, noteId);
-        } catch {
-            threadAncestors.value = [];
-        }
-    } catch (e) {
-        if (threadNote.value?.id !== noteId) return;
-        if ((e?.message || "").includes("not found")) {
-            closeThreadSidebar({ updateURL: false });
-        }
-    }
+// Kept as a hoisted delegate because earlier composables receive loadNotes
+// during setup, before this refresh store is initialized.
+async function loadNotes() {
+    return loadNotesData();
 }
 
 const { editingElsewhere, liveRefreshPending } =
@@ -2118,18 +1712,6 @@ onMounted(() => {
     // Resume any interrupted uploads from IndexedDB
     resumeStoredUploads(props.token);
 });
-
-async function loadNotes() {
-    loading.value = true;
-    loadError.value = "";
-    try {
-        notes.value = await fetchNotes(props.token);
-    } catch (e) {
-        loadError.value = e?.message || String(e);
-    } finally {
-        loading.value = false;
-    }
-}
 
 async function selectNote(
     note,
@@ -2306,18 +1888,6 @@ async function doDelete() {
     }
 }
 
-async function loadAncestors(noteId) {
-    if (!noteId) {
-        ancestors.value = [];
-        return;
-    }
-    try {
-        ancestors.value = await fetchAncestors(props.token, noteId);
-    } catch {
-        ancestors.value = [];
-    }
-}
-
 function selectBreadcrumb(anc) {
     if (anc.id === selected.value?.id) return;
     selectNote(anc);
@@ -2448,5 +2018,6 @@ const { pushURL, loadFromURL, onPopstate } = useNoteUrlSync({
 <style scoped src="./styles/notesview/editor.css"></style>
 <style scoped src="./styles/notesview/note-body.css"></style>
 <style scoped src="./styles/notesview/panels.css"></style>
+<style scoped src="./styles/notesview/mobile.css"></style>
 <style scoped src="./styles/notesview/chat-composer.css"></style>
 <style scoped src="./styles/notesview/theme-overrides.css"></style>
