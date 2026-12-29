@@ -199,7 +199,7 @@ func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.mediaService == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "media service not configured"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OCR service not configured"})
 		return
 	}
 	mimeTypes := media.TextExtractableMIMETypeList()
@@ -347,7 +347,7 @@ func (s *Server) handleReindexAllOCR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.mediaService == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "media service not configured"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OCR service not configured"})
 		return
 	}
 	mimeTypes := media.TextExtractableMIMETypeList()

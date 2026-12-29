@@ -420,6 +420,13 @@ func TestCovinfraHandleReindexOCR(t *testing.T) {
 		if w.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", w.Code)
 		}
+		var resp map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode error response: %v", err)
+		}
+		if resp["error"] != "OCR service not configured" {
+			t.Fatalf("error = %q, want OCR service not configured", resp["error"])
+		}
 	})
 	t.Run("text extraction without ocr client", func(t *testing.T) {
 		s := newTestServer(t)
@@ -620,6 +627,13 @@ func TestCovinfraHandleReindexAllOCR(t *testing.T) {
 		s.handleReindexAllOCR(w, httptest.NewRequest(http.MethodPost, "/maintenance/reindex-ocr-all", nil))
 		if w.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", w.Code)
+		}
+		var resp map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode error response: %v", err)
+		}
+		if resp["error"] != "OCR service not configured" {
+			t.Fatalf("error = %q, want OCR service not configured", resp["error"])
 		}
 	})
 	t.Run("enqueues every live supported file", func(t *testing.T) {
