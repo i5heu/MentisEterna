@@ -1,16 +1,13 @@
 package media
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/i5heu/MentisEterna/internal/llm"
@@ -18,10 +15,11 @@ import (
 
 // STTResult holds the result of an STT operation on a file.
 type STTResult struct {
-	FileID  int64  `json:"file_id"`
-	STTText string `json:"stt_text"`
-	Model   string `json:"model"`
-	Error   string `json:"error,omitempty"`
+	FileID    int64  `json:"file_id"`
+	STTText   string `json:"stt_text"`
+	Model     string `json:"model"`
+	Error     string `json:"error,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // audioMIMETypeList is the canonical, ordered list of MIME types for which STT
@@ -66,13 +64,20 @@ func STTMIMETypeList() string {
 // audio to the STT model, and stores the result in files_stt.
 func (s *Service) RunSTTForFile(ctx context.Context, fileID int64, sttClient llm.STTer) (*STTResult, error) {
 	// Serialize STT per file: at most one in-flight transcription per file,
-	// regardless of which job name enqueued it. LoadOrStore is race-safe:
-	// both racers receive the same stored mutex. Entries live for the
-	// process lifetime (bounded by file count).
-	muIface, _ := s.sttLocks.LoadOrStore(fileID, &sync.Mutex{})
-	mu := muIface.(*sync.Mutex)
-	mu.Lock()
-	defer mu.Unlock()
+	// regardless of which job name enqueued it. The buffered channel is a
+	// semaphore whose acquisition can be abandoned when the job is canceled.
+	// Entries live for the process lifetime (bounded by file count).
+	lockIface, _ := s.sttLocks.LoadOrStore(fileID, make(chan struct{}, 1))
+	lock := lockIface.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	// Load file record to check MIME type and get keys.
 	rec, err := s.loadFileRecord(fileID)
@@ -95,41 +100,17 @@ func (s *Service) RunSTTForFile(ctx context.Context, fileID int64, sttClient llm
 		}, nil
 	}
 
-	// Decrypt file to memory.
-	var plainBuf bytes.Buffer
-	ctReader, cacheErr := s.Cache.Open(fileID, rec.CiphertextSHA256)
-	if cacheErr == nil {
-		defer func() { _ = ctReader.Close() }()
-		if err := DecryptToWriter(ctx, ctReader, &plainBuf, rec.AESKey, rec.AESNonce); err != nil {
-			return s.saveSTTError(fileID, model, fmt.Errorf("stt: decrypt cache: %w", err))
-		}
-	} else {
-		// Cache miss: fetch from a replica.
-		fetched := false
-		for _, ep := range s.Config.Endpoints {
-			body, fetchErr := s.Store.Get(ctx, ep, rec.StorageKey)
-			if fetchErr != nil {
-				continue
-			}
-			ctData, readErr := io.ReadAll(body)
-			_ = body.Close()
-			if readErr != nil {
-				continue
-			}
-			if err := DecryptToWriter(ctx, bytes.NewReader(ctData), &plainBuf, rec.AESKey, rec.AESNonce); err != nil {
-				continue
-			}
-			// Cache for future use.
-			if cacheErr := s.Cache.Put(fileID, rec.CiphertextSHA256, bytes.NewReader(ctData)); cacheErr != nil {
-				log.Printf("media/stt: cache put file %d: %v", fileID, cacheErr)
-			}
-			fetched = true
-			break
-		}
-		if !fetched {
-			return s.saveSTTError(fileID, model, fmt.Errorf("stt: file %d unavailable from any replica", fileID))
-		}
+	if sttClient == nil {
+		return nil, fmt.Errorf("stt: client not configured")
 	}
+	tmp, cleanup, err := s.openPlaintextTemp(ctx, fileID, "mentis-stt-input-*")
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return s.saveSTTError(fileID, model, fmt.Errorf("stt: read file: %w", err))
+	}
+	defer cleanup()
 
 	// Send to STT model. The lease must span the ENTIRE transcription
 	// sequence — every chunk request plus the whole-file fallback: holding
@@ -139,39 +120,106 @@ func (s *Service) RunSTTForFile(ctx context.Context, fileID int64, sttClient llm
 	// releases the lease.
 	release := llm.BeginBackendUse(sttClient)
 	defer release()
-	sttText, err := s.transcribeFile(ctx, sttClient, plainBuf.Bytes(), rec.Filename, fileID)
+	sttText, truncated, err := s.transcribeOpenFile(ctx, sttClient, tmp, rec.Filename, fileID)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return s.saveSTTError(fileID, model, fmt.Errorf("stt: model error: %w", err))
 	}
 
 	// Store successful result.
-	return s.saveSTTResult(fileID, sttText, model)
+	result, err := s.saveSTTResult(fileID, sttText, model)
+	if result != nil {
+		result.Truncated = result.Truncated || truncated
+	}
+	return result, err
+}
+
+// transcribeOpenFile transcribes a decrypted temporary file. Long audio uses
+// bounded ffmpeg chunks; only the whole-file fallback has a source-size cap.
+func (s *Service) transcribeOpenFile(ctx context.Context, sttClient llm.STTer, tmp *os.File, filename string, fileID int64) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	if sttChunkAvailable() {
+		chunkDir, err := os.MkdirTemp("", "mentis-stt-chunks-*")
+		if err == nil {
+			text, truncated, chunkErr := s.transcribeChunkedPath(ctx, sttClient, tmp.Name(), chunkDir)
+			_ = os.RemoveAll(chunkDir)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", false, ctxErr
+			}
+			if chunkErr == nil {
+				return text, truncated, nil
+			}
+			log.Printf("media/stt: chunked transcription for file %d failed (%v); falling back to whole-file", fileID, chunkErr)
+		} else {
+			log.Printf("media/stt: create chunk directory for file %d failed (%v); falling back to whole-file", fileID, err)
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	info, err := tmp.Stat()
+	if err != nil {
+		return "", false, fmt.Errorf("stt: stat whole-file audio: %w", err)
+	}
+	if err := checkPlaintextSize(info.Size(), MaxSTTWholeFileBytes, "STT whole-file audio"); err != nil {
+		return "", false, fmt.Errorf("stt: %w (install ffmpeg for chunked transcription)", err)
+	}
+	data, err := readPlaintextPrefix(tmp, MaxSTTWholeFileBytes, "STT whole-file audio")
+	if err != nil {
+		return "", false, fmt.Errorf("stt: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	text, err := sttClient.RunSTT(data, filename)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", false, ctxErr
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("stt: model error: %w", err)
+	}
+	return text, false, nil
 }
 
 // transcribeFile runs STT on plaintext audio, preferring ffmpeg chunking when
-// available. Any chunking failure (missing binary, unprobeable/corrupt audio,
-// cut error) falls back to a single whole-file request — never an error — so
-// behavior is unchanged on hosts without ffmpeg and for odd files.
+// available. Any chunking failure falls back to a bounded whole-file request.
 func (s *Service) transcribeFile(ctx context.Context, sttClient llm.STTer, data []byte, filename string, fileID int64) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if sttChunkAvailable() {
 		text, err := s.transcribeChunked(ctx, sttClient, data, filename)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
 		if err == nil {
 			return text, nil
 		}
 		log.Printf("media/stt: chunked transcription for file %d failed (%v); falling back to whole-file", fileID, err)
 	}
+	if err := checkPlaintextSize(int64(len(data)), MaxSTTWholeFileBytes, "STT whole-file audio"); err != nil {
+		return "", fmt.Errorf("stt: %w (install ffmpeg for chunked transcription)", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	text, err := sttClient.RunSTT(data, filename)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", fmt.Errorf("stt: model error: %w", err)
 	}
 	return text, nil
 }
 
-// transcribeChunked splits the audio into overlapping 30-second chunks, runs
-// STT on each, and merges the per-chunk transcripts. The source file is
-// written to a temp dir with the original extension so ffmpeg can probe its
-// content (the extension may be empty); chunks are cut to the whisper-standard
-// mono 16 kHz 16-bit WAV format.
+// transcribeChunked is the byte-slice compatibility wrapper used by existing
+// callers and tests. Production runs from the decrypted temporary file.
 func (s *Service) transcribeChunked(ctx context.Context, sttClient llm.STTer, data []byte, filename string) (string, error) {
 	tmp, err := os.MkdirTemp("", "mentis-stt-*")
 	if err != nil {
@@ -183,33 +231,55 @@ func (s *Service) transcribeChunked(ctx context.Context, sttClient llm.STTer, da
 	if err := os.WriteFile(srcPath, data, 0o600); err != nil {
 		return "", fmt.Errorf("stt: write temp input: %w", err)
 	}
+	text, _, err := s.transcribeChunkedPath(ctx, sttClient, srcPath, tmp)
+	return text, err
+}
 
+// transcribeChunkedPath cuts overlapping 30-second mono 16 kHz 16-bit WAV
+// chunks and bounds every chunk read and the merged transcript.
+func (s *Service) transcribeChunkedPath(ctx context.Context, sttClient llm.STTer, srcPath, tmp string) (string, bool, error) {
 	dur, err := probeAudioDuration(ctx, srcPath)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
-	var parts []string
-	for i, w := range sttChunkWindows(dur) {
+	merger := sttTranscriptMerger{maxBytes: MaxExtractedTextBytes}
+	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+		w, ok := sttChunkWindowAt(dur, i)
+		if !ok {
+			break
+		}
 		outPath := filepath.Join(tmp, fmt.Sprintf("chunk_%03d.wav", i))
 		if err := cutAudioChunk(ctx, srcPath, outPath, w.Start, w.Length); err != nil {
-			return "", err
+			return "", false, err
 		}
-		chunkBytes, err := os.ReadFile(outPath)
-		if err != nil {
-			return "", fmt.Errorf("stt: read chunk %d: %w", i, err)
+		chunkBytes, readErr := readPlaintextPathPrefix(outPath, MaxSTTChunkBytes, "STT chunk")
+		_ = os.Remove(outPath)
+		if readErr != nil {
+			return "", false, fmt.Errorf("stt: read chunk %d: %w", i, readErr)
 		}
 		text, err := sttClient.RunSTT(chunkBytes, filepath.Base(outPath))
-		if err != nil {
-			return "", fmt.Errorf("stt: chunk %d: %w", i, err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", false, ctxErr
 		}
-		parts = append(parts, text)
+		if err != nil {
+			return "", false, fmt.Errorf("stt: chunk %d: %w", i, err)
+		}
+		merger.Add(text)
+		if merger.truncated {
+			break
+		}
 	}
-	return mergeTranscriptions(parts), nil
+	text, truncated := merger.Text()
+	return text, truncated, nil
 }
 
 // saveSTTResult stores a successful STT result in the database.
 func (s *Service) saveSTTResult(fileID int64, sttText, model string) (*STTResult, error) {
+	sttText, truncated := capExtractedText(sttText, MaxExtractedTextBytes)
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	_, err := s.DB.Exec(`
 		INSERT INTO files_stt (file_id, stt_text, model, error, created_at, updated_at)
@@ -225,9 +295,10 @@ func (s *Service) saveSTTResult(fileID int64, sttText, model string) (*STTResult
 	}
 
 	return &STTResult{
-		FileID:  fileID,
-		STTText: sttText,
-		Model:   model,
+		FileID:    fileID,
+		STTText:   sttText,
+		Model:     model,
+		Truncated: truncated,
 	}, nil
 }
 

@@ -124,6 +124,10 @@ func DecryptToWriter(ctx context.Context, src io.Reader, dst io.Writer, key, bas
 	if header[4] != 1 {
 		return fmt.Errorf("unsupported version: %d", header[4])
 	}
+	chunkSize := binary.BigEndian.Uint32(header[5:9])
+	if chunkSize == 0 || chunkSize > uint32(maxChunkPlainSize) {
+		return fmt.Errorf("invalid chunk size %d", chunkSize)
+	}
 
 	chunkIdx := uint64(0)
 	lenBuf := make([]byte, 4)
@@ -140,6 +144,9 @@ func DecryptToWriter(ctx context.Context, src io.Reader, dst io.Writer, key, bas
 			return fmt.Errorf("read chunk %d len: %w", chunkIdx, err)
 		}
 		plainLen := binary.BigEndian.Uint32(lenBuf)
+		if plainLen == 0 || plainLen > chunkSize {
+			return fmt.Errorf("invalid chunk %d plaintext length %d (maximum %d)", chunkIdx, plainLen, chunkSize)
+		}
 
 		cipherLen := int(plainLen) + aead.Overhead()
 		cipherBuf := make([]byte, cipherLen)

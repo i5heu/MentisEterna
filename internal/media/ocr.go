@@ -1,13 +1,11 @@
 package media
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
 	"io"
 	"log"
-	"os"
 	"strings"
 	"time"
 
@@ -49,6 +47,9 @@ func OCRMIMETypeList() string {
 // supported plain-text/PDF file. It decrypts the file and stores the resulting
 // text in files_ocr, which also feeds the attachment search indexes.
 func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm.OCRer) (*OCRResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Load file record to check MIME type and get keys.
 	rec, err := s.loadFileRecord(fileID)
 	if err != nil {
@@ -78,50 +79,41 @@ func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm
 		return s.runDirectTextExtraction(ctx, rec, model)
 	}
 
-	// Decrypt file to memory
-	var plainBuf bytes.Buffer
-	ctReader, cacheErr := s.Cache.Open(fileID, rec.CiphertextSHA256)
-	if cacheErr == nil {
-		defer func() { _ = ctReader.Close() }()
-		if err := DecryptToWriter(ctx, ctReader, &plainBuf, rec.AESKey, rec.AESNonce); err != nil {
-			return s.saveOCRError(fileID, model, fmt.Errorf("ocr: decrypt cache: %w", err))
-		}
-	} else {
-		// Cache miss: fetch from a replica
-		fetched := false
-		for _, ep := range s.Config.Endpoints {
-			body, fetchErr := s.Store.Get(ctx, ep, rec.StorageKey)
-			if fetchErr != nil {
-				continue
-			}
-			ctData, readErr := io.ReadAll(body)
-			_ = body.Close()
-			if readErr != nil {
-				continue
-			}
-			if err := DecryptToWriter(ctx, bytes.NewReader(ctData), &plainBuf, rec.AESKey, rec.AESNonce); err != nil {
-				continue
-			}
-			// Cache for future use
-			if cacheErr := s.Cache.Put(fileID, rec.CiphertextSHA256, bytes.NewReader(ctData)); cacheErr != nil {
-				log.Printf("media/ocr: cache put file %d: %v", fileID, cacheErr)
-			}
-			fetched = true
-			break
-		}
-		if !fetched {
-			return s.saveOCRError(fileID, model, fmt.Errorf("ocr: file %d unavailable from any replica", fileID))
-		}
-	}
-
 	if ocrClient == nil {
 		return nil, fmt.Errorf("ocr: client not configured")
 	}
+	if err := checkPlaintextSize(rec.SizeBytes, MaxOCRImageBytes, "OCR image"); err != nil {
+		return s.saveOCRError(fileID, model, fmt.Errorf("ocr: %w", err))
+	}
+
+	// Decrypt through the shared hash-verified reader into a temporary file,
+	// then bound the byte slice required by the vision model interface.
+	tmp, cleanup, err := s.openPlaintextTemp(ctx, fileID, "mentis-ocr-image-*")
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return s.saveOCRError(fileID, model, fmt.Errorf("ocr: read file: %w", err))
+	}
+	defer cleanup()
+	plainData, err := readPlaintextPrefix(tmp, MaxOCRImageBytes, "OCR image")
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return s.saveOCRError(fileID, model, fmt.Errorf("ocr: %w", err))
+	}
 
 	// Send to OCR model
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	release := llm.BeginBackendUse(ocrClient)
 	defer release()
-	ocrText, err := ocrClient.RunOCR(plainBuf.Bytes())
+	ocrText, err := ocrClient.RunOCR(plainData)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return s.saveOCRError(fileID, model, fmt.Errorf("ocr: model error: %w", err))
 	}
@@ -141,12 +133,15 @@ func (s *Service) runDirectTextExtraction(ctx context.Context, rec FileRecord, m
 	} else {
 		text, truncated, err = s.extractPlainFile(ctx, rec)
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return s.saveOCRError(rec.ID, model, fmt.Errorf("text extraction: %w", err))
 	}
 	result, err := s.saveOCRResult(rec.ID, text, model)
 	if result != nil {
-		result.Truncated = truncated
+		result.Truncated = result.Truncated || truncated
 	}
 	return result, err
 }
@@ -173,18 +168,11 @@ func (s *Service) extractPlainFile(ctx context.Context, rec FileRecord) (string,
 }
 
 func (s *Service) extractPDFFile(ctx context.Context, rec FileRecord) (string, bool, error) {
-	tmp, err := os.CreateTemp("", "mentis-ocr-pdf-*")
+	tmp, cleanup, err := s.openPlaintextTemp(ctx, rec.ID, "mentis-ocr-pdf-*")
 	if err != nil {
-		return "", false, fmt.Errorf("create PDF temp file: %w", err)
-	}
-	path := tmp.Name()
-	defer func() {
-		_ = tmp.Close()
-		_ = os.Remove(path)
-	}()
-	if _, err := s.ReadFile(ctx, rec.ID, tmp); err != nil {
 		return "", false, fmt.Errorf("read file: %w", err)
 	}
+	defer cleanup()
 	info, err := tmp.Stat()
 	if err != nil {
 		return "", false, fmt.Errorf("stat PDF temp file: %w", err)
@@ -192,11 +180,12 @@ func (s *Service) extractPDFFile(ctx context.Context, rec FileRecord) (string, b
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return "", false, fmt.Errorf("seek PDF temp file: %w", err)
 	}
-	return extractPDFSearchTextReader(tmp, info.Size(), MaxExtractedTextBytes)
+	return extractPDFSearchTextReaderContext(ctx, tmp, info.Size(), MaxExtractedTextBytes)
 }
 
 // saveOCRResult stores a successful OCR result in the database.
 func (s *Service) saveOCRResult(fileID int64, ocrText, model string) (*OCRResult, error) {
+	ocrText, truncated := capExtractedText(ocrText, MaxExtractedTextBytes)
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	// Use INSERT OR REPLACE to handle re-OCR scenarios
 	_, err := s.DB.Exec(`
@@ -213,9 +202,10 @@ func (s *Service) saveOCRResult(fileID int64, ocrText, model string) (*OCRResult
 	}
 
 	return &OCRResult{
-		FileID:  fileID,
-		OCRText: ocrText,
-		Model:   model,
+		FileID:    fileID,
+		OCRText:   ocrText,
+		Model:     model,
+		Truncated: truncated,
 	}, nil
 }
 

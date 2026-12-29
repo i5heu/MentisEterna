@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 )
 
@@ -110,12 +109,19 @@ func (c *OCRClient) RunOCR(imageData []byte) (string, error) {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, err := readLimitedMediaResponse(resp.Body, maxMediaErrorResponseBytes)
+		if err != nil {
+			return "", fmt.Errorf("localai OCR returned %d: %w", resp.StatusCode, err)
+		}
 		return "", fmt.Errorf("localai OCR returned %d: %s", resp.StatusCode, string(body))
 	}
 
+	body, err := readLimitedMediaResponse(resp.Body, maxMediaResponseBytes)
+	if err != nil {
+		return "", fmt.Errorf("decode OCR response: %w", err)
+	}
 	var cr visionCompletionResponse
-	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&cr); err != nil {
 		return "", fmt.Errorf("decode OCR response: %w", err)
 	}
 

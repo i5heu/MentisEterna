@@ -111,18 +111,18 @@ func TestCovmediaCutAudioChunkError(t *testing.T) {
 
 func TestCovmediaSTTChunkWindowsBoundaries(t *testing.T) {
 	// Exactly at the boundary: one full window.
-	wins := sttChunkWindows(30)
+	wins := collectSTTChunkWindows(30)
 	if len(wins) != 1 || wins[0] != (sttChunkWindow{0, 30}) {
-		t.Errorf("sttChunkWindows(30) = %v", wins)
+		t.Errorf("collectSTTChunkWindows(30) = %v", wins)
 	}
 	// Just past it: a full window plus a 3-second-overlap tail.
-	wins = sttChunkWindows(30.5)
+	wins = collectSTTChunkWindows(30.5)
 	if len(wins) != 2 || wins[0] != (sttChunkWindow{0, 30}) || wins[1] != (sttChunkWindow{27, 3.5}) {
-		t.Errorf("sttChunkWindows(30.5) = %v", wins)
+		t.Errorf("collectSTTChunkWindows(30.5) = %v", wins)
 	}
 	// Exactly two steps: second window ends exactly at the duration.
-	wins = sttChunkWindows(57)
+	wins = collectSTTChunkWindows(57)
 	if len(wins) != 3 || wins[2] != (sttChunkWindow{54, 3}) {
-		t.Errorf("sttChunkWindows(57) = %v", wins)
+		t.Errorf("collectSTTChunkWindows(57) = %v", wins)
 	}
 }

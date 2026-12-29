@@ -26,20 +26,25 @@ type sttChunkWindow struct {
 	Length float64 // seconds, clamped to remaining file duration
 }
 
-// sttChunkWindows splits a duration into 30-second windows overlapping by
-// 3 seconds: chunk i covers [i*27, i*27+30) clamped to duration. Durations at
-// or below one chunk yield a single window; non-positive durations yield a
-// zero-length window.
-func sttChunkWindows(duration float64) []sttChunkWindow {
+// sttChunkWindowAt returns chunk i of a duration split into 30-second windows
+// overlapping by 3 seconds: chunk i covers [i*27, i*27+30) clamped to duration.
+// Computing one window at a time keeps a forged huge duration from allocating a
+// proportional slice before ffmpeg gets a chance to reject the input.
+func sttChunkWindowAt(duration float64, index int) (sttChunkWindow, bool) {
+	if index < 0 || math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {
+		return sttChunkWindow{}, false
+	}
 	if duration <= sttChunkSeconds {
-		return []sttChunkWindow{{0, math.Max(0, duration)}}
+		if index != 0 {
+			return sttChunkWindow{}, false
+		}
+		return sttChunkWindow{0, duration}, true
 	}
-	step := sttChunkSeconds - sttChunkOverlapSeconds
-	var wins []sttChunkWindow
-	for start := 0.0; start < duration; start += step {
-		wins = append(wins, sttChunkWindow{start, math.Min(sttChunkSeconds, duration-start)})
+	start := float64(index) * (sttChunkSeconds - sttChunkOverlapSeconds)
+	if start >= duration {
+		return sttChunkWindow{}, false
 	}
-	return wins
+	return sttChunkWindow{start, math.Min(sttChunkSeconds, duration-start)}, true
 }
 
 // sttChunkAvailable reports whether both ffmpeg and ffprobe are on PATH, the
@@ -63,11 +68,23 @@ func probeAudioDuration(ctx context.Context, srcPath string) (float64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("stt: probe duration: %w\n%s", err, string(out))
 	}
-	dur, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	dur, err := parseSTTDuration(string(out))
 	if err != nil {
 		return 0, fmt.Errorf("stt: probe duration: %w", err)
 	}
 	return dur, nil
+}
+
+func parseSTTDuration(output string) (float64, error) {
+	raw := strings.TrimSpace(output)
+	duration, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {
+		return 0, fmt.Errorf("invalid audio duration %q", raw)
+	}
+	return duration, nil
 }
 
 // cutAudioChunk extracts [start, start+length) from srcPath as mono 16 kHz
@@ -130,13 +147,56 @@ func sttMergeOverlap(prev, next []string) int {
 // overlapping tail of each chunk when the next chunk repeats it (deterministic
 // normalized word match only; differing overlaps are kept, joined by spaces).
 func mergeTranscriptions(parts []string) string {
-	var words []string
-	for i, part := range parts {
-		nextWords := strings.Fields(part)
-		if i > 0 {
-			nextWords = nextWords[sttMergeOverlap(words, nextWords):]
-		}
-		words = append(words, nextWords...)
+	text, _ := mergeTranscriptionsWithLimit(parts, int(^uint(0)>>1))
+	return text
+}
+
+// sttTranscriptMerger incrementally deduplicates chunk overlaps and retains at
+// most maxBytes of transcript, so long audio does not accumulate every model
+// response before the final cap is applied.
+type sttTranscriptMerger struct {
+	words     []string
+	byteLen   int
+	maxBytes  int
+	truncated bool
+}
+
+func (m *sttTranscriptMerger) Add(part string) {
+	if m.truncated {
+		return
 	}
-	return strings.Join(words, " ")
+	nextWords := strings.Fields(part)
+	nextWords = nextWords[sttMergeOverlap(m.words, nextWords):]
+	for _, word := range nextWords {
+		additional := len(word)
+		if len(m.words) > 0 {
+			additional++ // joining space
+		}
+		if additional > m.maxBytes-m.byteLen {
+			m.truncated = true
+			return
+		}
+		m.words = append(m.words, word)
+		m.byteLen += additional
+	}
+}
+
+func (m *sttTranscriptMerger) Text() (string, bool) {
+	text := strings.Join(m.words, " ")
+	text, capped := capExtractedText(text, m.maxBytes)
+	return text, m.truncated || capped
+}
+
+// mergeTranscriptionsWithLimit is mergeTranscriptions with a byte bound on the
+// retained transcript. It stops before appending a word that would cross the
+// limit, so merging long audio never builds an unbounded word slice.
+func mergeTranscriptionsWithLimit(parts []string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 {
+		return "", true
+	}
+	merger := sttTranscriptMerger{maxBytes: maxBytes}
+	for _, part := range parts {
+		merger.Add(part)
+	}
+	return merger.Text()
 }

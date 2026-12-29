@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
@@ -90,12 +89,19 @@ func (c *STTClient) RunSTT(audioData []byte, filename string) (string, error) {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, err := readLimitedMediaResponse(resp.Body, maxMediaErrorResponseBytes)
+		if err != nil {
+			return "", fmt.Errorf("localai STT returned %d: %w", resp.StatusCode, err)
+		}
 		return "", fmt.Errorf("localai STT returned %d: %s", resp.StatusCode, string(body))
 	}
 
+	body, err := readLimitedMediaResponse(resp.Body, maxMediaResponseBytes)
+	if err != nil {
+		return "", fmt.Errorf("decode STT response: %w", err)
+	}
 	var tr transcriptionResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&tr); err != nil {
 		return "", fmt.Errorf("decode STT response: %w", err)
 	}
 

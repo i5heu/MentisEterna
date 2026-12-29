@@ -3,6 +3,7 @@ package media
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -177,13 +178,130 @@ func extractPDFSearchTextWithLimit(data []byte, maxBytes int) (string, bool, err
 	return extractPDFSearchTextReader(bytes.NewReader(data), int64(len(data)), maxBytes)
 }
 
+type pdfTextLimitReached struct{}
+
+type pdfRawTextEncoding struct{}
+
+func (pdfRawTextEncoding) Decode(raw string) string { return raw }
+
+func popPDFTextArgs(stack *pdf.Stack) []pdf.Value {
+	if stack == nil {
+		return nil
+	}
+	args := make([]pdf.Value, stack.Len())
+	for i := stack.Len() - 1; i >= 0; i-- {
+		args[i] = stack.Pop()
+	}
+	return args
+}
+
+// extractPDFPageTextCapped mirrors the PDF package's Page.GetPlainText operator
+// handling but stops the interpreter as soon as the output cap is reached.
+func extractPDFPageTextCapped(page pdf.Page, fonts map[string]*pdf.Font, maxBytes int) (text string, truncated bool, err error) {
+	var builder strings.Builder
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if _, ok := recovered.(pdfTextLimitReached); ok {
+				text = builder.String()
+				truncated = true
+				err = nil
+				return
+			}
+			text = ""
+			truncated = false
+			err = fmt.Errorf("malformed PDF: %v", recovered)
+		}
+	}()
+
+	if page.V.IsNull() || page.V.Key("Contents").Kind() == pdf.Null {
+		return "", false, nil
+	}
+	var encoding pdf.TextEncoding = pdfRawTextEncoding{}
+	writeText := func(value string) {
+		if len(value) == 0 {
+			return
+		}
+		remaining := maxBytes - builder.Len()
+		if remaining <= 0 {
+			panic(pdfTextLimitReached{})
+		}
+		if len(value) > remaining {
+			prefix, _ := capExtractedText(value, remaining)
+			builder.WriteString(prefix)
+			panic(pdfTextLimitReached{})
+		}
+		builder.WriteString(value)
+	}
+	writeEncoded := func(value string) {
+		// Ranging and WriteRune match the PDF package's decodeText,
+		// including invalid UTF-8 replacement, without a second full copy.
+		for _, r := range encoding.Decode(value) {
+			runeBytes := utf8.RuneLen(r)
+			if runeBytes > maxBytes-builder.Len() {
+				panic(pdfTextLimitReached{})
+			}
+			builder.WriteRune(r)
+		}
+	}
+
+	pdf.Interpret(page.V.Key("Contents"), func(stack *pdf.Stack, operator string) {
+		args := popPDFTextArgs(stack)
+		switch operator {
+		case "BT":
+			writeText("\n")
+		case "T*":
+			writeEncoded("\n")
+		case "Tf":
+			if len(args) != 2 {
+				panic("bad TL")
+			}
+			if font, ok := fonts[args[0].Name()]; ok {
+				encoding = font.Encoder()
+			} else {
+				encoding = pdfRawTextEncoding{}
+			}
+		case "\"":
+			if len(args) != 3 {
+				panic("bad \" operator")
+			}
+			fallthrough
+		case "'":
+			if len(args) != 1 {
+				panic("bad ' operator")
+			}
+			fallthrough
+		case "Tj":
+			if len(args) != 1 {
+				panic("bad Tj operator")
+			}
+			writeEncoded(args[0].RawString())
+		case "TJ":
+			value := args[0]
+			for i := 0; i < value.Len(); i++ {
+				item := value.Index(i)
+				if item.Kind() == pdf.String {
+					writeEncoded(item.RawString())
+				}
+			}
+		}
+	})
+	return builder.String(), false, nil
+}
+
 // extractPDFSearchTextReader walks one page at a time instead of using
-// Reader.GetPlainText, which buffers every page before returning. The PDF
+// Page.GetPlainText, which buffers every page before returning. The PDF
 // package can panic while resolving malformed objects, so the whole traversal
 // has a recovery boundary and returns an error instead of crashing the job.
 func extractPDFSearchTextReader(source io.ReaderAt, size int64, maxBytes int) (text string, truncated bool, err error) {
+	return extractPDFSearchTextReaderContext(context.Background(), source, size, maxBytes)
+}
+
+func extractPDFSearchTextReaderContext(ctx context.Context, source io.ReaderAt, size int64, maxBytes int) (text string, truncated bool, err error) {
 	if maxBytes <= 0 {
 		return "", false, fmt.Errorf("text extraction limit must be positive")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -206,6 +324,9 @@ func extractPDFSearchTextReader(source io.ReaderAt, size int64, maxBytes int) (t
 		truncated = true
 	}
 	for pageNumber := 1; pageNumber <= pageLimit; pageNumber++ {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
 		page := reader.Page(pageNumber)
 		for _, name := range page.Fonts() {
 			if _, ok := fonts[name]; ok {
@@ -214,24 +335,16 @@ func extractPDFSearchTextReader(source io.ReaderAt, size int64, maxBytes int) (t
 			font := page.Font(name)
 			fonts[name] = &font
 		}
-		pageText, pageErr := page.GetPlainText(fonts)
+		remaining := maxBytes - builder.Len()
+		pageText, pageTruncated, pageErr := extractPDFPageTextCapped(page, fonts, remaining)
 		if pageErr != nil {
 			return "", false, fmt.Errorf("extract PDF text: %w", pageErr)
 		}
-		// Empty pages after an exact-cap write do not make the result
-		// truncated; nonempty pages still need to be examined and capped.
-		if builder.Len() >= maxBytes && len(pageText) > 0 {
-			truncated = true
-			break
-		}
-		remaining := maxBytes - builder.Len()
-		if len(pageText) > remaining {
-			prefix, _ := capExtractedText(pageText, remaining)
-			builder.WriteString(prefix)
-			truncated = true
-			break
-		}
 		builder.WriteString(pageText)
+		if pageTruncated {
+			truncated = true
+			break
+		}
 	}
 
 	text = strings.TrimSpace(strings.ToValidUTF8(builder.String(), "�"))

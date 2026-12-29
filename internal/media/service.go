@@ -26,7 +26,7 @@ type Service struct {
 	// (pluginID, jobName, jsonPayload) -> (runID, error)
 	EnqueueFunc func(pluginID, jobName string, payload []byte) (int64, error)
 
-	// sttLocks serializes RunSTTForFile per file (key: int64 fileID -> *sync.Mutex),
+	// sttLocks serializes RunSTTForFile per file (key: int64 fileID -> chan struct{}),
 	// guaranteeing at most one in-flight STT transcription per file even across
 	// different job names (stt_file vs stt_to_note).
 	sttLocks sync.Map

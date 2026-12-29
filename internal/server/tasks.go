@@ -172,7 +172,7 @@ func (s *Server) cleanupExpiredUploadSessionsTask(_ context.Context, _ *jobs.Run
 
 // ocrFileTask is the job task handler for OCR on uploaded files.
 // It accepts a JSON payload with "file_id" field.
-func (s *Server) ocrFileTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) ocrFileTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	payload := rt.Payload
 	if s.mediaService == nil {
 		return "", fmt.Errorf("ocr_file: media service not configured")
@@ -184,10 +184,18 @@ func (s *Server) ocrFileTask(_ context.Context, rt *jobs.RunContext) (string, er
 		return "", fmt.Errorf("ocr_file: invalid payload: %w", err)
 	}
 
-	ctx := context.Background()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	result, err := s.mediaService.RunOCRForFile(ctx, p.FileID, s.ocrClient)
 	if err != nil {
 		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if result == nil {
+		return "", fmt.Errorf("ocr_file: media service returned no result")
 	}
 	if result.Error != "" {
 		return fmt.Sprintf("OCR for file %d completed with error: %s", p.FileID, result.Error), nil
@@ -290,7 +298,7 @@ func (s *Server) enqueueOCREmbedding(fileID int64) {
 
 // sttFileTask is the job task handler for STT on uploaded audio files.
 // It accepts a JSON payload with "file_id" field.
-func (s *Server) sttFileTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) sttFileTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	payload := rt.Payload
 	if s.sttClient == nil || s.mediaService == nil {
 		return "", fmt.Errorf("stt_file: STT client or media service not configured")
@@ -302,10 +310,18 @@ func (s *Server) sttFileTask(_ context.Context, rt *jobs.RunContext) (string, er
 		return "", fmt.Errorf("stt_file: invalid payload: %w", err)
 	}
 
-	ctx := context.Background()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	result, err := s.mediaService.RunSTTForFile(ctx, p.FileID, s.sttClient)
 	if err != nil {
 		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if result == nil {
+		return "", fmt.Errorf("stt_file: media service returned no result")
 	}
 	if result.Error != "" {
 		return fmt.Sprintf("STT for file %d completed with error: %s", p.FileID, result.Error), nil
@@ -314,7 +330,11 @@ func (s *Server) sttFileTask(_ context.Context, rt *jobs.RunContext) (string, er
 	// STT succeeded: generate and store the embedding for this STT text.
 	s.enqueueSTTEmbedding(p.FileID)
 
-	return fmt.Sprintf("STT for file %d completed: %d chars", p.FileID, len(result.STTText)), nil
+	truncated := ""
+	if result.Truncated {
+		truncated = " (truncated)"
+	}
+	return fmt.Sprintf("STT for file %d completed: %d chars%s", p.FileID, len(result.STTText), truncated), nil
 }
 
 // enqueueSTT enqueues an STT job for the given file ID, if it's an audio type.

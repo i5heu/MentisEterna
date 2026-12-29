@@ -143,6 +143,17 @@ func (r *recordingSTTer) RunSTT(audioData []byte, filename string) (string, erro
 	return fmt.Sprintf("part%02d ", n), nil
 }
 
+func collectSTTChunkWindows(duration float64) []sttChunkWindow {
+	var windows []sttChunkWindow
+	for i := 0; ; i++ {
+		window, ok := sttChunkWindowAt(duration, i)
+		if !ok {
+			return windows
+		}
+		windows = append(windows, window)
+	}
+}
+
 func TestSttChunkWindows(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -150,7 +161,9 @@ func TestSttChunkWindows(t *testing.T) {
 		want     []sttChunkWindow
 	}{
 		{"zero duration", 0, []sttChunkWindow{{0, 0}}},
-		{"negative duration", -5, []sttChunkWindow{{0, 0}}},
+		{"negative duration", -5, nil},
+		{"NaN duration", math.NaN(), nil},
+		{"infinite duration", math.Inf(1), nil},
 		{"under one chunk", 10, []sttChunkWindow{{0, 10}}},
 		{"exactly one chunk", 30, []sttChunkWindow{{0, 30}}},
 		{"just over one chunk", 31, []sttChunkWindow{{0, 30}, {27, 4}}},
@@ -159,13 +172,13 @@ func TestSttChunkWindows(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sttChunkWindows(tt.duration)
+			got := collectSTTChunkWindows(tt.duration)
 			if len(got) != len(tt.want) {
-				t.Fatalf("sttChunkWindows(%v) = %v, want %v", tt.duration, got, tt.want)
+				t.Fatalf("collectSTTChunkWindows(%v) = %v, want %v", tt.duration, got, tt.want)
 			}
 			for i := range got {
 				if got[i] != tt.want[i] {
-					t.Fatalf("sttChunkWindows(%v)[%d] = %+v, want %+v", tt.duration, i, got[i], tt.want[i])
+					t.Fatalf("collectSTTChunkWindows(%v)[%d] = %+v, want %+v", tt.duration, i, got[i], tt.want[i])
 				}
 			}
 		})
@@ -348,7 +361,7 @@ func TestRunSTTForFileChunksAudio(t *testing.T) {
 	}
 
 	wantNames := []string{"chunk_000.wav", "chunk_001.wav", "chunk_002.wav"}
-	windows := sttChunkWindows(durationSec)
+	windows := collectSTTChunkWindows(durationSec)
 	var pcm [][]byte
 	for i, call := range calls {
 		if call.filename != wantNames[i] {

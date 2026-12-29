@@ -464,7 +464,7 @@ func (s *Server) finalizeIngestNote(ctx context.Context, db *sql.DB, noteID int6
 // it runs the existing STT pipeline and appends the resulting transcript to the
 // note body. It mirrors sttFileTask semantics (including the no-retry error
 // handling) with the extra note-body append.
-func (s *Server) ingestSTTToNoteTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) ingestSTTToNoteTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.sttClient == nil || s.mediaService == nil {
 		return "", fmt.Errorf("stt_to_note: STT client or media service not configured")
@@ -478,10 +478,18 @@ func (s *Server) ingestSTTToNoteTask(_ context.Context, rt *jobs.RunContext) (st
 		return "", fmt.Errorf("stt_to_note: invalid payload: %w", err)
 	}
 
-	ctx := context.Background()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	result, err := s.mediaService.RunSTTForFile(ctx, p.FileID, s.sttClient)
 	if err != nil {
 		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if result == nil {
+		return "", fmt.Errorf("stt_to_note: media service returned no result")
 	}
 	if result.Error != "" {
 		return fmt.Sprintf("STT for file %d completed with error: %s", p.FileID, result.Error), nil
@@ -499,14 +507,18 @@ func (s *Server) ingestSTTToNoteTask(_ context.Context, rt *jobs.RunContext) (st
 		return "", fmt.Errorf("stt_to_note: finalize note %d: %w", p.NoteID, err)
 	}
 
-	return fmt.Sprintf("STT for file %d appended to note %d: %d chars", p.FileID, p.NoteID, len(result.STTText)), nil
+	truncated := ""
+	if result.Truncated {
+		truncated = " (truncated)"
+	}
+	return fmt.Sprintf("STT for file %d appended to note %d: %d chars%s", p.FileID, p.NoteID, len(result.STTText), truncated), nil
 }
 
 // ingestOCRToNoteTask is the background job handler for an ingested
 // handwritten-note image: it runs the existing OCR pipeline and appends the
 // recognized text to the note body. It mirrors ocrFileTask semantics
 // (including the no-retry error handling) with the extra note-body append.
-func (s *Server) ingestOCRToNoteTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) ingestOCRToNoteTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.ocrClient == nil || s.mediaService == nil {
 		return "", fmt.Errorf("ocr_to_note: OCR client or media service not configured")
@@ -520,10 +532,18 @@ func (s *Server) ingestOCRToNoteTask(_ context.Context, rt *jobs.RunContext) (st
 		return "", fmt.Errorf("ocr_to_note: invalid payload: %w", err)
 	}
 
-	ctx := context.Background()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	result, err := s.mediaService.RunOCRForFile(ctx, p.FileID, s.ocrClient)
 	if err != nil {
 		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if result == nil {
+		return "", fmt.Errorf("ocr_to_note: media service returned no result")
 	}
 	if result.Error != "" {
 		return fmt.Sprintf("OCR for file %d completed with error: %s", p.FileID, result.Error), nil
