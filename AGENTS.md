@@ -588,7 +588,10 @@ frontend/src/note-types/
 │   ├── useNoteTypeDraft.js              # Shared composable for draft sync
 │   └── usePluginAction.js               # Shared composable for RPC calls
 ├── recipe/
-│   ├── RecipeNoteType.vue               # Ingredient table + detail fields
+│   ├── RecipeNoteType.vue               # Ingredient/details editor + hydration/print orchestration
+│   ├── ingredientModel.js               # Pure normalization/sorting/scaling/formatting (unit-tested)
+│   ├── recipeImport.js                  # Static JSON import schema + example (unit-tested)
+│   ├── RecipeNoteType.css               # Scoped editor styles
 │   └── index.js
 ├── recipe_overview/
 │   ├── RecipeOverviewNoteType.vue       # Grocery dashboard template + API/state orchestration
