@@ -12,6 +12,8 @@ internal/backup/ — AES-256-GCM encrypted database backups to S3
 internal/db/     — SQLite wrapper + migration orchestration (db.go), domain migrations
                  (migrate_auth/jobs/notes/media/tags/fts/vector.go), auth, session management
 internal/llm/    — LocalAI embedding client (interface: Embedder)
+internal/media/ — encrypted file storage lifecycle (service.go), replica repair (repair.go),
+                 deletion/inline/unknown-S3 maintenance (maintenance.go), OCR/STT
 internal/mcp/    — MCP JSON-RPC protocol core (transport-agnostic)
 internal/mcptunnel/ — outbound MCP proxy tunnel client (see docs/MCPProxy.md)
 internal/server/ — HTTP handlers, WebAuthn, SPA static serving
