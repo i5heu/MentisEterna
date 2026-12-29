@@ -114,6 +114,45 @@ func TestSaveOCRError(t *testing.T) {
 	}
 }
 
+func TestSaveOCRErrorPreservesLastGoodText(t *testing.T) {
+	svc, db := testOCRService(t)
+	noteID := covmediaCreateNote(t, svc, "preserved OCR note")
+	res, err := db.Exec(`
+		INSERT INTO files (original_note_id, storage_key, filename, mime_type, size_bytes,
+		                   plaintext_sha256, ciphertext_sha256, aes_key, aes_nonce)
+		VALUES (?, 'test-key-preserved', 'test.png', 'image/png', 100,
+		        'aa', 'bb', x'0001', x'0002')
+	`, noteID)
+	if err != nil {
+		t.Fatalf("insert file: %v", err)
+	}
+	fileID, _ := res.LastInsertId()
+	if _, err := db.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteID, fileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.saveOCRResult(fileID, "last good text", "model-v1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.saveOCRError(fileID, "model-v2", context.DeadlineExceeded); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.GetOCRResult(fileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OCRText != "last good text" || got.Error == "" {
+		t.Fatalf("stored result = %+v, want preserved text and error", got)
+	}
+	text, err := svc.GetOCRTextForNoteFiles(noteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != "last good text" {
+		t.Fatalf("aggregate text = %q, want preserved text", text)
+	}
+}
+
 func TestSaveOCRResultUpserts(t *testing.T) {
 	svc, db := testOCRService(t)
 

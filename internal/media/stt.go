@@ -231,7 +231,9 @@ func (s *Service) saveSTTResult(fileID int64, sttText, model string) (*STTResult
 	}, nil
 }
 
-// saveSTTError stores an STT error in the database and returns the result.
+// saveSTTError stores an STT error without discarding any last good text.
+// The error remains visible to reindex retries while search can still use the
+// previous successful transcription.
 func (s *Service) saveSTTError(fileID int64, model string, err error) (*STTResult, error) {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	errStr := err.Error()
@@ -239,7 +241,6 @@ func (s *Service) saveSTTError(fileID int64, model string, err error) (*STTResul
 		INSERT INTO files_stt (file_id, stt_text, model, error, created_at, updated_at)
 		VALUES (?, '', ?, ?, ?, ?)
 		ON CONFLICT(file_id) DO UPDATE SET
-			stt_text = '',
 			model = excluded.model,
 			error = excluded.error,
 			updated_at = excluded.updated_at
@@ -283,7 +284,7 @@ func (s *Service) GetSTTTextForNoteFiles(noteID int64) (string, error) {
 		SELECT COALESCE(fs.stt_text, '')
 		FROM files_stt fs
 		JOIN files_refs fr ON fr.file_id = fs.file_id
-		WHERE fr.note_id = ? AND fs.error IS NULL AND fs.stt_text != ''
+		WHERE fr.note_id = ? AND fs.stt_text != ''
 	`, noteID)
 	if err != nil {
 		return "", err

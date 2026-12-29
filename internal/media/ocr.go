@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"strings"
 	"time"
 
@@ -15,10 +16,11 @@ import (
 
 // OCRResult holds the result of an OCR operation on a file.
 type OCRResult struct {
-	FileID  int64  `json:"file_id"`
-	OCRText string `json:"ocr_text"`
-	Model   string `json:"model"`
-	Error   string `json:"error,omitempty"`
+	FileID    int64  `json:"file_id"`
+	OCRText   string `json:"ocr_text"`
+	Model     string `json:"model"`
+	Error     string `json:"error,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // imageMIMETypes is the set of MIME types for which OCR is attempted.
@@ -72,6 +74,9 @@ func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm
 			Error:   fmt.Sprintf("unsupported MIME type for OCR: %s", rec.MimeType),
 		}, nil
 	}
+	if directText {
+		return s.runDirectTextExtraction(ctx, rec, model)
+	}
 
 	// Decrypt file to memory
 	var plainBuf bytes.Buffer
@@ -109,14 +114,6 @@ func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm
 		}
 	}
 
-	if directText {
-		text, err := ExtractSearchText(plainBuf.Bytes(), rec.MimeType)
-		if err != nil {
-			return s.saveOCRError(fileID, model, fmt.Errorf("text extraction: %w", err))
-		}
-		return s.saveOCRResult(fileID, text, model)
-	}
-
 	if ocrClient == nil {
 		return nil, fmt.Errorf("ocr: client not configured")
 	}
@@ -131,6 +128,71 @@ func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm
 
 	// Store successful result
 	return s.saveOCRResult(fileID, ocrText, model)
+}
+
+// runDirectTextExtraction keeps direct-text input off the heap: plain text is
+// parsed as a stream and PDFs are decrypted to a temporary ReaderAt file.
+func (s *Service) runDirectTextExtraction(ctx context.Context, rec FileRecord, model string) (*OCRResult, error) {
+	var text string
+	var truncated bool
+	var err error
+	if rec.MimeType == "application/pdf" {
+		text, truncated, err = s.extractPDFFile(ctx, rec)
+	} else {
+		text, truncated, err = s.extractPlainFile(ctx, rec)
+	}
+	if err != nil {
+		return s.saveOCRError(rec.ID, model, fmt.Errorf("text extraction: %w", err))
+	}
+	result, err := s.saveOCRResult(rec.ID, text, model)
+	if result != nil {
+		result.Truncated = truncated
+	}
+	return result, err
+}
+
+func (s *Service) extractPlainFile(ctx context.Context, rec FileRecord) (string, bool, error) {
+	reader, writer := io.Pipe()
+	readResult := make(chan error, 1)
+	go func() {
+		_, err := s.ReadFile(ctx, rec.ID, writer)
+		_ = writer.CloseWithError(err)
+		readResult <- err
+	}()
+
+	text, truncated, extractErr := extractPlainTextStream(reader, MaxExtractedTextBytes)
+	_ = reader.CloseWithError(extractErr)
+	readErr := <-readResult
+	if readErr != nil {
+		return "", false, fmt.Errorf("read file: %w", readErr)
+	}
+	if extractErr != nil {
+		return "", false, extractErr
+	}
+	return text, truncated, nil
+}
+
+func (s *Service) extractPDFFile(ctx context.Context, rec FileRecord) (string, bool, error) {
+	tmp, err := os.CreateTemp("", "mentis-ocr-pdf-*")
+	if err != nil {
+		return "", false, fmt.Errorf("create PDF temp file: %w", err)
+	}
+	path := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(path)
+	}()
+	if _, err := s.ReadFile(ctx, rec.ID, tmp); err != nil {
+		return "", false, fmt.Errorf("read file: %w", err)
+	}
+	info, err := tmp.Stat()
+	if err != nil {
+		return "", false, fmt.Errorf("stat PDF temp file: %w", err)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return "", false, fmt.Errorf("seek PDF temp file: %w", err)
+	}
+	return extractPDFSearchTextReader(tmp, info.Size(), MaxExtractedTextBytes)
 }
 
 // saveOCRResult stores a successful OCR result in the database.
@@ -157,7 +219,9 @@ func (s *Service) saveOCRResult(fileID int64, ocrText, model string) (*OCRResult
 	}, nil
 }
 
-// saveOCRError stores an OCR error in the database and returns the result.
+// saveOCRError stores an OCR error without discarding any last good text.
+// The error remains visible to reindex retries while search can still use the
+// previous successful extraction.
 func (s *Service) saveOCRError(fileID int64, model string, err error) (*OCRResult, error) {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	errStr := err.Error()
@@ -165,7 +229,6 @@ func (s *Service) saveOCRError(fileID int64, model string, err error) (*OCRResul
 		INSERT INTO files_ocr (file_id, ocr_text, model, error, created_at, updated_at)
 		VALUES (?, '', ?, ?, ?, ?)
 		ON CONFLICT(file_id) DO UPDATE SET
-			ocr_text = '',
 			model = excluded.model,
 			error = excluded.error,
 			updated_at = excluded.updated_at
@@ -209,7 +272,7 @@ func (s *Service) GetOCRTextForNoteFiles(noteID int64) (string, error) {
 		SELECT COALESCE(fo.ocr_text, '')
 		FROM files_ocr fo
 		JOIN files_refs fr ON fr.file_id = fo.file_id
-		WHERE fr.note_id = ? AND fo.error IS NULL AND fo.ocr_text != ''
+		WHERE fr.note_id = ? AND fo.ocr_text != ''
 	`, noteID)
 	if err != nil {
 		return "", err

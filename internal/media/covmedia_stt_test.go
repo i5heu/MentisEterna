@@ -365,6 +365,36 @@ func TestCovmediaGetSTTTextForNoteFiles(t *testing.T) {
 	}
 }
 
+func TestCovmediaSaveSTTErrorPreservesLastGoodText(t *testing.T) {
+	svc, _ := newTestService(t)
+	noteID := covmediaCreateNote(t, svc, "preserved STT note")
+	fileID, _, _ := covmediaInsertAudioFile(t, svc, "preserved-stt", "clip.mpeg", "audio/mpeg", []byte("audio"))
+	if _, err := svc.DB.Exec(`INSERT INTO files_refs (note_id, file_id, ref_kind) VALUES (?, ?, 'attachment')`, noteID, fileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.saveSTTResult(fileID, "last good transcript", "model-v1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.saveSTTError(fileID, "model-v2", errors.New("temporary failure")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.GetSTTResult(fileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.STTText != "last good transcript" || got.Error == "" {
+		t.Fatalf("stored result = %+v, want preserved text and error", got)
+	}
+	text, err := svc.GetSTTTextForNoteFiles(noteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != "last good transcript" {
+		t.Fatalf("aggregate text = %q, want preserved text", text)
+	}
+}
+
 func TestCovmediaEnqueueSTT(t *testing.T) {
 	svc, _ := newTestService(t)
 

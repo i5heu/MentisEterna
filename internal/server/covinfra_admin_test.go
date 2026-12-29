@@ -476,6 +476,11 @@ func TestCovinfraHandleReindexOCR(t *testing.T) {
 		if _, err := s.db.Exec(`INSERT INTO files_ocr (file_id, ocr_text, model) VALUES (?, '', 'm')`, fileDone); err != nil {
 			t.Fatalf("insert files_ocr: %v", err)
 		}
+		// Errored OCR with preserved text -> full OCR retry, not embedding-only.
+		fileError := covinfraInsertFileRowFull(t, s, "error.png", "image/png", false)
+		if _, err := s.db.Exec(`INSERT INTO files_ocr (file_id, ocr_text, model, error) VALUES (?, 'preserved text', 'm', 'temporary')`, fileError); err != nil {
+			t.Fatalf("insert errored files_ocr: %v", err)
+		}
 		// PDF with no extracted text -> full extraction re-queue.
 		covinfraInsertFileRowFull(t, s, "doc.pdf", "application/pdf", false)
 		// Deleted image -> NOT selected.
@@ -492,14 +497,21 @@ func TestCovinfraHandleReindexOCR(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if resp.Count != 3 {
-			t.Fatalf("count = %d, want 3", resp.Count)
+		if resp.Count != 4 {
+			t.Fatalf("count = %d, want 4", resp.Count)
 		}
-		if n := covinfraCountRuns(t, s, "ocr_file", jobs.StatusPlanned); n != 2 {
-			t.Fatalf("planned ocr_file runs = %d, want 2 (image %d plus PDF)", n, fileNoOCR)
+		if n := covinfraCountRuns(t, s, "ocr_file", jobs.StatusPlanned); n != 3 {
+			t.Fatalf("planned ocr_file runs = %d, want 3 (missing %d, errored %d, plus PDF)", n, fileNoOCR, fileError)
 		}
 		if n := covinfraCountRuns(t, s, "sync_ocr_embedding", jobs.StatusPlanned); n != 1 {
 			t.Fatalf("planned sync_ocr_embedding runs = %d, want 1 (file %d)", n, fileNoEmb)
+		}
+		var payload string
+		if err := s.db.QueryRow(`SELECT jr.payload FROM job_runs jr JOIN job_definitions jd ON jd.id = jr.job_id WHERE jd.name = 'sync_ocr_embedding'`).Scan(&payload); err != nil {
+			t.Fatalf("load sync payload: %v", err)
+		}
+		if payload != fmt.Sprintf(`{"file_id":%d}`, fileNoEmb) {
+			t.Fatalf("sync payload = %q, want ID-only JSON", payload)
 		}
 	})
 }
@@ -548,6 +560,11 @@ func TestCovinfraHandleReindexSTT(t *testing.T) {
 		if _, err := s.db.Exec(`INSERT INTO files_stt (file_id, stt_text, model) VALUES (?, 'transcript', 'm')`, fileNoEmb); err != nil {
 			t.Fatalf("insert files_stt: %v", err)
 		}
+		// Errored STT with preserved text -> full STT retry, not embedding-only.
+		fileError := covinfraInsertFileRowFull(t, s, "error.m4a", "audio/mp4", false)
+		if _, err := s.db.Exec(`INSERT INTO files_stt (file_id, stt_text, model, error) VALUES (?, 'preserved transcript', 'm', 'temporary')`, fileError); err != nil {
+			t.Fatalf("insert errored files_stt: %v", err)
+		}
 		// Audio with empty STT text and no error -> NOT selected.
 		fileDone := covinfraInsertFileRowFull(t, s, "done.m4a", "audio/mp4", false)
 		if _, err := s.db.Exec(`INSERT INTO files_stt (file_id, stt_text, model) VALUES (?, '', 'm')`, fileDone); err != nil {
@@ -565,14 +582,21 @@ func TestCovinfraHandleReindexSTT(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if resp.Count != 2 {
-			t.Fatalf("count = %d, want 2", resp.Count)
+		if resp.Count != 3 {
+			t.Fatalf("count = %d, want 3", resp.Count)
 		}
-		if n := covinfraCountRuns(t, s, "stt_file", jobs.StatusPlanned); n != 1 {
-			t.Fatalf("planned stt_file runs = %d, want 1 (file %d)", n, fileNoSTT)
+		if n := covinfraCountRuns(t, s, "stt_file", jobs.StatusPlanned); n != 2 {
+			t.Fatalf("planned stt_file runs = %d, want 2 (missing %d and errored %d)", n, fileNoSTT, fileError)
 		}
 		if n := covinfraCountRuns(t, s, "sync_stt_embedding", jobs.StatusPlanned); n != 1 {
 			t.Fatalf("planned sync_stt_embedding runs = %d, want 1 (file %d)", n, fileNoEmb)
+		}
+		var payload string
+		if err := s.db.QueryRow(`SELECT jr.payload FROM job_runs jr JOIN job_definitions jd ON jd.id = jr.job_id WHERE jd.name = 'sync_stt_embedding'`).Scan(&payload); err != nil {
+			t.Fatalf("load sync payload: %v", err)
+		}
+		if payload != fmt.Sprintf(`{"file_id":%d}`, fileNoEmb) {
+			t.Fatalf("sync payload = %q, want ID-only JSON", payload)
 		}
 	})
 }

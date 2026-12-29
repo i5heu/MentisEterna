@@ -443,6 +443,42 @@ func TestCovnotesOCRFileTask(t *testing.T) {
 	}
 }
 
+func TestCovnotesOCRFileTaskKeepsLargeTextOutOfJobPayload(t *testing.T) {
+	s := newTestServerWithEmbedder(t)
+	svc := covnotesWireMedia(t, s)
+	if err := s.jobManager.RegisterAdHoc("_system", []jobs.CronJob{
+		{Name: "sync_ocr_embedding", Task: s.syncOCREmbeddingTask},
+	}); err != nil {
+		t.Fatalf("register embedding job: %v", err)
+	}
+	note := helperCreateNoteRaw(t, s, `{"title":"Large","body":"b"}`)
+	text := strings.Repeat("private-text-", media.MaxExtractedTextBytes/len("private-text-")+1)
+	rec, _, err := svc.CreateAttachment(context.Background(), note.ID, "large.txt", "text/plain", strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("create large attachment: %v", err)
+	}
+	if _, err := s.ocrFileTask(context.Background(), &jobs.RunContext{
+		DB: s.db.DB, Payload: []byte(fmt.Sprintf(`{"file_id":%d}`, rec.ID)),
+	}); err != nil {
+		t.Fatalf("ocrFileTask: %v", err)
+	}
+
+	var payload string
+	if err := s.db.QueryRow(`SELECT jr.payload FROM job_runs jr JOIN job_definitions jd ON jd.id = jr.job_id WHERE jd.name = 'sync_ocr_embedding'`).Scan(&payload); err != nil {
+		t.Fatalf("load job payload: %v", err)
+	}
+	if payload != fmt.Sprintf(`{"file_id":%d}`, rec.ID) || strings.Contains(payload, "private-text") {
+		t.Fatalf("payload = %q, want only the file id", payload)
+	}
+	var stored string
+	if err := s.db.QueryRow(`SELECT ocr_text FROM files_ocr WHERE file_id = ?`, rec.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != media.MaxExtractedTextBytes {
+		t.Fatalf("stored text length = %d, want cap %d", len(stored), media.MaxExtractedTextBytes)
+	}
+}
+
 func TestCovnotesSTTFileTask(t *testing.T) {
 	// Why: sttFileTask mirrors ocrFileTask for audio; the same guards
 	// plus the unsupported-MIME result path must behave.
@@ -513,110 +549,140 @@ func TestCovnotesSTTFileTask(t *testing.T) {
 }
 
 func TestCovnotesSyncOCREmbeddingTask(t *testing.T) {
-	// Why: syncOCREmbeddingTask writes OCR vectors into vss_files_ocr;
-	// payload guards, the empty-text skip, and re-index replacement matter.
 	s := newTestServer(t)
-	s.llm = newMockEmbedder() // existing deterministic mock (notes_test.go)
+	s.llm = newMockEmbedder()
 	if !s.db.VSSAvailable() {
 		t.Skip("sqlite-vec extension not available")
 	}
-
-	// No embedding client → error.
-	sNoLLM := newTestServer(t)
-	if _, err := sNoLLM.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: sNoLLM.db.DB, Payload: []byte(`{"file_id":1,"ocr_text":"x"}`)}); err == nil {
-		t.Fatal("no embedding client must error")
+	seed := func(name, text string) int64 {
+		t.Helper()
+		fileID := covinfraInsertFileRowFull(t, s, name, "image/png", false)
+		if _, err := s.db.Exec(`INSERT INTO files_ocr (file_id, ocr_text, model) VALUES (?, ?, 'test')`, fileID, text); err != nil {
+			t.Fatalf("seed OCR text: %v", err)
+		}
+		return fileID
+	}
+	payload := func(fileID int64) []byte {
+		return []byte(fmt.Sprintf(`{"file_id":%d}`, fileID))
 	}
 
-	// Invalid payload → error.
+	sNoLLM := newTestServer(t)
+	if _, err := sNoLLM.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: sNoLLM.db.DB, Payload: []byte(`{"file_id":1}`)}); err == nil {
+		t.Fatal("no embedding client must error")
+	}
 	if _, err := s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{bad`)}); err == nil {
 		t.Fatal("invalid payload must error")
 	}
+	if _, err := s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{"file_id":0}`)}); err == nil {
+		t.Fatal("invalid file id must error")
+	}
 
-	// Empty OCR text → skip message, no vector written.
-	result, err := s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{"file_id":7,"ocr_text":""}`)})
+	emptyID := seed("empty.png", "")
+	result, err := s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: payload(emptyID)})
 	if err != nil {
 		t.Fatalf("empty text: %v", err)
 	}
-	if result != "Skipped embedding for file 7: empty OCR text" {
+	if result != fmt.Sprintf("Skipped embedding for file %d: empty OCR text", emptyID) {
 		t.Fatalf("result = %q, want the skip message", result)
 	}
 
-	// Success → vector stored under the file id.
-	result, err = s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{"file_id":7,"ocr_text":"some ocr text"}`)})
+	fileID := seed("success.png", "some ocr text")
+	// A legacy/stale text field is ignored; the current database row wins.
+	stalePayload := []byte(fmt.Sprintf(`{"file_id":%d,"ocr_text":"stale payload text"}`, fileID))
+	result, err = s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: stalePayload})
 	if err != nil {
 		t.Fatalf("sync: %v", err)
 	}
-	if result != "Indexed OCR for file 7 (13 chars)" {
+	if result != fmt.Sprintf("Indexed OCR for file %d (%d chars)", fileID, len("some ocr text")) {
 		t.Fatalf("result = %q", result)
 	}
 	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM vss_files_ocr WHERE rowid = 7`).Scan(&count); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM vss_files_ocr WHERE rowid = ?`, fileID).Scan(&count); err != nil {
 		t.Fatalf("count vectors: %v", err)
 	}
 	if count != 1 {
 		t.Fatalf("vss_files_ocr rows = %d, want 1", count)
 	}
 
-	// Re-running replaces (DELETE + INSERT), not duplicates.
-	if _, err := s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{"file_id":7,"ocr_text":"new text"}`)}); err != nil {
+	if _, err := s.db.Exec(`UPDATE files_ocr SET ocr_text = 'new text' WHERE file_id = ?`, fileID); err != nil {
+		t.Fatal(err)
+	}
+	result, err = s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: payload(fileID)})
+	if err != nil {
 		t.Fatalf("re-sync: %v", err)
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM vss_files_ocr WHERE rowid = 7`).Scan(&count); err != nil {
+	if result != fmt.Sprintf("Indexed OCR for file %d (%d chars)", fileID, len("new text")) {
+		t.Fatalf("re-sync result = %q", result)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM vss_files_ocr WHERE rowid = ?`, fileID).Scan(&count); err != nil {
 		t.Fatalf("count after re-sync: %v", err)
 	}
 	if count != 1 {
 		t.Fatalf("rows after re-sync = %d, want 1 (replace semantics)", count)
 	}
 
-	// Embedding failure → wrapped error.
+	failureID := seed("failure.png", "x")
 	s.llm = covnotesFailEmbedder{err: errors.New("embed down")}
-	if _, err := s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{"file_id":8,"ocr_text":"x"}`)}); err == nil || !strings.Contains(err.Error(), "generate OCR embedding") {
+	if _, err := s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: payload(failureID)}); err == nil || !strings.Contains(err.Error(), "generate OCR embedding") {
 		t.Fatalf("embed failure error = %v, want wrapped generate error", err)
 	}
 }
 
 func TestCovnotesSyncSTTEmbeddingTask(t *testing.T) {
-	// Why: syncSTTEmbeddingTask mirrors the OCR variant for vss_files_stt.
 	s := newTestServer(t)
 	s.llm = newMockEmbedder()
 	if !s.db.VSSAvailable() {
 		t.Skip("sqlite-vec extension not available")
 	}
+	seed := func(name, text string) int64 {
+		t.Helper()
+		fileID := covinfraInsertFileRowFull(t, s, name, "audio/mp4", false)
+		if _, err := s.db.Exec(`INSERT INTO files_stt (file_id, stt_text, model) VALUES (?, ?, 'test')`, fileID, text); err != nil {
+			t.Fatalf("seed STT text: %v", err)
+		}
+		return fileID
+	}
+	payload := func(fileID int64) []byte {
+		return []byte(fmt.Sprintf(`{"file_id":%d}`, fileID))
+	}
 
 	sNoLLM := newTestServer(t)
-	if _, err := sNoLLM.syncSTTEmbeddingTask(context.Background(), &jobs.RunContext{DB: sNoLLM.db.DB, Payload: []byte(`{"file_id":1,"stt_text":"x"}`)}); err == nil {
+	if _, err := sNoLLM.syncSTTEmbeddingTask(context.Background(), &jobs.RunContext{DB: sNoLLM.db.DB, Payload: []byte(`{"file_id":1}`)}); err == nil {
 		t.Fatal("no embedding client must error")
 	}
 	if _, err := s.syncSTTEmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{bad`)}); err == nil {
 		t.Fatal("invalid payload must error")
 	}
 
-	result, err := s.syncSTTEmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{"file_id":9,"stt_text":""}`)})
+	emptyID := seed("empty.m4a", "")
+	result, err := s.syncSTTEmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: payload(emptyID)})
 	if err != nil {
 		t.Fatalf("empty text: %v", err)
 	}
-	if result != "Skipped embedding for file 9: empty STT text" {
+	if result != fmt.Sprintf("Skipped embedding for file %d: empty STT text", emptyID) {
 		t.Fatalf("result = %q, want the skip message", result)
 	}
 
-	result, err = s.syncSTTEmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{"file_id":9,"stt_text":"transcribed"}`)})
+	fileID := seed("success.m4a", "transcribed")
+	result, err = s.syncSTTEmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: payload(fileID)})
 	if err != nil {
 		t.Fatalf("sync: %v", err)
 	}
-	if result != "Indexed STT for file 9 (11 chars)" {
+	if result != fmt.Sprintf("Indexed STT for file %d (%d chars)", fileID, len("transcribed")) {
 		t.Fatalf("result = %q", result)
 	}
 	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM vss_files_stt WHERE rowid = 9`).Scan(&count); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM vss_files_stt WHERE rowid = ?`, fileID).Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if count != 1 {
 		t.Fatalf("vss_files_stt rows = %d, want 1", count)
 	}
 
+	failureID := seed("failure.m4a", "x")
 	s.llm = covnotesFailEmbedder{err: errors.New("embed down")}
-	if _, err := s.syncSTTEmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: []byte(`{"file_id":10,"stt_text":"x"}`)}); err == nil || !strings.Contains(err.Error(), "generate STT embedding") {
-		t.Fatalf("embed failure error = %v", err)
+	if _, err := s.syncSTTEmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: payload(failureID)}); err == nil || !strings.Contains(err.Error(), "generate STT embedding") {
+		t.Fatalf("embed failure error = %v, want wrapped generate error", err)
 	}
 }
 
@@ -627,8 +693,8 @@ func TestCovnotesEnqueueHelpers(t *testing.T) {
 	s := newTestServer(t)
 
 	// All nil-subsystem guards are no-ops (no panic, no job row).
-	s.enqueueOCREmbedding(1, "text")
-	s.enqueueSTTEmbedding(1, "text")
+	s.enqueueOCREmbedding(1)
+	s.enqueueSTTEmbedding(1)
 	s.enqueueTitleGeneration(1, "body")
 	s.enqueueOCR(1)
 	s.enqueueSTT(1)
@@ -642,8 +708,8 @@ func TestCovnotesEnqueueHelpers(t *testing.T) {
 	if !s.db.VSSAvailable() {
 		t.Skip("sqlite-vec extension not available")
 	}
-	s.enqueueOCREmbedding(1, "text")
-	s.enqueueSTTEmbedding(1, "text")
+	s.enqueueOCREmbedding(1)
+	s.enqueueSTTEmbedding(1)
 
 	// Register the definitions (what Start() does) → enqueues land.
 	if err := s.jobManager.RegisterAdHoc("_system", []jobs.CronJob{
@@ -654,21 +720,24 @@ func TestCovnotesEnqueueHelpers(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("register jobs: %v", err)
 	}
-	s.enqueueOCREmbedding(42, "ocr text")
-	s.enqueueSTTEmbedding(43, "stt text")
+	s.enqueueOCREmbedding(42)
+	s.enqueueSTTEmbedding(43)
 	if got := covnotesJobRunCount(t, s, "sync_ocr_embedding"); got != 1 {
 		t.Fatalf("sync_ocr_embedding runs = %d, want 1", got)
 	}
 	if got := covnotesJobRunCount(t, s, "sync_stt_embedding"); got != 1 {
 		t.Fatalf("sync_stt_embedding runs = %d, want 1", got)
 	}
-	// The payload carries the file id and text.
-	var payload string
-	if err := s.db.QueryRow(`SELECT jr.payload FROM job_runs jr JOIN job_definitions jd ON jd.id = jr.job_id WHERE jd.name = 'sync_ocr_embedding'`).Scan(&payload); err != nil {
-		t.Fatalf("load payload: %v", err)
+	// Payloads carry only the file id, never document text.
+	var ocrPayload, sttPayload string
+	if err := s.db.QueryRow(`SELECT jr.payload FROM job_runs jr JOIN job_definitions jd ON jd.id = jr.job_id WHERE jd.name = 'sync_ocr_embedding'`).Scan(&ocrPayload); err != nil {
+		t.Fatalf("load OCR payload: %v", err)
 	}
-	if !strings.Contains(payload, `"file_id":42`) || !strings.Contains(payload, `"ocr_text":"ocr text"`) {
-		t.Fatalf("payload = %q, want file_id and ocr_text", payload)
+	if err := s.db.QueryRow(`SELECT jr.payload FROM job_runs jr JOIN job_definitions jd ON jd.id = jr.job_id WHERE jd.name = 'sync_stt_embedding'`).Scan(&sttPayload); err != nil {
+		t.Fatalf("load STT payload: %v", err)
+	}
+	if ocrPayload != `{"file_id":42}` || sttPayload != `{"file_id":43}` {
+		t.Fatalf("payloads = %q, %q; want ID-only JSON", ocrPayload, sttPayload)
 	}
 
 	// Title generation requires a title client.

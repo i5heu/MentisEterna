@@ -217,7 +217,7 @@ func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 		vssBranch = " OR (focr.ocr_text != '' AND v.rowid IS NULL)"
 	}
 	rows, err := s.db.Query(fmt.Sprintf(`
-		SELECT f.id, COALESCE(focr.ocr_text, '')
+		SELECT f.id, COALESCE(focr.ocr_text, ''), COALESCE(focr.error IS NOT NULL, 0)
 		FROM files f
 		LEFT JOIN files_ocr focr ON focr.file_id = f.id
 		%s
@@ -239,16 +239,16 @@ func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var fileID int64
 		var ocrText string
-		if err := rows.Scan(&fileID, &ocrText); err != nil {
+		var ocrFailed bool
+		if err := rows.Scan(&fileID, &ocrText, &ocrFailed); err != nil {
 			log.Printf("reindex-ocr: scan file: %v", err)
 			continue
 		}
-		// If we already have OCR text but no embedding, just enqueue the embedding.
-		// Otherwise, enqueue a full ocr_file job (which chains embedding on success).
-		if ocrText != "" && s.db.VSSAvailable() {
+		// Errors always retry OCR, even when last good text is preserved.
+		// Only a clean row with text but no embedding needs an embedding-only job.
+		if !ocrFailed && ocrText != "" && s.db.VSSAvailable() {
 			payload, _ := json.Marshal(map[string]interface{}{
-				"file_id":  fileID,
-				"ocr_text": ocrText,
+				"file_id": fileID,
 			})
 			if _, err := s.jobManager.Enqueue("_system", "sync_ocr_embedding", payload); err != nil {
 				log.Printf("reindex-ocr: enqueue sync_ocr_embedding for file %d: %v", fileID, err)
@@ -290,7 +290,7 @@ func (s *Server) handleReindexSTT(w http.ResponseWriter, r *http.Request) {
 		vssBranch = " OR (fstt.stt_text != '' AND v.rowid IS NULL)"
 	}
 	rows, err := s.db.Query(fmt.Sprintf(`
-		SELECT f.id, COALESCE(fstt.stt_text, '')
+		SELECT f.id, COALESCE(fstt.stt_text, ''), COALESCE(fstt.error IS NOT NULL, 0)
 		FROM files f
 		LEFT JOIN files_stt fstt ON fstt.file_id = f.id
 		%s
@@ -312,16 +312,16 @@ func (s *Server) handleReindexSTT(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var fileID int64
 		var sttText string
-		if err := rows.Scan(&fileID, &sttText); err != nil {
+		var sttFailed bool
+		if err := rows.Scan(&fileID, &sttText, &sttFailed); err != nil {
 			log.Printf("reindex-stt: scan file: %v", err)
 			continue
 		}
-		// If we already have STT text but no embedding, just enqueue the embedding.
-		// Otherwise, enqueue a full stt_file job (which chains embedding on success).
-		if sttText != "" && s.db.VSSAvailable() {
+		// Errors always retry STT, even when last good text is preserved.
+		// Only a clean row with text but no embedding needs an embedding-only job.
+		if !sttFailed && sttText != "" && s.db.VSSAvailable() {
 			payload, _ := json.Marshal(map[string]interface{}{
-				"file_id":  fileID,
-				"stt_text": sttText,
+				"file_id": fileID,
 			})
 			if _, err := s.jobManager.Enqueue("_system", "sync_stt_embedding", payload); err != nil {
 				log.Printf("reindex-stt: enqueue sync_stt_embedding for file %d: %v", fileID, err)

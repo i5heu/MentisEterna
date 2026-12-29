@@ -65,12 +65,12 @@ func TestContentFTSAttachmentTriggers(t *testing.T) {
 		t.Fatalf("attachment content = %q, want OCR and STT text", content)
 	}
 
-	if _, err := d.Exec(`UPDATE files_ocr SET ocr_text = '', error = 'failed' WHERE file_id = ?`, fileID); err != nil {
+	if _, err := d.Exec(`UPDATE files_ocr SET error = 'failed' WHERE file_id = ?`, fileID); err != nil {
 		t.Fatal(err)
 	}
 	content = loadAttachmentFTSContent(t, d, fileID)
-	if strings.Contains(content, "ocr needle") || !strings.Contains(content, "stt needle") {
-		t.Fatalf("content after OCR error = %q", content)
+	if !strings.Contains(content, "ocr needle") || !strings.Contains(content, "stt needle") {
+		t.Fatalf("content after OCR error = %q, want preserved text", content)
 	}
 	if _, err := d.Exec(`UPDATE files_stt SET stt_text = 'replacement transcript' WHERE file_id = ?`, fileID); err != nil {
 		t.Fatal(err)
@@ -78,6 +78,13 @@ func TestContentFTSAttachmentTriggers(t *testing.T) {
 	content = loadAttachmentFTSContent(t, d, fileID)
 	if !strings.Contains(content, "replacement transcript") || strings.Contains(content, "stt needle") {
 		t.Fatalf("content after STT update = %q", content)
+	}
+	if _, err := d.Exec(`UPDATE files_stt SET error = 'failed' WHERE file_id = ?`, fileID); err != nil {
+		t.Fatal(err)
+	}
+	content = loadAttachmentFTSContent(t, d, fileID)
+	if !strings.Contains(content, "replacement transcript") {
+		t.Fatalf("content after STT error = %q, want preserved text", content)
 	}
 
 	if _, err := d.Exec(`DELETE FROM files WHERE id = ?`, fileID); err != nil {
@@ -89,6 +96,66 @@ func TestContentFTSAttachmentTriggers(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("attachment FTS rows after file delete = %d, want 0", count)
+	}
+}
+
+func TestContentFTSUpgradeRestoresPreservedErrorText(t *testing.T) {
+	d := openTestDB(t)
+	res, err := d.Exec(`INSERT INTO notes (title) VALUES ('Upgrade note')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteID, _ := res.LastInsertId()
+	fileID := insertContentFTSFile(t, d, noteID, "upgrade-key")
+	if _, err := d.Exec(`INSERT INTO files_ocr (file_id, ocr_text, model) VALUES (?, 'preserved needle', 'test')`, fileID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the old trigger, which removed the FTS row on an error update.
+	if _, err := d.Exec(`DROP TRIGGER IF EXISTS attachment_text_fts_ocr_au`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TRIGGER attachment_text_fts_ocr_au AFTER UPDATE OF ocr_text, error ON files_ocr BEGIN
+		DELETE FROM attachment_text_fts WHERE file_id = new.file_id;
+	END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE files_ocr SET error = 'failed' WHERE file_id = ?`, fileID); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM attachment_text_fts WHERE file_id = ?`, fileID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("legacy trigger left %d FTS rows, want 0", count)
+	}
+
+	if err := d.ensureContentFTS(); err != nil {
+		t.Fatalf("upgrade migration: %v", err)
+	}
+	if content := loadAttachmentFTSContent(t, d, fileID); !strings.Contains(content, "preserved needle") {
+		t.Fatalf("upgraded content = %q, want restored text", content)
+	}
+	if _, err := d.Exec(`UPDATE files_ocr SET error = 'still failed' WHERE file_id = ?`, fileID); err != nil {
+		t.Fatal(err)
+	}
+	if content := loadAttachmentFTSContent(t, d, fileID); !strings.Contains(content, "preserved needle") {
+		t.Fatalf("content after upgraded trigger = %q, want preserved text", content)
+	}
+	var rowID int64
+	if err := d.QueryRow(`SELECT rowid FROM attachment_text_fts WHERE file_id = ?`, fileID).Scan(&rowID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ensureContentFTS(); err != nil {
+		t.Fatalf("second migration: %v", err)
+	}
+	var afterRowID int64
+	if err := d.QueryRow(`SELECT rowid FROM attachment_text_fts WHERE file_id = ?`, fileID).Scan(&afterRowID); err != nil {
+		t.Fatal(err)
+	}
+	if afterRowID != rowID {
+		t.Fatalf("healthy migration rewrote FTS rowid %d as %d", rowID, afterRowID)
 	}
 }
 

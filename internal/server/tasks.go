@@ -194,9 +194,13 @@ func (s *Server) ocrFileTask(_ context.Context, rt *jobs.RunContext) (string, er
 	}
 
 	// OCR succeeded: generate and store the embedding for this OCR text.
-	s.enqueueOCREmbedding(p.FileID, result.OCRText)
+	s.enqueueOCREmbedding(p.FileID)
 
-	return fmt.Sprintf("OCR for file %d completed: %d chars", p.FileID, len(result.OCRText)), nil
+	suffix := ""
+	if result.Truncated {
+		suffix = " (truncated)"
+	}
+	return fmt.Sprintf("OCR for file %d completed: %d chars%s", p.FileID, len(result.OCRText), suffix), nil
 }
 
 // enqueueOCR enqueues image OCR or direct text extraction for the given file.
@@ -215,28 +219,37 @@ func (s *Server) enqueueOCR(fileID int64) {
 	s.mediaService.EnqueueOCR(fileID)
 }
 
-// syncOCREmbeddingTask generates a vector embedding for OCR text and stores it
-// in vss_files_ocr (rowid = file_id). The payload is {"file_id": N, "ocr_text": "..."}.
+// syncOCREmbeddingTask generates a vector embedding for the current OCR text
+// and stores it in vss_files_ocr (rowid = file_id). The payload contains only
+// {"file_id": N}; reading the text here avoids stale snapshots and keeps full
+// document text out of job_runs and the jobs API.
 func (s *Server) syncOCREmbeddingTask(_ context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.llm == nil {
 		return "", fmt.Errorf("ocr_embedding: no embedding client configured")
 	}
 	var p struct {
-		FileID  int64  `json:"file_id"`
-		OCRText string `json:"ocr_text"`
+		FileID int64 `json:"file_id"`
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return "", fmt.Errorf("ocr_embedding: invalid payload: %w", err)
 	}
-	if p.OCRText == "" {
+	if p.FileID <= 0 {
+		return "", fmt.Errorf("ocr_embedding: invalid file_id")
+	}
+	var ocrText string
+	err := db.QueryRow(`SELECT ocr_text FROM files_ocr WHERE file_id = ?`, p.FileID).Scan(&ocrText)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("load OCR text: %w", err)
+	}
+	if ocrText == "" {
 		return fmt.Sprintf("Skipped embedding for file %d: empty OCR text", p.FileID), nil
 	}
 
 	release := llm.BeginBackendUse(s.llm)
 	defer release()
 
-	text := llm.TruncateForEmbedding(p.OCRText)
+	text := llm.TruncateForEmbedding(ocrText)
 	vec, err := s.llm.GenerateEmbedding(text)
 	if err != nil {
 		return "", fmt.Errorf("generate OCR embedding: %w", err)
@@ -251,11 +264,11 @@ func (s *Server) syncOCREmbeddingTask(_ context.Context, rt *jobs.RunContext) (s
 	); err != nil {
 		return "", fmt.Errorf("insert OCR embedding: %w", err)
 	}
-	return fmt.Sprintf("Indexed OCR for file %d (%d chars)", p.FileID, len(p.OCRText)), nil
+	return fmt.Sprintf("Indexed OCR for file %d (%d chars)", p.FileID, len(ocrText)), nil
 }
 
 // enqueueOCREmbedding enqueues a sync_ocr_embedding job for the given file.
-func (s *Server) enqueueOCREmbedding(fileID int64, ocrText string) {
+func (s *Server) enqueueOCREmbedding(fileID int64) {
 	if s.jobManager == nil {
 		return
 	}
@@ -268,8 +281,7 @@ func (s *Server) enqueueOCREmbedding(fileID int64, ocrText string) {
 		return
 	}
 	payload, _ := json.Marshal(map[string]interface{}{
-		"file_id":  fileID,
-		"ocr_text": ocrText,
+		"file_id": fileID,
 	})
 	if _, err := s.jobManager.Enqueue("_system", "sync_ocr_embedding", payload); err != nil {
 		log.Printf("ocr: enqueue embedding for file %d: %v", fileID, err)
@@ -300,7 +312,7 @@ func (s *Server) sttFileTask(_ context.Context, rt *jobs.RunContext) (string, er
 	}
 
 	// STT succeeded: generate and store the embedding for this STT text.
-	s.enqueueSTTEmbedding(p.FileID, result.STTText)
+	s.enqueueSTTEmbedding(p.FileID)
 
 	return fmt.Sprintf("STT for file %d completed: %d chars", p.FileID, len(result.STTText)), nil
 }
@@ -313,28 +325,37 @@ func (s *Server) enqueueSTT(fileID int64) {
 	s.mediaService.EnqueueSTT(fileID)
 }
 
-// syncSTTEmbeddingTask generates a vector embedding for STT text and stores it
-// in vss_files_stt (rowid = file_id). The payload is {"file_id": N, "stt_text": "..."}.
+// syncSTTEmbeddingTask generates a vector embedding for the current STT text
+// and stores it in vss_files_stt (rowid = file_id). The payload contains only
+// {"file_id": N}; reading the text here avoids stale snapshots and keeps full
+// document text out of job_runs and the jobs API.
 func (s *Server) syncSTTEmbeddingTask(_ context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.llm == nil {
 		return "", fmt.Errorf("stt_embedding: no embedding client configured")
 	}
 	var p struct {
-		FileID  int64  `json:"file_id"`
-		STTText string `json:"stt_text"`
+		FileID int64 `json:"file_id"`
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return "", fmt.Errorf("stt_embedding: invalid payload: %w", err)
 	}
-	if p.STTText == "" {
+	if p.FileID <= 0 {
+		return "", fmt.Errorf("stt_embedding: invalid file_id")
+	}
+	var sttText string
+	err := db.QueryRow(`SELECT stt_text FROM files_stt WHERE file_id = ?`, p.FileID).Scan(&sttText)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("load STT text: %w", err)
+	}
+	if sttText == "" {
 		return fmt.Sprintf("Skipped embedding for file %d: empty STT text", p.FileID), nil
 	}
 
 	release := llm.BeginBackendUse(s.llm)
 	defer release()
 
-	text := llm.TruncateForEmbedding(p.STTText)
+	text := llm.TruncateForEmbedding(sttText)
 	vec, err := s.llm.GenerateEmbedding(text)
 	if err != nil {
 		return "", fmt.Errorf("generate STT embedding: %w", err)
@@ -349,11 +370,11 @@ func (s *Server) syncSTTEmbeddingTask(_ context.Context, rt *jobs.RunContext) (s
 	); err != nil {
 		return "", fmt.Errorf("insert STT embedding: %w", err)
 	}
-	return fmt.Sprintf("Indexed STT for file %d (%d chars)", p.FileID, len(p.STTText)), nil
+	return fmt.Sprintf("Indexed STT for file %d (%d chars)", p.FileID, len(sttText)), nil
 }
 
 // enqueueSTTEmbedding enqueues a sync_stt_embedding job for the given file.
-func (s *Server) enqueueSTTEmbedding(fileID int64, sttText string) {
+func (s *Server) enqueueSTTEmbedding(fileID int64) {
 	if s.jobManager == nil {
 		return
 	}
@@ -366,8 +387,7 @@ func (s *Server) enqueueSTTEmbedding(fileID int64, sttText string) {
 		return
 	}
 	payload, _ := json.Marshal(map[string]interface{}{
-		"file_id":  fileID,
-		"stt_text": sttText,
+		"file_id": fileID,
 	})
 	if _, err := s.jobManager.Enqueue("_system", "sync_stt_embedding", payload); err != nil {
 		log.Printf("stt: enqueue embedding for file %d: %v", fileID, err)

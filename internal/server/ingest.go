@@ -490,7 +490,7 @@ func (s *Server) ingestSTTToNoteTask(_ context.Context, rt *jobs.RunContext) (st
 	if err := s.appendNoteText(p.NoteID, result.STTText); err != nil {
 		return "", fmt.Errorf("stt_to_note: append to note %d: %w", p.NoteID, err)
 	}
-	s.enqueueSTTEmbedding(p.FileID, result.STTText)
+	s.enqueueSTTEmbedding(p.FileID)
 
 	if err := s.finalizeIngestNote(ctx, db, p.NoteID, result.STTText, p.DatePrefix, audioNoteTag); err != nil {
 		if errors.Is(err, errIngestNoteMissing) {
@@ -532,7 +532,7 @@ func (s *Server) ingestOCRToNoteTask(_ context.Context, rt *jobs.RunContext) (st
 	if err := s.appendNoteText(p.NoteID, result.OCRText); err != nil {
 		return "", fmt.Errorf("ocr_to_note: append to note %d: %w", p.NoteID, err)
 	}
-	s.enqueueOCREmbedding(p.FileID, result.OCRText)
+	s.enqueueOCREmbedding(p.FileID)
 
 	if err := s.finalizeIngestNote(ctx, db, p.NoteID, result.OCRText, p.DatePrefix, handwrittenNoteTag); err != nil {
 		if errors.Is(err, errIngestNoteMissing) {
@@ -541,5 +541,9 @@ func (s *Server) ingestOCRToNoteTask(_ context.Context, rt *jobs.RunContext) (st
 		return "", fmt.Errorf("ocr_to_note: finalize note %d: %w", p.NoteID, err)
 	}
 
-	return fmt.Sprintf("OCR for file %d appended to note %d: %d chars", p.FileID, p.NoteID, len(result.OCRText)), nil
+	suffix := ""
+	if result.Truncated {
+		suffix = " (truncated)"
+	}
+	return fmt.Sprintf("OCR for file %d appended to note %d: %d chars%s", p.FileID, p.NoteID, len(result.OCRText), suffix), nil
 }

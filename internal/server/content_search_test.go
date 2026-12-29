@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -175,10 +174,7 @@ func TestPlainTextExtractionFeedsAttachmentSemanticIndex(t *testing.T) {
 	if strings.Contains(result, "completed with error") {
 		t.Fatalf("extraction failed: %s", result)
 	}
-	payload, err := json.Marshal(map[string]any{"file_id": rec.ID, "ocr_text": text})
-	if err != nil {
-		t.Fatal(err)
-	}
+	payload := []byte(fmt.Sprintf(`{"file_id":%d}`, rec.ID))
 	if _, err := s.syncOCREmbeddingTask(context.Background(), &jobs.RunContext{DB: s.db.DB, Payload: payload}); err != nil {
 		t.Fatalf("syncOCREmbeddingTask: %v", err)
 	}

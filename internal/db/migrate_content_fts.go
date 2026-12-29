@@ -1,6 +1,12 @@
 package db
 
-import "fmt"
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+)
+
+const attachmentTextTriggerVersion = "mentis_attachment_text_v2"
 
 // ensureContentFTS creates exact-match indexes for note bodies and attachment
 // text. These are separate from notes_fts so existing title/tag indexes keep
@@ -22,6 +28,48 @@ func (d *DB) ensureContentFTS() error {
 		return fmt.Errorf("create content FTS tables: %w", err)
 	}
 
+	// Attachment triggers now retain last good text when an error is recorded.
+	// Replace only missing or legacy definitions; healthy triggers are left
+	// untouched on subsequent opens.
+	attachmentTriggersChanged := false
+	for _, name := range []string{
+		"attachment_text_fts_ocr_ai",
+		"attachment_text_fts_ocr_au",
+		"attachment_text_fts_ocr_ad",
+		"attachment_text_fts_stt_ai",
+		"attachment_text_fts_stt_au",
+		"attachment_text_fts_stt_ad",
+	} {
+		var definition sql.NullString
+		err := d.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?`, name).Scan(&definition)
+		if err == sql.ErrNoRows {
+			attachmentTriggersChanged = true
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect content FTS trigger: %w", err)
+		}
+		if definition.Valid && strings.Contains(definition.String, attachmentTextTriggerVersion) {
+			continue
+		}
+		attachmentTriggersChanged = true
+		if _, err := d.Exec(`DROP TRIGGER IF EXISTS ` + name); err != nil {
+			return fmt.Errorf("drop content FTS trigger: %w", err)
+		}
+	}
+	if attachmentTriggersChanged {
+		if _, err := d.Exec(`
+			DELETE FROM attachment_text_fts
+			WHERE file_id IN (
+				SELECT file_id FROM files_ocr WHERE error IS NOT NULL
+				UNION
+				SELECT file_id FROM files_stt WHERE error IS NOT NULL
+			)
+		`); err != nil {
+			return fmt.Errorf("refresh errored content FTS rows: %w", err)
+		}
+	}
+
 	if _, err := d.Exec(`
 		DELETE FROM note_body_fts WHERE note_id NOT IN (SELECT id FROM notes);
 
@@ -39,27 +87,27 @@ func (d *DB) ensureContentFTS() error {
 		INSERT INTO attachment_text_fts(file_id, content)
 		SELECT f.id,
 		       TRIM(
-		         COALESCE((SELECT ocr_text FROM files_ocr WHERE file_id = f.id AND error IS NULL), '') ||
+		         COALESCE((SELECT ocr_text FROM files_ocr WHERE file_id = f.id), '') ||
 		         ' ' ||
-		         COALESCE((SELECT stt_text FROM files_stt WHERE file_id = f.id AND error IS NULL), '')
+		         COALESCE((SELECT stt_text FROM files_stt WHERE file_id = f.id), '')
 		       )
 		FROM files f
 		WHERE NOT EXISTS (SELECT 1 FROM attachment_text_fts aft WHERE aft.file_id = f.id)
 		  AND (
-		    COALESCE((SELECT ocr_text FROM files_ocr WHERE file_id = f.id AND error IS NULL), '') != '' OR
-		    COALESCE((SELECT stt_text FROM files_stt WHERE file_id = f.id AND error IS NULL), '') != ''
+		    COALESCE((SELECT ocr_text FROM files_ocr WHERE file_id = f.id), '') != '' OR
+		    COALESCE((SELECT stt_text FROM files_stt WHERE file_id = f.id), '') != ''
 		  );
 	`); err != nil {
 		return fmt.Errorf("backfill content FTS tables: %w", err)
 	}
 
 	attachmentRefresh := func(idExpr string) string {
-		return `DELETE FROM attachment_text_fts WHERE file_id = ` + idExpr + `;
+		return `/* ` + attachmentTextTriggerVersion + ` */ DELETE FROM attachment_text_fts WHERE file_id = ` + idExpr + `;
 			INSERT INTO attachment_text_fts(file_id, content)
 			VALUES (` + idExpr + `, TRIM(
-				COALESCE((SELECT ocr_text FROM files_ocr WHERE file_id = ` + idExpr + ` AND error IS NULL), '') ||
+				COALESCE((SELECT ocr_text FROM files_ocr WHERE file_id = ` + idExpr + `), '') ||
 				' ' ||
-				COALESCE((SELECT stt_text FROM files_stt WHERE file_id = ` + idExpr + ` AND error IS NULL), '')
+				COALESCE((SELECT stt_text FROM files_stt WHERE file_id = ` + idExpr + `), '')
 			));`
 	}
 

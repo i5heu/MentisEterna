@@ -186,6 +186,35 @@ func TestCovmediaRunOCRCacheDecryptFailure(t *testing.T) {
 	}
 }
 
+func TestCovmediaRunOCRDirectTextCacheDecryptFailure(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	noteID := covmediaCreateNote(t, svc, "direct text decrypt failure")
+	rec, _, err := svc.CreateAttachment(ctx, noteID, "notes.txt", "text/plain", strings.NewReader("partial text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachePath := svc.Cache.PathFor(rec.ID, rec.CiphertextSHA256)
+	if err := os.WriteFile(cachePath, []byte("garbage ciphertext"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.RunOCRForFile(ctx, rec.ID, nil)
+	if err != nil {
+		t.Fatalf("RunOCRForFile: %v", err)
+	}
+	if !strings.Contains(res.Error, "decrypt") {
+		t.Fatalf("result.Error = %q, want decrypt failure", res.Error)
+	}
+	stored, err := svc.GetOCRResult(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stored.Error, "decrypt") || stored.OCRText != "" {
+		t.Fatalf("stored = %+v, want error without partial text", stored)
+	}
+}
+
 func TestCovmediaRunOCRReplicaFallback(t *testing.T) {
 	svc, store := newTestService(t)
 	ctx := context.Background()
