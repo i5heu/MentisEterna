@@ -16,8 +16,8 @@ import (
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 )
 
-// HTTP-handler tests for notes.go: health, list, create, update, delete,
-// pin, privacy, ancestors, children, history, plugin actions, auto-tags,
+// HTTP-handler tests for the note handler files: health, list, create, update,
+// delete, pin, privacy, ancestors, children, history, plugin actions, auto-tags,
 // and the tag catalog. Error paths are exercised with closed databases and
 // failing stubs — no network, no real LLM.
 

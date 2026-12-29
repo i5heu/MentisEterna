@@ -14,7 +14,11 @@ internal/llm/    — LocalAI embedding client (interface: Embedder)
 internal/mcp/    — MCP JSON-RPC protocol core (transport-agnostic)
 internal/mcptunnel/ — outbound MCP proxy tunnel client (see docs/MCPProxy.md)
 internal/server/ — HTTP handlers, WebAuthn, SPA static serving
-                 (file map: notes.go = note HTTP handlers · tasks.go = job-task
+                 (file map: notes.go = note models + CRUD handlers ·
+                 notes_actions.go = plugin action dispatch · notes_tags.go = tag
+                 persistence + tag/auto-tag endpoints · notes_uploads.go = inline-upload
+                 placeholder resolution · notes_attachments.go = attachment metadata/MIME
+                 helpers · note_types.go = note-type catalog · tasks.go = job-task
                  bridge (VSS/title/backup/OCR/STT/auto-tag tasks + enqueue helpers) ·
                  admin.go = backup/reindex/printer/AI-status/system-stats endpoints ·
                  jobs_api.go = /jobs API · respond.go = writeJSON/writeErr/requireMethod)

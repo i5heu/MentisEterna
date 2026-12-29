@@ -15,8 +15,8 @@ import (
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 )
 
-// Core-helper tests for notes.go: ID parsing, tag persistence, upload
-// placeholder resolution, parent-chain validation, singleton enforcement,
+// Core-helper tests for the note handler files: ID parsing, tag persistence,
+// upload placeholder resolution, parent-chain validation, singleton enforcement,
 // and action-result ID extraction. These helpers carry the tree-integrity
 // and privacy-adjacent invariants of the whole package.
 
