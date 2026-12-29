@@ -198,247 +198,20 @@
             </details>
 
             <!-- ==================== Article viewer ==================== -->
-            <div
+            <RssArticleModal
                 v-if="activeItemId"
-                class="rss-modal-overlay"
-                @click.self="closeArticle"
-            >
-                <div class="rss-modal" role="dialog" aria-modal="true">
-                    <div class="rss-modal-head">
-                        <h3 class="rss-modal-title">
-                            {{ modalHeadline || "(untitled)" }}
-                        </h3>
-                        <a
-                            v-if="activeHref"
-                            class="btn-ghost btn-sm"
-                            :href="activeHref"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            >Original ↗</a
-                        >
-                        <button
-                            class="btn-ghost btn-sm"
-                            @click="closeArticle"
-                        >
-                            Close
-                        </button>
-                    </div>
-                    <p
-                        v-if="modalHeadline && modalHeadline !== modalMeta?.title"
-                        class="rss-modal-original-title"
-                        title="The feed's original clickbait title — the headline above is the LLM's factual rewrite"
-                    >
-                        original: {{ modalMeta?.title }}
-                    </p>
-
-                    <div v-if="modalMeta" class="rss-modal-meta">
-                        <span class="rss-chip">{{
-                            modalMeta.feed_name || "unknown feed"
-                        }}</span>
-                        <span v-if="modalMeta.author" class="rss-chip">{{
-                            modalMeta.author
-                        }}</span>
-                        <span v-if="publishedLabel" class="rss-chip">{{
-                            publishedLabel
-                        }}</span>
-                        <span
-                            v-if="modalMeta.evaluated"
-                            class="rss-chip rss-chip-quality"
-                            title="LLM evaluation points: 10 × (weights × significance, personal relevance, positivity, humans-affected) − rule penalties"
-                            >★ {{ evalPoints }}/10</span
-                        >
-                        <span
-                            v-if="modalMeta.evaluated"
-                            class="rss-chip"
-                            title="Global significance of the event (0.0–1.0)"
-                            >significance {{ evalNum("significance") }}</span
-                        >
-                        <span
-                            v-if="modalMeta.evaluated"
-                            class="rss-chip"
-                            title="0.0 = positive · 0.5 = neutral · 1.0 = negative for humanity"
-                            >negativity {{ evalNum("negativity") }}</span
-                        >
-                        <span
-                            v-if="modalMeta.evaluated"
-                            class="rss-chip"
-                            title="How relevant the article is for you (Germany/EU + personal context in the prompt)"
-                            >relevance {{ evalNum("personal_relevance") }}</span
-                        >
-                        <span
-                            v-if="modalMeta.category"
-                            class="rss-chip"
-                            >{{ modalMeta.category }}</span
-                        >
-                        <span
-                            v-if="modalMeta.quality"
-                            class="rss-chip"
-                            :title="`LLM quality rating: ${modalMeta.quality}/10`"
-                            >Q{{ modalMeta.quality }}</span
-                        >
-                        <span
-                            v-if="modalMeta.penalty_score > 0"
-                            class="rss-chip rss-chip-penalty"
-                            >−{{ modalMeta.penalty_score }}</span
-                        >
-                        <span
-                            v-if="modalMeta.banned"
-                            class="rss-chip rss-chip-warn"
-                            >banned</span
-                        >
-                    </div>
-
-                    <p v-if="evaluatedHumans" class="rss-modal-meta-detail">
-                        {{ evaluatedHumans }}
-                    </p>
-                    <p
-                        v-if="article && article.classify_error && article.classify_status === 'done'"
-                        class="rss-modal-meta-detail rss-hint"
-                    >
-                        ⚠ evaluation notes: {{ article.classify_error }}
-                    </p>
-
-                    <!-- Telegraph F/O/Q summary — the one and only summary.
-                         No digest yet: queue/error states explain what to do. -->
-                    <div
-                        v-if="article && article.structured_summary"
-                        class="rss-modal-digest"
-                    >
-                        <div
-                            v-for="sec in articleDigest"
-                            :key="sec.title"
-                            class="rss-modal-digest-sec"
-                        >
-                            <h5>{{ sec.title }}</h5>
-                            <p
-                                v-for="(line, i) in sec.lines"
-                                :key="i"
-                                class="rss-modal-digest-line"
-                            >
-                                {{ line }}
-                            </p>
-                        </div>
-                    </div>
-                    <p
-                        v-else-if="article && article.summary_status === 'pending'"
-                        class="rss-modal-hint"
-                    >
-                        ⏳ Summary queued — it appears here when the
-                        summarization job finishes.
-                    </p>
-                    <p
-                        v-else-if="article"
-                        class="rss-modal-hint"
-                    >
-                        No summary yet — “Summarize” generates one.
-                    </p>
-                    <p
-                        v-if="article && article.summary_status === 'error'"
-                        class="rss-modal-hint rss-error"
-                        :title="article.summary_error || ''"
-                    >
-                        ⚠ summarization failed — retry with “Summarize”.
-                    </p>
-
-                    <div class="rss-modal-body">
-                        <p v-if="articleLoading" class="rss-modal-hint">
-                            Loading article content…
-                        </p>
-                        <p v-else-if="articleError" class="rss-error">
-                            {{ articleError }}
-                        </p>
-                        <template v-else-if="article">
-                            <pre
-                                v-if="article.content"
-                                class="rss-modal-content"
-                                >{{ article.content }}</pre
-                            >
-                            <p v-else class="rss-modal-hint">
-                                No article text was stored for this item<span
-                                    v-if="activeHref"
-                                >
-                                    —
-                                    <a
-                                        :href="activeHref"
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        >open the original</a
-                                    ></span
-                                >.
-                            </p>
-                            <p
-                                v-if="article.content_source === 'feed'"
-                                class="rss-modal-hint"
-                            >
-                                Showing the feed-provided snippet; the full
-                                page could not be extracted.
-                            </p>
-                        </template>
-                    </div>
-
-                    <div
-                        v-if="activeItem"
-                        class="rss-modal-actions"
-                    >
-                        <button
-                            class="btn-ghost btn-sm"
-                            :disabled="busy"
-                            @click="set_item_state(activeItem, 'starred')"
-                        >
-                            {{ activeItem.state === "starred" ? "★" : "☆" }}
-                            Star
-                        </button>
-                        <button
-                            class="btn-ghost btn-sm"
-                            :disabled="busy"
-                            @click="
-                                set_item_state(
-                                    activeItem,
-                                    activeItem.state === 'read' ? 'new' : 'read',
-                                )
-                            "
-                        >
-                            {{
-                                activeItem.state === "read"
-                                    ? "Mark unread"
-                                    : "Mark read"
-                            }}
-                        </button>
-                        <button
-                            class="btn-ghost btn-sm"
-                            :disabled="busy"
-                            @click="saveAsNote(activeItem)"
-                            :title="
-                                activeItem.saved_note_id
-                                    ? 'Already saved as a note'
-                                    : 'Save this article as a real child note'
-                            "
-                        >
-                            {{ activeItem.saved_note_id ? "Saved" : "Save as Note" }}
-                        </button>
-                        <button
-                            class="btn-ghost btn-sm"
-                            :disabled="busy"
-                            @click="reclassify(activeItem)"
-                            title="Re-run the LLM significance evaluation"
-                        >
-                            Re-evaluate
-                        </button>
-                        <button
-                            class="btn-ghost btn-sm"
-                            :disabled="busy || summarizing"
-                            :title="
-                                article && article.summary_status === 'done'
-                                    ? 'Re-run the LLM summarizer on this article'
-                                    : 'Run the built-in LLM summarizer on this article (telegraph F/O/Q lines)'
-                            "
-                            @click="summarizeArticle(activeItem)"
-                        >
-                            {{ summarizing ? "Summarizing…" : "Summarize" }}
-                        </button>
-                    </div>
-                </div>
-            </div>
+                :item="activeItem"
+                :article="article"
+                :loading="articleLoading"
+                :error="articleError"
+                :busy="busy"
+                :summarizing="summarizing"
+                @close="closeArticle"
+                @mark="set_item_state(activeItem, $event)"
+                @reclassify="reclassify(activeItem)"
+                @save="saveAsNote(activeItem)"
+                @summarize="summarizeArticle(activeItem)"
+            />
         </template>
 
         <!-- ==================== Editor ==================== -->
@@ -659,20 +432,13 @@ weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10</pre>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { fetchNote } from "../../api.js";
+import { fetchNote, pluginActionV2 } from "../../api.js";
 import { onJobChanged, onPluginProgress } from "../../liveEvents.js";
-import {
-    digestSections,
-    evaluationHumansLine,
-    formatEval,
-    formatPoints,
-    headline as itemHeadline,
-    publishedLabel as formatPublished,
-    filterItems,
-    sortItems,
-} from "./timeline.js";
+import { filterItems, sortItems } from "./timeline.js";
 import RssItemCard from "./RssItemCard.vue";
-import { isInsecureFeedURL, itemHref } from "./url.js";
+import RssArticleModal from "./RssArticleModal.vue";
+import { isInsecureFeedURL } from "./url.js";
+import { useRssArticle } from "./useRssArticle.js";
 
 const props = defineProps({
     note: { type: Object, default: null },
@@ -731,89 +497,38 @@ const filteredItems = computed(() =>
 // newest.
 const displayItems = computed(() => sortItems(filteredItems.value, sortMode.value));
 
-// --- Article viewer: extracted content, fetched on demand via get_item ---
-// The view payload deliberately omits item content (it would dwarf the
-// response); the modal loads it when an article is opened.
-const activeItemId = ref(0);
-const article = ref(null);
-const articleLoading = ref(false);
-const articleError = ref("");
-let openSeq = 0;
-
-const activeItem = computed(() => {
-    const id = activeItemId.value;
-    if (!id || !view.value) return null;
-    return (
-        (view.value.items || []).find((it) => it.id === id) ||
-        (view.value.rejected || []).find((it) => it.id === id) ||
-        null
-    );
+// --- Article viewer workflow ---
+const {
+    activeItemId,
+    article,
+    articleLoading,
+    articleError,
+    activeItem,
+    summarizing,
+    openArticle,
+    closeArticle,
+    summarizeArticle,
+    set_item_state,
+    reclassify,
+    saveAsNote,
+} = useRssArticle({
+    token: computed(() => props.token),
+    noteId: () => props.note?.id,
+    view,
+    actionError,
+    actionInfo,
+    runAction: (...args) => runAction(...args),
+    refreshView: () => refreshView(),
+    pluginActionV2,
+    onSelectNote: (id) => emit("selectNote", id),
 });
-
-// The modal's external link is feed-supplied: only an absolute http(s) URL
-// may become a href (url.js) — a javascript: link renders link-less.
-const activeHref = computed(() => itemHref(activeItem.value));
-
-// Article detail once loaded; falls back to the live list item while loading,
-// so the modal can render its header immediately.
-const modalMeta = computed(() => article.value ?? activeItem.value);
-
-// The modal headline: the summarizer's factual rewrite when stored, else the
-// feed's original title (timeline.js headline — same resolution as the card).
-const modalHeadline = computed(() => itemHeadline(modalMeta.value));
 
 // The reader's effective summarize relevance bar (`summarize_min_points:`
 // body rule; 0 = gate off). Drives the card's pending-summary spinner.
 const summarizeGate = computed(() => Number(view.value?.summarize_min_points ?? 0));
 
-const publishedLabel = computed(() => formatPublished(modalMeta.value?.published_at));
-
-// --- Evaluation display helpers (modal) ---
-
-const evalPoints = computed(() => formatPoints(modalMeta.value));
-
-const evalNum = (field) => formatEval(modalMeta.value, field);
-
-const evaluatedHumans = computed(() => evaluationHumansLine(modalMeta.value));
-
-// The three telegraph F/O/Q sections of the loaded article's structured
-// summary (empty when none stored yet).
-const articleDigest = computed(() => digestSections(article.value?.structured_summary));
-
-// If the item leaves the view lists (e.g. purged by retention after a
-// refresh), close the modal — its footer actions would otherwise dangle.
-watch(activeItem, (it) => {
-    if (!it && activeItemId.value) closeArticle();
-});
-
-async function openArticle(item) {
-    const seq = ++openSeq;
-    activeItemId.value = item.id;
-    article.value = null;
-    articleError.value = "";
-    articleLoading.value = true;
-    try {
-        const { pluginActionV2 } = await import("../../api.js");
-        const res = await pluginActionV2(
-            props.token,
-            props.note.id,
-            "get_item",
-            { item_id: item.id },
-        );
-        if (seq === openSeq) article.value = res;
-    } catch (e) {
-        if (seq === openSeq) articleError.value = e?.message || String(e);
-    } finally {
-        if (seq === openSeq) articleLoading.value = false;
-    }
-}
-
-function closeArticle() {
-    activeItemId.value = 0;
-    article.value = null;
-    articleError.value = "";
-}
-
+// Keep Escape handling here so edit-mode switches preserve the existing
+// listener lifecycle rather than tying it to the modal child's mount state.
 function onArticleKeydown(e) {
     if (e.key === "Escape") closeArticle();
 }
@@ -1129,33 +844,6 @@ async function summarizeMissing() {
     );
 }
 
-// Per-article summarization (from the article modal): synchronous, updates
-// the open modal so the digest appears immediately.
-const summarizing = ref(false);
-async function summarizeArticle(item) {
-    summarizing.value = true;
-    actionError.value = "";
-    try {
-        const { pluginActionV2 } = await import("../../api.js");
-        const res = await pluginActionV2(props.token, props.note.id, "summarize_item", {
-            item_id: item.id,
-        });
-        if (article.value && String(article.value.item_id) === String(item.id)) {
-            article.value = {
-                ...article.value,
-                structured_summary: res.structured_summary ?? null,
-                summary_status: "done",
-                summary_error: "",
-            };
-        }
-        await refreshView();
-    } catch (e) {
-        actionError.value = e?.message || String(e);
-    } finally {
-        summarizing.value = false;
-    }
-}
-
 // Re-evaluate ALL: full re-run over every article — overwrites existing
 // scores and costs one LLM call per article, hence the warning confirm.
 async function reclassifyAll() {
@@ -1172,34 +860,6 @@ async function reclassifyAll() {
     });
     if (!res) return;
     startWaiting(`Re-evaluating ${res.reset ?? 0} articles…`);
-}
-
-async function set_item_state(item, state) {
-    const res = await runAction("set_item_state", {
-        item_id: item.id,
-        state,
-    });
-    if (!res) return;
-    item.state = state;
-    await refreshView();
-}
-
-async function reclassify(item) {
-    actionInfo.value = "Re-evaluating…";
-    const res = await runAction("reclassify", { item_id: item.id });
-    if (!res) return;
-    actionInfo.value = `Evaluated: ${Number(res.points ?? 0).toFixed(1)}/10 points (significance ${Number(res.significance ?? 0).toFixed(2)})`;
-    await refreshView();
-}
-
-async function saveAsNote(item) {
-    const res = await runAction("save_as_note", { item_id: item.id });
-    if (!res) return;
-    actionInfo.value = "Saved as note";
-    await refreshView();
-    if (res.note_id) {
-        emit("selectNote", res.note_id);
-    }
 }
 
 function feedChipClass(f) {
@@ -1219,348 +879,4 @@ function feedChipTitle(f) {
 }
 </script>
 
-<style scoped>
-.rss-reader {
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-}
-
-.rss-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    justify-content: space-between;
-    align-items: center;
-}
-
-.rss-toolbar-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    align-items: center;
-}
-
-.rss-select {
-    padding: 0.25rem 0.4rem;
-    font-size: 0.85rem;
-}
-
-.rss-error {
-    color: #d9534f;
-    font-size: 0.9rem;
-    margin: 0;
-}
-
-.rss-info {
-    color: var(--font-color-secondary);
-    font-size: 0.85rem;
-    margin: 0;
-}
-
-/* --- Evaluation progress bar (streamed per item via plugin.progress ws
-   messages) --- */
-.rss-progressbar {
-    position: relative;
-    height: 1.15rem;
-    border: 1px solid var(--border-color, #143c46);
-    border-radius: 2px;
-    background: rgba(63, 224, 207, 0.12);
-    overflow: hidden;
-}
-
-.rss-progressfill {
-    height: 100%;
-    background: var(--accent-teal, #3fe0cf);
-    transition: width 0.4s ease;
-}
-
-.rss-progresstext {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 0.72rem;
-    letter-spacing: 0.02em;
-    color: var(--font-color, #cbe8dc);
-    mix-blend-mode: difference;
-}
-
-.rss-meta,
-.rss-feeds {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-}
-
-.rss-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    font-size: 0.78rem;
-    padding: 0.15rem 0.5rem;
-    border-radius: 2px;
-    background: rgba(63, 224, 207, 0.1);
-    color: var(--font-color-secondary);
-    cursor: default;
-}
-
-.rss-chip-warn {
-    background: rgba(217, 83, 79, 0.15);
-}
-
-.rss-chip-feed-error {
-    background: rgba(217, 83, 79, 0.25);
-}
-
-.rss-chip-feed-off {
-    opacity: 0.6;
-}
-
-.rss-empty {
-    font-size: 0.9rem;
-    color: var(--font-color-secondary);
-    font-style: italic;
-    padding: 1rem 0;
-}
-
-.rss-items {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-}
-
-.rss-rejected summary {
-    cursor: pointer;
-    color: var(--font-color-secondary);
-    font-size: 0.85rem;
-    margin: 0.5rem 0;
-}
-
-.rss-rejected .rss-items {
-    margin-top: 0.5rem;
-    opacity: 0.8;
-}
-
-/* --- Editor --- */
-.rss-editor {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-}
-
-.rss-editor-section h4 {
-    margin: 0 0 0.3rem 0;
-    font-size: 1rem;
-}
-
-.rss-feed-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    align-items: center;
-    margin-bottom: 0.4rem;
-}
-
-/* Plain-http feed warning chip (no transport integrity — see url.js). */
-.rss-feed-warn {
-    font-size: 0.72rem;
-    padding: 0.05rem 0.45rem;
-    border-radius: 2px;
-    color: #f0ad4e;
-    background: rgba(240, 173, 78, 0.22);
-    white-space: nowrap;
-    cursor: default;
-}
-
-.rss-input {
-    padding: 0.3rem 0.45rem;
-    font-size: 0.9rem;
-}
-
-.rss-input-url {
-    flex: 2 1 260px;
-    min-width: 200px;
-}
-
-.rss-input-name {
-    flex: 1 1 140px;
-}
-
-.rss-check {
-    display: inline-flex;
-    gap: 0.3rem;
-    align-items: center;
-    font-size: 0.85rem;
-    color: var(--font-color-secondary);
-}
-
-.rss-eval-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    margin-bottom: 0.2rem;
-}
-
-.rss-hint {
-    font-size: 0.83rem;
-    color: var(--font-color-secondary);
-    margin: 0.2rem 0 0.5rem 0;
-}
-
-.rss-hint-code {
-    white-space: pre;
-    font-family: var(--font-mono, monospace);
-    background: rgba(63, 224, 207, 0.08);
-    padding: 0.5rem;
-    border-radius: 3px;
-    font-size: 0.78rem;
-}
-
-.rss-settings-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-    gap: 0.6rem;
-}
-
-.rss-settings-grid label {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    font-size: 0.83rem;
-    color: var(--font-color-secondary);
-}
-
-/* --- Article viewer modal ---
-   Dark-mode only: this app has a single dark theme (App.vue :root,
-   color-scheme: dark) — use its surface tokens, never light fallbacks
-   (there is no --bg-color variable at all). */
-.rss-modal-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.6);
-    z-index: 2050;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 1.5rem;
-}
-
-.rss-modal {
-    background: var(--panel-bg, #041019);
-    color: var(--font-color, #cbe8dc);
-    border: 1px solid var(--border-color, #143c46);
-    border-radius: 3px;
-    width: min(760px, 100%);
-    max-height: min(86vh, 100%);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    box-shadow: 0 12px 40px var(--shadow-color, rgba(0, 0, 0, 0.6));
-}
-
-.rss-modal-head {
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-    padding: 0.8rem 1rem 0.4rem;
-}
-
-.rss-modal-title {
-    margin: 0;
-    font-size: 1.12rem;
-    flex: 1;
-}
-
-/* The feed's original (clickbait) title under the LLM's factual headline. */
-.rss-modal-original-title {
-    margin: 0;
-    padding: 0 1rem 0.2rem;
-    font-size: 0.8rem;
-    color: var(--font-color-secondary);
-    overflow-wrap: anywhere;
-}
-
-.rss-modal-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.3rem;
-    padding: 0 1rem 0.6rem;
-    border-bottom: 1px solid var(--border-color, #143c46);
-}
-
-.rss-chip-quality {
-    background: rgba(92, 184, 92, 0.18);
-}
-
-.rss-chip-penalty {
-    background: rgba(240, 173, 78, 0.22);
-}
-
-/* --- Telegraph F/O/Q digest in the article modal --- */
-.rss-modal-digest {
-    margin: 0.8rem 1rem 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    border-left: 3px solid var(--accent-teal, #3fe0cf);
-    padding: 0.35rem 0.8rem;
-}
-
-.rss-modal-digest-sec h5 {
-    margin: 0 0 0.15rem;
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--accent-teal, var(--font-color-secondary));
-}
-
-.rss-modal-digest-line {
-    margin: 0.1rem 0;
-    font-size: 0.9rem;
-    line-height: 1.4;
-    white-space: pre-wrap;
-}
-
-.rss-modal-meta-detail {
-    margin: 0.35rem 1rem 0;
-    font-size: 0.85rem;
-    color: var(--font-color-secondary);
-}
-
-.rss-modal-body {
-    flex: 1;
-    overflow-y: auto;
-    padding: 0.85rem 1rem;
-}
-
-.rss-modal-content {
-    margin: 0;
-    white-space: pre-wrap;
-    overflow-wrap: break-word;
-    font-family: inherit;
-    font-size: 0.95rem;
-    line-height: 1.6;
-    color: var(--font-color, #cbe8dc);
-}
-
-.rss-modal-hint a,
-.rss-modal-body a {
-    color: var(--accent-teal, #3fe0cf);
-}
-
-.rss-modal-hint {
-    font-size: 0.88rem;
-    font-style: italic;
-    color: var(--font-color-secondary);
-}
-
-.rss-modal-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    padding: 0.6rem 1rem;
-    border-top: 1px solid var(--border-color, #143c46);
-}
-</style>
+<style scoped src="./RssNoteType.css"></style>

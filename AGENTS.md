@@ -317,6 +317,13 @@ The `rss` note type puts the whole subsystem in one note (see
   stored content on demand (extracted `full_content` preferred, else the
   feed snippet), and the reader's card title / "Read" button opens a modal
   showing it.
+- **Frontend modules**: `RssNoteType.vue` owns the reader, settings, and
+  job/progress wiring; `RssArticleModal.vue` renders the article detail and
+  digest; `useRssArticle.js` owns on-demand loading, stale-open sequencing,
+  and the actions shared by cards and the modal (API collaborators are
+  injected; `__tests__/useRssArticle.test.js` pins the workflow). Both Vue
+  components import `RssNoteType.css` as scoped styles so the modal's inner
+  elements retain the reader's styling.
 - One cron job (`rss/refresh_feeds`, `@every 15m`): nil payload refreshes
   due feeds of all readers; payload `{"note_id":N,"force":true}` (from the
   refresh action) force-refreshes one reader. While the evaluation drain
@@ -615,10 +622,14 @@ frontend/src/note-types/
 │   ├── normalize.js                     # Server-payload normalization
 │   └── index.js
 ├── rss/
-│   ├── RssNoteType.vue                  # Reader UI (progress, filters, article modal)
+│   ├── RssNoteType.vue                  # Reader shell: filters, settings, job/progress wiring
+│   ├── RssArticleModal.vue              # Article detail/digest modal
+│   ├── useRssArticle.js                 # Article loading + shared card/modal actions (unit-tested)
+│   ├── RssNoteType.css                  # Scoped reader + modal styles
 │   ├── timeline.js                      # Pure filter/sort/format logic (unit-tested) —
 │   │                                    #   same pattern as gridfinity/dashboard.js
 │   ├── RssItemCard.vue                  # one timeline card
+│   ├── url.js                           # feed/item URL trust boundary (unit-tested)
 │   └── index.js
 ├── mastodon/
 │   ├── MastodonNoteType.vue             # Settings (instance; OAuth login opens
