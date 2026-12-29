@@ -601,6 +601,11 @@ frontend/src/note-types/
 │   ├── shared.js                        # Normalization + rating helpers (unit-tested)
 │   ├── RecipeOverviewNoteType.css       # Scoped dashboard styles
 │   └── index.js
+├── taskoverview/
+│   ├── TaskOverviewNoteType.vue         # Dashboard template + config/RPC/event wiring
+│   ├── taskScoring.js                   # Pure config/scoring/date/format helpers (unit-tested)
+│   ├── TaskOverviewNoteType.css         # Scoped dashboard styles
+│   └── index.js
 ├── example/
 │   ├── ChecklistNoteType.vue            # Checklist editor
 │   └── index.js

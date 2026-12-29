@@ -168,7 +168,7 @@
                             class="force-badge"
                             :class="'force-' + reason"
                         >
-                            {{ forceReasonLabel(reason) }}
+                            {{ forceReasonLabel(reason, localUrgentDueDays) }}
                         </span>
                     </div>
                     <div class="score-breakdown">
@@ -264,7 +264,7 @@
                             class="force-badge"
                             :class="'force-' + reason"
                         >
-                            {{ forceReasonLabel(reason) }}
+                            {{ forceReasonLabel(reason, localUrgentDueDays) }}
                         </span>
                     </div>
                     <div v-if="t.status !== 'done'" class="daily-quick-actions">
@@ -375,7 +375,7 @@
                                 class="force-badge"
                                 :class="'force-' + reason"
                             >
-                                {{ forceReasonLabel(reason) }}
+                                {{ forceReasonLabel(reason, localUrgentDueDays) }}
                             </span>
                         </span>
                         <span
@@ -442,6 +442,15 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { usePluginAction } from "../shared/usePluginAction.js";
 import { useTaskEventBus } from "../shared/useTaskEventBus.js";
+import {
+    forceReasonLabel,
+    formatHistoryDate,
+    formatScore,
+    normalizeTaskOverviewConfig,
+    scoreOpenTasks,
+    signedNumber,
+    subtaskPercent,
+} from "./taskScoring.js";
 
 const props = defineProps({
     note: { type: Object, default: null },
@@ -508,18 +517,22 @@ function hydrateFromProp() {
     hydrating = false;
 }
 
+function normalizedLocalConfig() {
+    return normalizeTaskOverviewConfig({
+        daily_task_count: localDailyTaskCount.value,
+        urgent_due_days: localUrgentDueDays.value,
+        priority_weight: localPriorityWeight.value,
+        due_urgency_weight: localDueUrgencyWeight.value,
+        difficulty_weight: localDifficultyWeight.value,
+        fun_weight: localFunWeight.value,
+        time_estimation_weight: localTimeEstimationWeight.value,
+        fun_time_weight: localFunTimeWeight.value,
+    });
+}
+
 function emitConfig() {
     if (hydrating) return;
-    emit("update:customData", {
-        daily_task_count: clampNumber(localDailyTaskCount.value, 1, 50, 3),
-        urgent_due_days: clampNumber(localUrgentDueDays.value, 0, 30, 3),
-        priority_weight: numberOr(localPriorityWeight.value, 4),
-        due_urgency_weight: numberOr(localDueUrgencyWeight.value, 6),
-        difficulty_weight: numberOr(localDifficultyWeight.value, -1),
-        fun_weight: numberOr(localFunWeight.value, 0.75),
-        time_estimation_weight: numberOr(localTimeEstimationWeight.value, -0.5),
-        fun_time_weight: numberOr(localFunTimeWeight.value, 0.1),
-    });
+    emit("update:customData", normalizedLocalConfig());
 }
 
 watch(() => props.note?.id, hydrateFromProp, { immediate: true });
@@ -546,16 +559,7 @@ watch(
     emitConfig,
 );
 
-const effectiveConfig = computed(() => ({
-    daily_task_count: clampNumber(localDailyTaskCount.value, 1, 50, 3),
-    urgent_due_days: clampNumber(localUrgentDueDays.value, 0, 30, 3),
-    priority_weight: numberOr(localPriorityWeight.value, 4),
-    due_urgency_weight: numberOr(localDueUrgencyWeight.value, 6),
-    difficulty_weight: numberOr(localDifficultyWeight.value, -1),
-    fun_weight: numberOr(localFunWeight.value, 0.75),
-    time_estimation_weight: numberOr(localTimeEstimationWeight.value, -0.5),
-    fun_time_weight: numberOr(localFunTimeWeight.value, 0.1),
-}));
+const effectiveConfig = computed(() => normalizedLocalConfig());
 
 // Filters
 const filterStatus = ref("");
@@ -623,201 +627,6 @@ const historyOpen = ref(false);
 
 function scoreValue(noteId) {
     return scoreById.value[noteId]?.generation_score ?? -1000000;
-}
-
-function numberOr(value, fallback) {
-    return Number.isFinite(Number(value)) ? Number(value) : fallback;
-}
-
-function clampNumber(value, min, max, fallback) {
-    const numeric = numberOr(value, fallback);
-    return Math.min(max, Math.max(min, numeric));
-}
-
-function parseTimeToMinutes(value) {
-    const s = String(value || "").trim();
-    if (!s) return 0;
-
-    let remaining = s;
-    let total = 0;
-
-    const dayMatch = remaining.match(/^(\d+)d/i);
-    if (dayMatch) {
-        total += Number(dayMatch[1]) * 8 * 60;
-        remaining = remaining.slice(dayMatch[0].length);
-    }
-
-    const hourMatch = remaining.match(/^(\d+)h/i);
-    if (hourMatch) {
-        total += Number(hourMatch[1]) * 60;
-        remaining = remaining.slice(hourMatch[0].length);
-    }
-
-    const minuteMatch = remaining.match(/^(\d+)m/i);
-    if (minuteMatch) {
-        total += Number(minuteMatch[1]);
-    }
-
-    return total;
-}
-
-function computeDueInDays(dueDate) {
-    if (!dueDate) return null;
-    const due = new Date(`${dueDate}T00:00:00Z`);
-    if (Number.isNaN(due.getTime())) return null;
-    const now = new Date();
-    const startOfToday = Date.UTC(
-        now.getUTCFullYear(),
-        now.getUTCMonth(),
-        now.getUTCDate(),
-    );
-    return Math.round((due.getTime() - startOfToday) / 86400000);
-}
-
-function computeDueUrgencyUnits(config, dueInDays) {
-    if (dueInDays == null) return 0;
-    if (dueInDays > config.urgent_due_days) return 0;
-    return config.urgent_due_days + 1 - dueInDays;
-}
-
-function forcedReasons(task, config, dueInDays) {
-    const reasons = [];
-    if (dueInDays != null && dueInDays <= config.urgent_due_days) {
-        reasons.push("due_soon");
-    }
-    if (
-        task.status === "in_progress" &&
-        !task.pending_does_not_force_daily_inclusion
-    ) {
-        reasons.push("pending");
-    }
-    return reasons;
-}
-
-function generationForceRank(task) {
-    const reasons = task.generation_forced_reasons || [];
-    if (reasons.includes("due_soon")) return 2;
-    if (reasons.includes("pending")) return 1;
-    return 0;
-}
-
-function scoreOpenTasks(tasks, config) {
-    return (tasks || [])
-        .filter((task) => task.status !== "done")
-        .map((task) => {
-            const estimatedHours = parseTimeToMinutes(task.time_estimation) / 60;
-            const dueInDays = computeDueInDays(task.due_date);
-            const generation_forced_reasons = forcedReasons(
-                task,
-                config,
-                dueInDays,
-            );
-            const generation_score_breakdown = {
-                due_urgency:
-                    computeDueUrgencyUnits(config, dueInDays) *
-                    config.due_urgency_weight,
-                priority: (task.priority || 0) * config.priority_weight,
-                difficulty: (task.difficulty || 0) * config.difficulty_weight,
-                fun: (task.fun || 0) * config.fun_weight,
-                time_estimation:
-                    estimatedHours * config.time_estimation_weight,
-                fun_time: estimatedHours * (task.fun || 0) * config.fun_time_weight,
-                estimated_hours: estimatedHours,
-                total: 0,
-            };
-            generation_score_breakdown.total =
-                generation_score_breakdown.due_urgency +
-                generation_score_breakdown.priority +
-                generation_score_breakdown.difficulty +
-                generation_score_breakdown.fun +
-                generation_score_breakdown.time_estimation +
-                generation_score_breakdown.fun_time;
-
-            return {
-                ...task,
-                due_in_days: dueInDays,
-                generation_forced_reasons,
-                generation_score_breakdown,
-                generation_score: generation_score_breakdown.total,
-            };
-        })
-        .sort((a, b) => {
-            const rankDiff = generationForceRank(b) - generationForceRank(a);
-            if (rankDiff !== 0) return rankDiff;
-            if (a.generation_score !== b.generation_score) {
-                return b.generation_score - a.generation_score;
-            }
-            const dueA = a.due_in_days == null ? Number.MAX_SAFE_INTEGER : a.due_in_days;
-            const dueB = b.due_in_days == null ? Number.MAX_SAFE_INTEGER : b.due_in_days;
-            if (dueA !== dueB) return dueA - dueB;
-            if ((a.priority || 0) !== (b.priority || 0)) {
-                return (b.priority || 0) - (a.priority || 0);
-            }
-            return (a.note_id || 0) - (b.note_id || 0);
-        });
-}
-
-function formatHistoryDate(isoStr) {
-    if (!isoStr) return "";
-    try {
-        const d = new Date(isoStr + (isoStr.includes("Z") ? "" : "Z"));
-        const now = new Date();
-        const today = now.toISOString().slice(0, 10);
-        const datePart = isoStr.slice(0, 10);
-        const timePart = d.toLocaleTimeString(undefined, {
-            hour: "2-digit",
-            minute: "2-digit",
-            timeZone: "UTC",
-        });
-
-        const fmt = d.toLocaleDateString(undefined, {
-            weekday: "short",
-            month: "short",
-            day: "numeric",
-            timeZone: "UTC",
-        });
-
-        if (datePart === today) return `Today ${timePart} (${fmt})`;
-
-        const yesterday = new Date(now);
-        yesterday.setDate(yesterday.getDate() - 1);
-        if (datePart === yesterday.toISOString().slice(0, 10)) {
-            return `Yesterday ${timePart} (${fmt})`;
-        }
-
-        return `${fmt} ${timePart}`;
-    } catch {
-        return isoStr;
-    }
-}
-
-function forceReasonLabel(reason) {
-    switch (reason) {
-        case "due_soon":
-            return `Due ≤ ${localUrgentDueDays.value}d`;
-        case "pending":
-            return "Pending";
-        default:
-            return reason;
-    }
-}
-
-function signedNumber(value) {
-    const numeric = Number(value || 0);
-    return `${numeric >= 0 ? "+" : ""}${formatScore(numeric)}`;
-}
-
-function formatScore(value) {
-    const numeric = Number(value || 0);
-    return numeric.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
-}
-
-function subtaskPercent(task) {
-    if (!task.subtasks_total) return "0%";
-    return (
-        Math.round(((task.subtasks_done || 0) / task.subtasks_total) * 100) +
-        "%"
-    );
 }
 
 async function generateDailyTasks() {
@@ -898,503 +707,7 @@ onBeforeUnmount(() => {
 });
 </script>
 
-<style scoped>
-.overview-dashboard {
-    display: flex;
-    flex-direction: column;
-    gap: 1.25rem;
-}
-
-.stats-row {
-    display: flex;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-}
-
-.stat-card {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    padding: 0.75rem 1.25rem;
-    border-radius: 3px;
-    background: var(--raised-bg);
-    border: 1px solid var(--border-color);
-    min-width: 5rem;
-}
-
-.stat-number {
-    font-size: 1.5rem;
-    font-weight: 700;
-    color: var(--font-color);
-}
-
-.stat-label {
-    font-size: 0.75rem;
-    color: var(--font-color-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-}
-
-.stat-todo {
-    border-left: 3px solid #e8e8e8;
-}
-
-.stat-progress {
-    border-left: 3px solid #22c55e;
-}
-
-.stat-done {
-    border-left: 3px solid #3b82f6;
-}
-
-.stat-overdue {
-    border-left: 3px solid var(--heading-color);
-}
-
-.averages {
-    display: flex;
-    gap: 1.5rem;
-    flex-wrap: wrap;
-    font-size: 0.8rem;
-    color: var(--font-color-secondary);
-}
-
-.section {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-}
-
-.section h4 {
-    font-size: 1rem;
-    margin: 0;
-    color: var(--font-color);
-}
-
-.section-header-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 0.75rem;
-    align-items: center;
-}
-
-.config-section-card {
-    padding: 0.9rem;
-    border-radius: 3px;
-    border: 1px solid var(--border-color);
-    background: var(--raised-bg);
-}
-
-.config-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-    gap: 0.75rem;
-}
-
-.config-field {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    font-size: 0.85rem;
-    color: var(--font-color-secondary);
-}
-
-.config-input {
-    padding: 0.4rem 0.5rem;
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    background: var(--panel-bg);
-    color: var(--font-color);
-}
-
-.config-input:focus,
-.filter-text:focus,
-.filter-select:focus {
-    border-color: var(--accent-teal);
-    outline: none;
-}
-
-.config-hint {
-    margin: 0;
-    font-size: 0.8rem;
-    color: var(--font-color-secondary);
-}
-
-.daily-hint {
-    margin-top: -0.25rem;
-}
-
-.score-preview-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-}
-
-.score-preview-card {
-    padding: 0.75rem 0.9rem;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    background: var(--raised-bg);
-    cursor: pointer;
-    transition:
-        border-color 0.15s,
-        background 0.15s;
-}
-
-.score-preview-card:hover,
-.daily-task-card:hover {
-    border-color: var(--accent-teal);
-    background: var(--panel-bg);
-}
-
-.score-preview-header {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-}
-
-.score-rank {
-    font-size: 0.75rem;
-    color: var(--font-color-secondary);
-    min-width: 2rem;
-}
-
-.score-preview-title {
-    flex: 1;
-    font-weight: 600;
-    color: var(--font-color);
-}
-
-.score-pill {
-    padding: 0.15rem 0.5rem;
-    border-radius: 2px;
-    background: var(--accent-teal-dim);
-    color: var(--font-color);
-    font-size: 0.75rem;
-    font-weight: 600;
-}
-
-.score-preview-meta,
-.daily-task-meta {
-    display: flex;
-    gap: 0.5rem;
-    font-size: 0.75rem;
-    color: var(--font-color-secondary);
-    flex-wrap: wrap;
-}
-
-.score-breakdown {
-    font-size: 0.74rem;
-    color: var(--font-color-secondary);
-    line-height: 1.4;
-}
-
-.collapsible-header {
-    cursor: pointer;
-    user-select: none;
-}
-
-.collapsible-header:hover {
-    color: var(--accent-teal);
-}
-
-.collapse-arrow {
-    font-size: 0.7rem;
-    margin-right: 0.3rem;
-    vertical-align: middle;
-}
-
-.daily-tasks-grid {
-    display: flex;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-}
-
-.daily-task-card {
-    padding: 0.75rem 1rem;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    cursor: pointer;
-    background: var(--raised-bg);
-    min-width: 12rem;
-    flex: 1;
-    transition:
-        border-color 0.15s,
-        background 0.15s;
-}
-
-.daily-task-title {
-    font-size: 0.9rem;
-    font-weight: 600;
-    color: var(--font-color);
-    margin-bottom: 0.3rem;
-}
-
-.subtask-progress {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin-top: 0.4rem;
-}
-
-.subtask-progress-bar {
-    flex: 1;
-    height: 6px;
-    background: var(--border-color);
-    border-radius: 3px;
-    overflow: hidden;
-}
-
-.subtask-progress-fill {
-    height: 100%;
-    border-radius: 3px;
-    background: var(--accent-teal);
-    transition: width 0.2s ease;
-}
-
-.subtask-progress-label {
-    font-size: 0.7rem;
-    color: var(--font-color-secondary);
-    white-space: nowrap;
-}
-
-.daily-task-flags,
-.task-row-flags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem;
-}
-
-.force-badge {
-    padding: 0.1rem 0.45rem;
-    border-radius: 2px;
-    font-size: 0.68rem;
-    font-weight: 600;
-}
-
-.force-due_soon {
-    background: color-mix(in srgb, var(--heading-color) 16%, transparent);
-    color: var(--heading-color);
-}
-
-.force-pending {
-    background: color-mix(in srgb, var(--accent-teal) 18%, transparent);
-    color: var(--accent-teal);
-}
-
-.daily-quick-actions {
-    display: flex;
-    gap: 0.25rem;
-    margin-top: 0.5rem;
-}
-
-.daily-quick-actions .overview-action-btn {
-    padding: 0.2rem 0.5rem;
-    font-size: 0.72rem;
-}
-
-.status-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    margin-right: 2px;
-}
-
-.status-todo.status-dot {
-    background: #6b7280;
-}
-
-.status-in_progress.status-dot {
-    background: #3b82f6;
-}
-
-.status-done.status-dot {
-    background: #22c55e;
-}
-
-.filters {
-    display: flex;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    align-items: center;
-}
-
-.filter-select {
-    padding: 0.3rem 0.5rem;
-    font-size: 0.8rem;
-    color: var(--font-color);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    background: var(--raised-bg);
-}
-
-.filter-text {
-    padding: 0.3rem 0.5rem;
-    font-size: 0.8rem;
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    flex: 1;
-    min-width: 10rem;
-    max-width: 16rem;
-}
-
-.sort-label {
-    font-size: 0.8rem;
-    color: var(--font-color-secondary);
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
-}
-
-.filter-sort {
-    max-width: 9rem;
-}
-
-.task-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-}
-
-.task-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.5rem 0.6rem;
-    border-radius: 3px;
-    cursor: pointer;
-    transition: background 0.1s;
-}
-
-.task-row:hover {
-    background: var(--panel-bg);
-}
-
-.task-row-title {
-    font-size: 0.9rem;
-    color: var(--font-color);
-    flex: 1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.task-row-meta {
-    display: flex;
-    gap: 0.5rem;
-    font-size: 0.75rem;
-    color: var(--font-color-secondary);
-    flex-shrink: 0;
-}
-
-.task-row-due {
-    color: var(--heading-color);
-}
-
-.recurring-badge {
-    font-size: 0.7rem;
-    padding: 0.1rem 0.4rem;
-    border-radius: 3px;
-    background: var(--accent-teal-dim);
-    color: var(--font-color);
-    flex-shrink: 0;
-}
-
-.overview-quick-actions {
-    display: flex;
-    gap: 0.15rem;
-    flex-shrink: 0;
-    margin-left: 0.25rem;
-    opacity: 0;
-    transition: opacity 0.15s;
-}
-
-.task-row:hover .overview-quick-actions {
-    opacity: 1;
-}
-
-.overview-action-btn {
-    padding: 0.15rem 0.35rem;
-    font-size: 0.7rem;
-    line-height: 1;
-    border-radius: 3px;
-}
-
-.overview-action-btn:hover:not(:disabled) {
-    background: var(--accent-teal);
-    color: var(--font-color);
-    border-color: var(--accent-teal);
-}
-
-.fun-positive {
-    color: var(--accent-teal);
-}
-
-.fun-negative {
-    color: var(--heading-color);
-}
-
-.fun-neutral {
-    color: var(--font-color-secondary);
-}
-
-.empty-hint {
-    font-size: 0.85rem;
-    color: var(--font-color-secondary);
-    font-style: italic;
-    padding: 0.5rem 0;
-}
-
-.history-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-}
-
-.history-day {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.75rem;
-    padding: 0.35rem 0;
-    border-bottom: 1px solid var(--border-color);
-}
-
-.history-day:last-child {
-    border-bottom: none;
-}
-
-.history-date {
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--font-color-secondary);
-    white-space: nowrap;
-    min-width: 120px;
-    padding-top: 0.15rem;
-}
-
-.history-tasks {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.3rem 0.6rem;
-}
-
-.history-task {
-    font-size: 0.8rem;
-    cursor: pointer;
-    color: var(--font-color);
-    transition: color 0.15s;
-}
-
-.history-task:hover {
-    color: var(--accent-teal);
-}
-
-.history-task.status-done {
-    opacity: 0.6;
-    text-decoration: line-through;
-}
-</style>
+<style scoped src="./TaskOverviewNoteType.css"></style>
 
 <style>
 @import "../task/status-colors.css";
