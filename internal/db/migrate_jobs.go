@@ -1,5 +1,7 @@
 package db
 
+import "fmt"
+
 func (d *DB) ensureJobTables() error {
 	_, err := d.Exec(`
 		CREATE TABLE IF NOT EXISTS job_definitions (
@@ -69,50 +71,50 @@ func (d *DB) ensureJobTables() error {
 	}
 
 	// Migrate pre-existing job_runs tables that lack retry_count.
-	cols, cerr := d.tableColumns("job_runs")
-	if cerr == nil {
-		if !cols["retry_count"] {
-			if _, err := d.Exec(`ALTER TABLE job_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`); err != nil {
-				return err
-			}
+	cols, err := d.tableColumns("job_runs")
+	if err != nil {
+		return fmt.Errorf("inspect job_runs: %w", err)
+	}
+	if !cols["retry_count"] {
+		if _, err := d.Exec(`ALTER TABLE job_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add job_runs.retry_count: %w", err)
 		}
 	}
 
 	// Job system v2: execution metadata on definitions (priority lane,
 	// parallelism cap, timeout, auto-retries) and run observability
 	// (priority, delayed-retry due time, live progress, duration, worker).
-	defCols, derr := d.tableColumns("job_definitions")
-	if derr == nil {
-		v2DefCols := [][2]string{
-			{"priority", "INTEGER NOT NULL DEFAULT 0"},
-			{"max_parallel", "INTEGER NOT NULL DEFAULT 1"},
-			{"timeout_seconds", "INTEGER NOT NULL DEFAULT 0"},
-			{"max_retries", "INTEGER NOT NULL DEFAULT 0"},
-		}
-		for _, c := range v2DefCols {
-			if !defCols[c[0]] {
-				if _, err := d.Exec(`ALTER TABLE job_definitions ADD COLUMN ` + c[0] + ` ` + c[1]); err != nil {
-					return err
-				}
+	defCols, err := d.tableColumns("job_definitions")
+	if err != nil {
+		return fmt.Errorf("inspect job_definitions: %w", err)
+	}
+	v2DefCols := [][2]string{
+		{"priority", "INTEGER NOT NULL DEFAULT 0"},
+		{"max_parallel", "INTEGER NOT NULL DEFAULT 1"},
+		{"timeout_seconds", "INTEGER NOT NULL DEFAULT 0"},
+		{"max_retries", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, c := range v2DefCols {
+		if !defCols[c[0]] {
+			if _, err := d.Exec(`ALTER TABLE job_definitions ADD COLUMN ` + c[0] + ` ` + c[1]); err != nil {
+				return fmt.Errorf("add job_definitions.%s: %w", c[0], err)
 			}
 		}
 	}
-	if cerr == nil {
-		v2RunCols := [][2]string{
-			{"priority", "INTEGER NOT NULL DEFAULT 0"},
-			{"next_run_at", "DATETIME"},
-			{"duration_ms", "INTEGER"},
-			{"worker_id", "INTEGER"},
-			{"progress_done", "INTEGER"},
-			{"progress_total", "INTEGER"},
-			{"progress_message", "TEXT"},
-			{"progress_at", "DATETIME"},
-		}
-		for _, c := range v2RunCols {
-			if !cols[c[0]] {
-				if _, err := d.Exec(`ALTER TABLE job_runs ADD COLUMN ` + c[0] + ` ` + c[1]); err != nil {
-					return err
-				}
+	v2RunCols := [][2]string{
+		{"priority", "INTEGER NOT NULL DEFAULT 0"},
+		{"next_run_at", "DATETIME"},
+		{"duration_ms", "INTEGER"},
+		{"worker_id", "INTEGER"},
+		{"progress_done", "INTEGER"},
+		{"progress_total", "INTEGER"},
+		{"progress_message", "TEXT"},
+		{"progress_at", "DATETIME"},
+	}
+	for _, c := range v2RunCols {
+		if !cols[c[0]] {
+			if _, err := d.Exec(`ALTER TABLE job_runs ADD COLUMN ` + c[0] + ` ` + c[1]); err != nil {
+				return fmt.Errorf("add job_runs.%s: %w", c[0], err)
 			}
 		}
 	}

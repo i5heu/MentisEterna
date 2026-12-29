@@ -1,7 +1,7 @@
 // LLM call statistics: the inferencer plugin owns the app-wide ledger of
-// every chat completion performed through the transport (internal/llm
-// reports each call through the global sink; internal/server wires this
-// plugin's RecordCall in — see notetype.CallStatsRecorder).
+// every chat completion performed through the transport. Clients carry an
+// owned recorder; this package supplies the DB-backed recorder and the
+// plugin's RecordCall method delegates to the same write path.
 //
 // Every row is one call: which app usage fired it, how it was routed
 // (remote provider via this note / explicit local pin / plain config.toml
@@ -30,10 +30,19 @@ const statsRetentionDays = 90
 // action: those are real provider calls and belong in the ledger.
 const statsUsageTest = "test"
 
-// --- recording (the server wires this in; see notetype.CallStatsRecorder) ---
+// --- recording ---
 
-// SetCallStatsDB implements notetype.CallStatsRecorder: the server injects
-// the app database at startup, before any chat traffic can fire.
+// NewCallStatsRecorder returns a client-owned recorder that persists calls to
+// the app-wide ledger. The database handle is captured explicitly; no
+// process-global recorder is consulted.
+func NewCallStatsRecorder(db *sql.DB) llm.CallStatsRecorder {
+	return func(cs llm.CallStats) {
+		recordCall(db, cs)
+	}
+}
+
+// SetCallStatsDB implements notetype.CallStatsRecorder for compatibility with
+// plugin-owned recorders. New client wiring should prefer NewCallStatsRecorder.
 func (p *Plugin) SetCallStatsDB(db *sql.DB) {
 	p.statsMu.Lock()
 	p.statsDB = db
@@ -48,10 +57,14 @@ func (p *Plugin) callStatsDB() *sql.DB {
 }
 
 // RecordCall implements notetype.CallStatsRecorder and persists one chat
-// call. Best-effort by contract: before startup (nil db) and on any write
-// error the call is dropped — statistics must never fail an LLM request.
+// call through the same path as NewCallStatsRecorder.
 func (p *Plugin) RecordCall(cs llm.CallStats) {
-	db := p.callStatsDB()
+	recordCall(p.callStatsDB(), cs)
+}
+
+// recordCall is best-effort: a nil db and any write error drop the call —
+// statistics must never fail an LLM request.
+func recordCall(db *sql.DB, cs llm.CallStats) {
 	if db == nil {
 		return
 	}

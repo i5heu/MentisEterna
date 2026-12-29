@@ -32,7 +32,13 @@ type Config struct {
 // definitions are non-secret and live in config.toml; only the credential keys
 // stay in the environment.
 func BuildEndpoints() ([]EndpointConfig, error) {
-	defs := config.Get().Media.Endpoints
+	return BuildEndpointsFromConfig(config.Get().Media)
+}
+
+// BuildEndpointsFromConfig resolves endpoint definitions from the supplied
+// config while continuing to read only the credentials from the environment.
+func BuildEndpointsFromConfig(mediaConfig config.MediaConfig) ([]EndpointConfig, error) {
+	defs := mediaConfig.Endpoints
 	if len(defs) == 0 {
 		return nil, fmt.Errorf("media.endpoints is not set (set it in config.toml)")
 	}

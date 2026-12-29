@@ -450,7 +450,31 @@ Text is emitted as ESC/POS code table `PC437` (`ESC t 0`) by default, which matc
 | Epson TM-T88III | `08a6` | `003d` |
 | Epson TM-T88IV | `04b8` | `0202` |
 
-### Testing
+## Testing
+
+Use the standard suite for a fast cross-project regression check and the full
+suite before shipping:
+
+```bash
+make test-standard  # focused Go, Jest, and extension tests; enforced below 3 seconds
+make test-standard-warmup  # optional cold-cache build/test warm-up
+make test           # alias for test-standard
+make test-full      # make check plus both real-Chromium E2E suites
+```
+
+The standard runner uses bounded parallel groups and exact file/test-count
+validation, kills hung process trees at the deadline, and prints bounded
+head/tail output only on failure. Its manifest and process runner live under
+`scripts/lib/`; `scripts/test-standard-runner.test.mjs` tests the infrastructure
+itself. Update the pinned files and counts deliberately when adding or removing
+tests; new extension files are detected as manifest drift, and excessive output
+fails explicitly rather than validating a truncated log. The full target finishes
+`make check` before starting either Chromium E2E suite, including under parallel
+make. CI runs `make test-standard-warmup` before
+the standard suite to keep cold test-binary compilation out of the timing budget;
+the same optional warm-up is available locally.
+
+### Real-printer tests
 
 Real-printer tests are gated behind `PRINT_TEST=1` to avoid accidental printing:
 

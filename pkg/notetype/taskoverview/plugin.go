@@ -20,7 +20,7 @@ type TaskOverviewPlugin struct{}
 
 func (p *TaskOverviewPlugin) ID() string { return pluginID }
 
-func (p *TaskOverviewPlugin) InitSchema(db *sql.DB) error {
+func (p *TaskOverviewPlugin) InitSchema(db notetype.SchemaDB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_taskoverview_daily (
 			overview_note_id INTEGER NOT NULL,

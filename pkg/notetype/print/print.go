@@ -29,7 +29,7 @@ type PrintPlugin struct{}
 
 func (p *PrintPlugin) ID() string { return pluginID }
 
-func (p *PrintPlugin) InitSchema(db *sql.DB) error {
+func (p *PrintPlugin) InitSchema(db notetype.SchemaDB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_print_target (
 			note_id        INTEGER PRIMARY KEY,

@@ -72,9 +72,9 @@ func init() {
 
 // Plugin is the "llm_inferencer" note type.
 type Plugin struct {
-	// Stats sink state (notetype.CallStatsRecorder): the db the server
-	// injects at startup; every chat call in the app reports through
-	// RecordCall into ct_llm_inferencer_stats (see stats.go).
+	// Optional plugin-owned recorder state (notetype.CallStatsRecorder).
+	// Client-owned recorders normally use NewCallStatsRecorder directly;
+	// this remains for compatibility with direct RecordCall consumers.
 	statsMu sync.RWMutex
 	statsDB *sql.DB
 }
@@ -91,7 +91,7 @@ func (p *Plugin) ID() string { return PluginID }
 // note (local/config sources, title/tags/subtasks on the config.toml
 // system), so it must not cascade away with the singleton note. The llm
 // note SURFACES the ledger; it does not own its lifetime.
-func (p *Plugin) InitSchema(db *sql.DB) error {
+func (p *Plugin) InitSchema(db notetype.SchemaDB) error {
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_llm_inferencer_config (
 			note_id      INTEGER PRIMARY KEY,

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/i5heu/MentisEterna/internal/notebody"
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 )
 
@@ -82,7 +83,7 @@ func (p *RecipePlugin) importRecipesJSON(ctx context.Context, db *sql.DB, userID
 	if _, err := tx.Exec(`UPDATE notes SET title = ? WHERE id = ?`, primary.Title, noteID); err != nil {
 		return nil, fmt.Errorf("recipe: update primary note: %w", err)
 	}
-	if _, err := tx.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, noteID, primaryBody); err != nil {
+	if err := notebody.Insert(ctx, tx, noteID, primaryBody); err != nil {
 		return nil, fmt.Errorf("recipe: save primary body: %w", err)
 	}
 	if err := p.SaveConfig(ctx, tx, userID, noteID, primaryConfig); err != nil {
@@ -97,7 +98,7 @@ func (p *RecipePlugin) importRecipesJSON(ctx context.Context, db *sql.DB, userID
 			return nil, fmt.Errorf("recipe: create recipe %d: %w", i+1, err)
 		}
 		newNoteID, _ := res.LastInsertId()
-		if _, err := tx.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, newNoteID, strings.TrimSpace(r.Body)); err != nil {
+		if err := notebody.Insert(ctx, tx, newNoteID, strings.TrimSpace(r.Body)); err != nil {
 			return nil, fmt.Errorf("recipe: save recipe %d body: %w", i+1, err)
 		}
 		cfg, err := json.Marshal(r.Payload)

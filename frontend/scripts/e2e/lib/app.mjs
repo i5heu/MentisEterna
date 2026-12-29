@@ -3,6 +3,8 @@
 //
 // Selectors pinned by the selector inventories (AGENTS.md "Browser E2E").
 
+import { assertEventually } from "./report.mjs";
+
 // Log in through the real LoginView (password form inside the collapsed
 // <details>, then skip the passkey prompt). Only needed for a FRESH browser
 // context — pages in an already-logged-in context just need openApp().
@@ -162,6 +164,35 @@ export async function createNote(page, { title, body = "", type = "", timeout = 
     await saveNote(page, { timeout });
     await waitForNoteInList(page, title, { timeout });
     return noteIdFromUrl(page.url());
+}
+
+// Wait for the asynchronous vss_index job for one note. Embedding-backed
+// tests must not mistake an unindexed note for a retrieval or privacy bug.
+export async function waitForNoteIndexed(page, noteID, { timeout = 30000 } = {}) {
+    if (!Number.isInteger(noteID) || noteID <= 0) {
+        throw new Error(`invalid note id for index wait: ${noteID}`);
+    }
+    const outcome = await assertEventually(
+        () =>
+            page.evaluate(async (id) => {
+                const resp = await fetch("/jobs", { credentials: "include" });
+                if (!resp.ok) return null;
+                const data = await resp.json();
+                const run = (data.runs || []).find(
+                    (r) => r.job_name === "vss_index" && r.payload?.note_id === id,
+                );
+                if (!run) return null;
+                if (run.status === "done" || run.status === "completed") return { status: "done" };
+                if (["errored", "failed", "cancelled"].includes(run.status)) {
+                    return { status: "errored", error: run.error || "unknown job error" };
+                }
+                return null;
+            }, noteID),
+        { timeout, msg: `note ${noteID} indexing did not complete` },
+    );
+    if (outcome.status !== "done") {
+        throw new Error(`note ${noteID} indexing failed: ${outcome.error}`);
+    }
 }
 
 // Type text into the Monaco body editor with a readiness check: the editor

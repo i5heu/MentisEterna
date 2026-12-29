@@ -33,7 +33,7 @@ func (p *GridfinityPlugin) ID() string { return PluginID }
 
 // InitSchema is a no-op: the dashboard owns no tables. It reads the want
 // plugin's tables, whose schema is initialized by that plugin.
-func (p *GridfinityPlugin) InitSchema(db *sql.DB) error { return nil }
+func (p *GridfinityPlugin) InitSchema(db notetype.SchemaDB) error { return nil }
 
 func (p *GridfinityPlugin) CronJobs() []notetype.CronJob {
 	return nil

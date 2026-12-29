@@ -112,6 +112,7 @@ func (p *Plugin) actionTest(ctx context.Context, db *sql.DB, noteID int64, param
 	// (real, billable) provider calls show up in the ledger's statistics.
 	client := llm.NewGuardedChatClientWithKey(baseURL, model, row.Key).
 		TagUsage(statsUsageTest, SourceNote, row.Provider)
+	client.SetCallStatsRecorder(NewCallStatsRecorder(db))
 	start := time.Now()
 	reply, err := client.Complete([]llm.ChatMessage{{Role: "user", Content: "Reply with the single word: OK"}})
 	res := TestResult{

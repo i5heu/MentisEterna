@@ -18,6 +18,15 @@ func newTestServer(t *testing.T) *Server {
 	return New(d, ":0", nil, nil, nil, nil, nil, nil)
 }
 
+func mustServerConfig(t *testing.T, addr string) serverConfig {
+	t.Helper()
+	cfg, err := loadServerConfig(addr)
+	if err != nil {
+		t.Fatalf("load server config: %v", err)
+	}
+	return cfg
+}
+
 func createTestSession(t *testing.T, s *Server) string {
 	t.Helper()
 	if err := s.db.SetAdminPassword("testpass"); err != nil {

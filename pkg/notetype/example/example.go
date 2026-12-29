@@ -19,7 +19,7 @@ type ExamplePlugin struct{}
 
 func (p *ExamplePlugin) ID() string { return "example" }
 
-func (p *ExamplePlugin) InitSchema(db *sql.DB) error {
+func (p *ExamplePlugin) InitSchema(db notetype.SchemaDB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_example_items (
 			id      INTEGER PRIMARY KEY AUTOINCREMENT,

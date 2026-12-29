@@ -28,7 +28,7 @@ type IndexPlugin struct{}
 
 func (p *IndexPlugin) ID() string { return pluginID }
 
-func (p *IndexPlugin) InitSchema(db *sql.DB) error {
+func (p *IndexPlugin) InitSchema(db notetype.SchemaDB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_index_config (
 			note_id INTEGER NOT NULL,

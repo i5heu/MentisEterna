@@ -94,8 +94,8 @@ type jevRequest struct {
 }
 
 // JevClient is a client for the Jev decision model. Telemetry tags mirror
-// ChatClient (see stats.go); every call reports to the global call-stats
-// sink with its routing source (ChatSourceJev for note-bound clients).
+// ChatClient (see stats.go); every call reports to this client's recorder
+// with its routing source (ChatSourceJev for note-bound clients).
 type JevClient struct {
 	BaseURL string
 	Model   string
@@ -105,6 +105,7 @@ type JevClient struct {
 	Source   string
 	Provider string
 
+	callStatsEmitter
 	http *http.Client
 
 	// ssrfGuarded reports whether this client's dials pass the SSRF guard
@@ -170,7 +171,7 @@ func (e *jevRetryableError) Unwrap() error { return e.err }
 // jitter (honoring Retry-After on 429); every other failure — including
 // network errors and non-retryable statuses — returns immediately (the
 // caller's per-item error handling re-queues on the next refresh). Every
-// call, success or failure, reports to the global call-stats sink.
+// call, success or failure, reports to this client's call-stats recorder.
 func (c *JevClient) Decide(ctx context.Context, state any, questions map[string]JevQuestion) (*JevResponse, error) {
 	start := time.Now()
 	resp, err := c.doDecide(ctx, state, questions)
@@ -195,7 +196,7 @@ func (c *JevClient) Decide(ctx context.Context, state any, questions map[string]
 	if err != nil {
 		stats.Error = err.Error()
 	}
-	emitCallStats(stats)
+	c.emitCallStats(stats)
 	return resp, err
 }
 

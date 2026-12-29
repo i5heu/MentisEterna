@@ -136,7 +136,7 @@ func TestNewWebAuthnDomainRPIDsAlwaysEnabled(t *testing.T) {
 
 		config.Reset()
 		config.Get().Server.PublicBaseURL = "https://" + host
-		w, err := newWebAuthn(loadServerConfig(":0"))
+		w, err := newWebAuthn(mustServerConfig(t, ":0"))
 		if err != nil || w == nil {
 			rt.Fatalf("valid domain RP ID %q must keep passkeys enabled (err=%v, w=%v)", host, err, w)
 		}
@@ -160,7 +160,7 @@ func TestNewWebAuthnIPRPIDsAlwaysDisabled(t *testing.T) {
 
 		config.Reset()
 		config.Get().Server.PublicBaseURL = "https://" + ip
-		w, err := newWebAuthn(loadServerConfig(":0"))
+		w, err := newWebAuthn(mustServerConfig(t, ":0"))
 		if err == nil || w != nil {
 			rt.Fatalf("IP-literal RP ID %q must disable passkeys (err=%v, w=%v)", ip, err, w)
 		}

@@ -115,32 +115,56 @@ type DB struct {
 func (d *DB) VSSAvailable() bool { return d.vssAvailable }
 
 func Open(path string) (*DB, error) {
-	ensureVecDriver()
-	d, err := openWithDriver("sqlite3-vec", path+"?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000", true)
-	if err != nil {
-		log.Printf("sqlite-vec extension not available, falling back to standard SQLite: %v", err)
-		d, err = openWithDriver("sqlite3", path+"?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000", false)
-		if err != nil {
-			return nil, fmt.Errorf("open sqlite: %w", err)
-		}
-	}
-	return d, nil
+	return openAndMigrate(path + "?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
 }
 
 // OpenInMemory opens a fresh SQLite database entirely in RAM.
 // This is significantly faster than opening on-disk databases.
 // The connection pool is pinned to 1 so all operations share the same in-memory database.
 func OpenInMemory() (*DB, error) {
-	ensureVecDriver()
-	d, err := openWithDriver("sqlite3-vec", ":memory:?_foreign_keys=on", true)
+	d, err := openAndMigrate(":memory:?_foreign_keys=on")
 	if err != nil {
-		d, err = openWithDriver("sqlite3", ":memory:?_foreign_keys=on", false)
-		if err != nil {
-			return nil, fmt.Errorf("open sqlite in-memory: %w", err)
-		}
+		return nil, fmt.Errorf("open sqlite in-memory: %w", err)
 	}
 	d.SetMaxOpenConns(1)
 	return d, nil
+}
+
+// openAndMigrate probes optional vector support independently from the real
+// database. Only an extension probe failure selects the plain SQLite driver;
+// connection and migration failures on the real database are returned to the
+// caller instead of being retried as a degraded open.
+func openAndMigrate(dsn string) (*DB, error) {
+	ensureVecDriver()
+	driverName := "sqlite3-vec"
+	useVSS := true
+	if err := probeVecDriver(); err != nil {
+		log.Printf("sqlite-vec extension not available, falling back to standard SQLite: %v", err)
+		driverName = "sqlite3"
+		useVSS = false
+	}
+
+	d, err := openWithDriver(driverName, dsn, useVSS)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.migrate(); err != nil {
+		_ = d.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return d, nil
+}
+
+func probeVecDriver() error {
+	sqlDB, err := sql.Open("sqlite3-vec", ":memory:")
+	if err != nil {
+		return fmt.Errorf("open sqlite-vec probe: %w", err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+	if err := sqlDB.Ping(); err != nil {
+		return fmt.Errorf("ping sqlite-vec probe: %w", err)
+	}
+	return nil
 }
 
 func openWithDriver(driverName, dsn string, useVSS bool) (*DB, error) {
@@ -152,15 +176,12 @@ func openWithDriver(driverName, dsn string, useVSS bool) (*DB, error) {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-	d := &DB{DB: sqlDB, vssAvailable: useVSS}
-	if err := d.migrate(); err != nil {
-		_ = sqlDB.Close()
-		return nil, fmt.Errorf("migrate: %w", err)
-	}
-	return d, nil
+	return &DB{DB: sqlDB, vssAvailable: useVSS}, nil
 }
 
-func (d *DB) migrate() error {
+// migrateLegacy contains the original idempotent schema setup. New schema
+// changes belong in the versioned migrations in migrate_versioned.go.
+func (d *DB) migrateLegacy() error {
 	if err := d.ensureAuthTables(); err != nil {
 		return err
 	}

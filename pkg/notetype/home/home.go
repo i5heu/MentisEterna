@@ -23,7 +23,7 @@ type HomePlugin struct{}
 
 func (p *HomePlugin) ID() string { return pluginID }
 
-func (p *HomePlugin) InitSchema(db *sql.DB) error {
+func (p *HomePlugin) InitSchema(db notetype.SchemaDB) error {
 	// No dedicated tables needed — this is a read-only dashboard.
 	return nil
 }

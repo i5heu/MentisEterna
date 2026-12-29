@@ -123,7 +123,7 @@ func TestCovauthLoadServerConfigEmptyHostnameRPIDFallback(t *testing.T) {
 	// back to "localhost". (https keeps the non-localhost http fatal away.)
 	config.Get().Server.PublicBaseURL = "https://:8080"
 
-	cfg := loadServerConfig(":0")
+	cfg := mustServerConfig(t, ":0")
 	if cfg.WebAuthnRPID != "localhost" {
 		t.Fatalf("WebAuthnRPID = %q, want localhost fallback", cfg.WebAuthnRPID)
 	}

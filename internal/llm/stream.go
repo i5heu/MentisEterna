@@ -171,7 +171,7 @@ func (c *ChatClient) CompleteStream(messages []ChatMessage, onDelta func(ChatDel
 	if err != nil {
 		stats.Error = err.Error()
 	}
-	emitCallStats(stats)
+	c.emitCallStats(stats)
 	return answer, thinking, err
 }
 

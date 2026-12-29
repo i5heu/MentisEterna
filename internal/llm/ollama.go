@@ -154,11 +154,12 @@ type ChatClient struct {
 	// which routing resolved it, and the binding provider's name. The
 	// usage-aware factories set them; generic clients stay untagged ("").
 	// Every chat call reports them alongside the backend-reported token
-	// counts to the global call-stats sink.
+	// counts to this client's recorder.
 	Usage    string
 	Source   string
 	Provider string
 
+	callStatsEmitter
 	http *http.Client
 
 	// ssrfGuarded reports whether this client's dials pass the SSRF guard
@@ -290,8 +291,8 @@ type chatUsage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
-// complete performs one chat exchange and reports it to the global call
-// stats sink (see stats.go): routing tags, backend-reported token usage,
+// complete performs one chat exchange and reports it to this client's call
+// stats recorder (see stats.go): routing tags, backend-reported token usage,
 // latency, and the outcome — successful or not.
 func (c *ChatClient) complete(messages []chatMessage) (string, error) {
 	start := time.Now()
@@ -311,7 +312,7 @@ func (c *ChatClient) complete(messages []chatMessage) (string, error) {
 	if err != nil {
 		stats.Error = err.Error()
 	}
-	emitCallStats(stats)
+	c.emitCallStats(stats)
 	return reply, err
 }
 

@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/i5heu/MentisEterna/internal/config"
 	"github.com/i5heu/MentisEterna/internal/mcp"
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 )
@@ -117,7 +116,7 @@ func newMCPRegistry(s *Server) *mcp.Server {
 
 // handleMCP serves the /mcp endpoint (MCP streamable-http transport, JSON only).
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	if config.Get().MCP.Disabled {
+	if s.configOrDefault().MCP.Disabled {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
@@ -498,7 +497,7 @@ func (s *Server) mcpAddTodo(ctx context.Context, args json.RawMessage) (any, err
 		return nil, err
 	}
 
-	n, err := s.createNoteCore(createNoteInput{
+	n, err := s.createNoteCore(ctx, createNoteInput{
 		Title:      p.Title,
 		Body:       p.Body,
 		Type:       "task",
@@ -599,7 +598,7 @@ func (s *Server) mcpTaskAction(ctx context.Context, noteID int64, actionID strin
 		return nil, mcp.InvalidParamsf("note %d is of type %q, not task", noteID, noteType)
 	}
 
-	plugin, ok := notetype.Registry[noteType]
+	plugin, ok := s.pluginRegistry()[noteType]
 	if !ok {
 		return nil, mcp.Publicf("task actions are not available")
 	}

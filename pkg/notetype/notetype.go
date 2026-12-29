@@ -44,10 +44,22 @@ type CronJob struct {
 	Task jobs.TaskFunc
 }
 
+// SchemaDB is the database surface available while initializing a plugin
+// schema. Both *sql.DB and *sql.Tx implement it, so schema initialization can
+// run directly or as part of a migration transaction without changing plugin
+// SQL.
+type SchemaDB interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // Plugin is the required base interface that every note type must implement.
 //
 // Lifecycle:
-//  1. InitSchema is called once at server startup to create plugin tables.
+//  1. InitSchema creates plugin tables when the server applies the plugin's
+//     current schema version.
 //  2. Manifest provides static metadata (label, icon, editor/viewer modes, capabilities, actions).
 //  3. Config is persisted/loaded/validated via the optional ConfigValidator, ConfigSaver, ConfigLoader interfaces.
 //  4. View data is computed via the optional ViewBuilder interface.
@@ -57,10 +69,12 @@ type Plugin interface {
 	// ID returns a short, unique identifier for this plugin (e.g. "recipe").
 	ID() string
 
-	// InitSchema creates plugin-specific tables in the database.
+	// InitSchema creates or upgrades plugin-specific tables in the database.
 	// Table names MUST be prefixed: ct_{pluginID}_
-	// This is called once at server startup for every registered plugin.
-	InitSchema(db *sql.DB) error
+	// The server calls it when applying a new plugin schema version. Implementations
+	// must be idempotent because existing databases are adopted into the version
+	// ledger with their current schema.
+	InitSchema(db SchemaDB) error
 
 	// Manifest returns static metadata about this note type.
 	Manifest() Manifest
@@ -77,6 +91,17 @@ var Registry = make(map[string]Plugin)
 // Plugins typically call this from their init() function.
 func Register(p Plugin) {
 	Registry[p.ID()] = p
+}
+
+// SnapshotRegistry returns a shallow plugin-map snapshot for explicit server
+// dependency injection. Plugin instances are shared; the map itself can be
+// changed without altering the process-wide registry.
+func SnapshotRegistry() map[string]Plugin {
+	snapshot := make(map[string]Plugin, len(Registry))
+	for id, plugin := range Registry {
+		snapshot[id] = plugin
+	}
+	return snapshot
 }
 
 // --- Config/view/action interfaces ---
@@ -174,11 +199,11 @@ type ProgressReporter interface {
 
 // CallStatsRecorder is implemented by plugins that persist the app's LLM
 // chat-call statistics (tokens, routing, latency — llm_inferencer). The
-// server injects the app database at startup via SetCallStatsDB and
-// installs RecordCall as the global sink the chat transport
-// (internal/llm) reports every chat completion through. RecordCall must
-// tolerate concurrent calls, never block the transport, swallow its own
-// errors, and never panic.
+// server injects the app database at startup via SetCallStatsDB and attaches
+// RecordCall to directly constructed clients through
+// llm.CallStatsRecorderSetter. Resolved clients use an explicitly owned
+// DB-backed recorder instead. RecordCall must tolerate concurrent calls,
+// never block the transport, swallow its own errors, and never panic.
 type CallStatsRecorder interface {
 	SetCallStatsDB(db *sql.DB)
 	RecordCall(stats llm.CallStats)
@@ -249,7 +274,7 @@ func ValidatePlugin(p Plugin) error {
 // on newer databases); it is ignored. Any other error is returned so real
 // migration problems (corrupt schema, disk failure, typo) are not silently
 // swallowed by InitSchema.
-func ExecAddColumn(db *sql.DB, stmt string) error {
+func ExecAddColumn(db SchemaDB, stmt string) error {
 	if _, err := db.Exec(stmt); err != nil {
 		if !strings.Contains(err.Error(), "duplicate column name") {
 			return err

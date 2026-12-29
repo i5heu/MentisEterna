@@ -18,6 +18,7 @@ import (
 
 	"github.com/i5heu/MentisEterna/internal/jobs"
 	"github.com/i5heu/MentisEterna/internal/media"
+	"github.com/i5heu/MentisEterna/internal/notebody"
 	internaltags "github.com/i5heu/MentisEterna/internal/tags"
 )
 
@@ -107,7 +108,7 @@ func (s *Server) handleAudioIngest(w http.ResponseWriter, r *http.Request) {
 		parentID = &pid
 	}
 
-	noteID, err := s.insertIngestNote(title, parentID)
+	noteID, err := s.insertIngestNote(r.Context(), title, parentID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -268,7 +269,7 @@ func (s *Server) handleHandwrittenIngest(w http.ResponseWriter, r *http.Request)
 		parentID = &pid
 	}
 
-	noteID, err := s.insertIngestNote(title, parentID)
+	noteID, err := s.insertIngestNote(r.Context(), title, parentID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -317,8 +318,8 @@ func titleFromFilename(filename, fallback string) string {
 
 // insertIngestNote creates a standard note with an empty body update inside a
 // transaction. It mirrors createNote's inserts only (no tags, no custom data).
-func (s *Server) insertIngestNote(title string, parentID *int64) (int64, error) {
-	tx, err := s.db.Begin()
+func (s *Server) insertIngestNote(ctx context.Context, title string, parentID *int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -332,7 +333,7 @@ func (s *Server) insertIngestNote(title string, parentID *int64) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(`INSERT INTO updates (note_id, body) VALUES (?, '')`, id); err != nil {
+	if err := notebody.Insert(ctx, tx, id, ""); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -368,28 +369,14 @@ func (s *Server) enqueueOCRToNote(fileID, noteID int64, datePrefix string) {
 	}
 }
 
-// appendNoteText appends the given text (an STT transcript or OCR result) as a
-// new body update to the note and refreshes its search index. Empty text is a
-// no-op.
-func (s *Server) appendNoteText(noteID int64, text string) error {
+// appendNoteTextContext appends an STT transcript or OCR result as a new body
+// revision and refreshes the search index. Empty text is a no-op.
+func (s *Server) appendNoteTextContext(ctx context.Context, noteID int64, text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil
 	}
-	var current string
-	err := s.db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&current)
-	if errors.Is(err, sql.ErrNoRows) {
-		current = ""
-	} else if err != nil {
-		return err
-	}
-	var body string
-	if strings.TrimSpace(current) == "" {
-		body = text
-	} else {
-		body = strings.TrimRight(current, "\n") + "\n\n" + text
-	}
-	if _, err := s.db.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, noteID, body); err != nil {
+	if err := notebody.Append(ctx, s.db, noteID, text); err != nil {
 		return err
 	}
 	s.enqueueVSSIndex(noteID)
@@ -495,7 +482,7 @@ func (s *Server) ingestSTTToNoteTask(ctx context.Context, rt *jobs.RunContext) (
 		return fmt.Sprintf("STT for file %d completed with error: %s", p.FileID, result.Error), nil
 	}
 
-	if err := s.appendNoteText(p.NoteID, result.STTText); err != nil {
+	if err := s.appendNoteTextContext(ctx, p.NoteID, result.STTText); err != nil {
 		return "", fmt.Errorf("stt_to_note: append to note %d: %w", p.NoteID, err)
 	}
 	s.enqueueSTTEmbedding(p.FileID)
@@ -549,7 +536,7 @@ func (s *Server) ingestOCRToNoteTask(ctx context.Context, rt *jobs.RunContext) (
 		return fmt.Sprintf("OCR for file %d completed with error: %s", p.FileID, result.Error), nil
 	}
 
-	if err := s.appendNoteText(p.NoteID, result.OCRText); err != nil {
+	if err := s.appendNoteTextContext(ctx, p.NoteID, result.OCRText); err != nil {
 		return "", fmt.Errorf("ocr_to_note: append to note %d: %w", p.NoteID, err)
 	}
 	s.enqueueOCREmbedding(p.FileID)

@@ -10,6 +10,7 @@ import {
     saveNote,
     selectNoteByTitle,
     startEdit,
+    waitForNoteIndexed,
 } from "../lib/app.mjs";
 import { assert, assertEventually } from "../lib/report.mjs";
 
@@ -1193,14 +1194,15 @@ export default {
             const kw = u("quibblax");
             const question = `What happens during the ${kw} ritual?`;
             const privateTitle = u("secret-ledger");
+            const publicTitle = u("public-briefing");
             // a public twin with the same keyword guarantees non-empty
             // sources — the modal renders the private-excluded notice only
             // when the turn has sources
-            await createNote(page, {
-                title: u("public-briefing"),
+            const publicID = await createNote(page, {
+                title: publicTitle,
                 body: `Public briefing: the ${kw} ritual needs a silver needle under moonlight.`,
             });
-            await createNote(page, {
+            const privateID = await createNote(page, {
                 title: privateTitle,
                 body: `Secret ledger: the ${kw} ritual hides the sapphire pin location.`,
             });
@@ -1217,6 +1219,11 @@ export default {
                     ),
                 { msg: "high-private lock badge missing after the 🔒 toggle" },
             );
+
+            // Save returns before vss_index finishes. Wait for both exact jobs
+            // so local retrieval cannot race initial index creation.
+            await waitForNoteIndexed(page, publicID);
+            await waitForNoteIndexed(page, privateID);
 
             // remote provider routing (chat mapped above): the private note
             // is excluded from the context and reported as such

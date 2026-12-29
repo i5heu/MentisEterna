@@ -54,7 +54,7 @@ func init() {
 
 func (p *TablePlugin) ID() string { return PluginID }
 
-func (p *TablePlugin) InitSchema(db *sql.DB) error {
+func (p *TablePlugin) InitSchema(db notetype.SchemaDB) error {
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_table_columns (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,

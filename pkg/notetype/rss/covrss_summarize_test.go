@@ -722,7 +722,7 @@ func TestCovrssSaveAsNoteSchemaErrors(t *testing.T) {
 	// No notes table → the note INSERT fails.
 	t.Run("create note", func(t *testing.T) {
 		d := setup(t, "")
-		if _, err := p.actionSaveAsNote(d.DB, 1, jsonRaw(`{"item_id":1}`)); err == nil ||
+		if _, err := p.actionSaveAsNote(context.Background(), d.DB, 1, jsonRaw(`{"item_id":1}`)); err == nil ||
 			!strings.Contains(err.Error(), "create note") {
 			t.Errorf("err = %v, want a create-note error", err)
 		}
@@ -731,7 +731,7 @@ func TestCovrssSaveAsNoteSchemaErrors(t *testing.T) {
 	// Notes table present, updates missing → the body INSERT fails.
 	t.Run("create note body", func(t *testing.T) {
 		d := setup(t, `CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, type TEXT, parent_id INTEGER)`)
-		if _, err := p.actionSaveAsNote(d.DB, 1, jsonRaw(`{"item_id":1}`)); err == nil ||
+		if _, err := p.actionSaveAsNote(context.Background(), d.DB, 1, jsonRaw(`{"item_id":1}`)); err == nil ||
 			!strings.Contains(err.Error(), "create note body") {
 			t.Errorf("err = %v, want a create-note-body error", err)
 		}
@@ -743,7 +743,7 @@ func TestCovrssSaveAsNoteSchemaErrors(t *testing.T) {
 			CREATE TABLE updates (id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER, body TEXT);
 			CREATE TRIGGER covrss_block_save_mark BEFORE UPDATE ON ct_rss_items
 				BEGIN SELECT RAISE(FAIL, 'covrss: write refused'); END`)
-		if _, err := p.actionSaveAsNote(d.DB, 1, jsonRaw(`{"item_id":1}`)); err == nil ||
+		if _, err := p.actionSaveAsNote(context.Background(), d.DB, 1, jsonRaw(`{"item_id":1}`)); err == nil ||
 			!strings.Contains(err.Error(), "mark item saved") {
 			t.Errorf("err = %v, want a mark-item-saved error", err)
 		}

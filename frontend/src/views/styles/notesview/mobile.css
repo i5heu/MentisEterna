@@ -76,17 +76,14 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 2.5rem;
-        height: 2.5rem;
+        width: 40px;
+        height: 40px;
         padding: 0;
     }
 
-    /* Tap-target sizing for phones. The button classes in this app are a
-       family (btn, btn-ghost, btn-amber, btn-danger, btn-primary, icon-btn)
-       — only `.btn` carried the floor before, leaving e.g. the sidebar ⚡/⚙
-       at 27px and + New Note at 28px. Give every non-compact button and
-       form control at least 2.5rem (40px); chips get 2.25rem. `.btn-sm`
-       stays compact on purpose (dense list rows). */
+    /* Tap-target sizing for phones. Cover the whole button family, not just
+       .btn. The root font is 15px, so use an explicit 40px floor rather than
+       2.5rem (37.5px). Only dense .btn-sm rows stay compact. */
     .note-item {
         min-height: 3rem;
     }
@@ -97,19 +94,19 @@
     .layout.mobile .btn-primary,
     .layout.mobile .icon-btn,
     .layout.mobile button:not(.btn-sm) {
-        min-height: 2.5rem;
+        min-height: 40px;
     }
     /* The app title now shrinks with ellipsis at every width (sidebar.css
        .app-title) — the mobile-specific duplicate is gone. */
     .layout.mobile .icon-btn {
-        min-width: 2.5rem;
+        min-width: 40px;
     }
     .layout.mobile .related-chip {
-        min-height: 2.25rem;
+        min-height: 40px;
     }
     .layout.mobile input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
     .layout.mobile select,
     .layout.mobile textarea {
-        min-height: 2.5rem;
+        min-height: 40px;
     }
 }

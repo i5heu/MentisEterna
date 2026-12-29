@@ -52,8 +52,8 @@ export async function auditHorizontalOverflow(page) {
     });
 }
 
-// Tap targets: every visible interactive element should be tall enough to
-// hit with a thumb (the app's own mobile floor is 2.5rem = 40px for .btn).
+// Tap targets: visible interactive elements must meet the requested mobile
+// floor. Dense .btn-sm rows are the documented exception.
 export async function auditTapTargets(page, minH = 30) {
     return page.evaluate(
         (minHeight) => {
@@ -73,6 +73,8 @@ export async function auditTapTargets(page, minH = 30) {
                 "button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], .note-item";
             for (const el of document.querySelectorAll(sel)) {
                 if (!visible(el)) continue;
+                // Dense .btn-sm rows are the documented mobile exception.
+                if (el.classList.contains("btn-sm")) continue;
                 const r = el.getBoundingClientRect();
                 if (r.height < 1 || r.width < 1) continue;
                 if (r.height < minHeight) {

@@ -52,7 +52,7 @@ func (p *Plugin) ID() string { return PluginID }
 
 // InitSchema creates the plugin tables. Feeds and items cascade away with
 // their note (reader deleted → feeds → items).
-func (p *Plugin) InitSchema(db *sql.DB) error {
+func (p *Plugin) InitSchema(db notetype.SchemaDB) error {
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_rss_config (
 			note_id            INTEGER PRIMARY KEY,
@@ -148,7 +148,7 @@ func (p *Plugin) InitSchema(db *sql.DB) error {
 
 // ensureConfigColumns upgrades databases whose ct_rss_config predates the
 // use_batch column (ALTER TABLE ADD COLUMN per gap; idempotent).
-func ensureConfigColumns(db *sql.DB) error {
+func ensureConfigColumns(db notetype.SchemaDB) error {
 	wanted := [][2]string{
 		{"use_batch", "use_batch INTEGER NOT NULL DEFAULT 1"},
 	}
@@ -182,7 +182,7 @@ func ensureConfigColumns(db *sql.DB) error {
 // ensureItemColumns upgrades databases whose ct_rss_items table predates the
 // significance-evaluation columns: any missing column is added with its
 // default (ALTER TABLE ADD COLUMN per gap; idempotent).
-func ensureItemColumns(db *sql.DB) error {
+func ensureItemColumns(db notetype.SchemaDB) error {
 	wanted := [][2]string{
 		{"significance", "significance REAL NOT NULL DEFAULT 0"},
 		{"negativity", "negativity REAL NOT NULL DEFAULT 0"},
@@ -441,7 +441,7 @@ func (p *PromptPlugin) ID() string { return PromptPluginID }
 
 // InitSchema implements notetype.Plugin. No tables — prompt text lives in the
 // note body.
-func (p *PromptPlugin) InitSchema(db *sql.DB) error { return nil }
+func (p *PromptPlugin) InitSchema(db notetype.SchemaDB) error { return nil }
 
 // Manifest implements notetype.Plugin.
 func (p *PromptPlugin) Manifest() notetype.Manifest {

@@ -21,7 +21,7 @@ type covntBase struct {
 }
 
 func (p *covntBase) ID() string                   { return p.id }
-func (p *covntBase) InitSchema(db *sql.DB) error  { return nil }
+func (p *covntBase) InitSchema(db notetype.SchemaDB) error { return nil }
 func (p *covntBase) Manifest() notetype.Manifest  { return p.manifest }
 func (p *covntBase) CronJobs() []notetype.CronJob { return nil }
 

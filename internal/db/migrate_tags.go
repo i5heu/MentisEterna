@@ -26,10 +26,7 @@ func (d *DB) migrateTags() error {
 			PRIMARY KEY (note_id, tag_id)
 		);
 
-		CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name);
-		CREATE INDEX IF NOT EXISTS idx_tags_refs_note_id ON tags_refs(note_id);
 		CREATE INDEX IF NOT EXISTS idx_tags_refs_tag_id ON tags_refs(tag_id);
-		CREATE INDEX IF NOT EXISTS idx_auto_tags_refs_note_id ON auto_tags_refs(note_id);
 		CREATE INDEX IF NOT EXISTS idx_auto_tags_refs_tag_id ON auto_tags_refs(tag_id);
 	`)
 	if err != nil {

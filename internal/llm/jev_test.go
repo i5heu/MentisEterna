@@ -64,10 +64,9 @@ func TestJevDecideWireFormat(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, jevFixtureResponse)
 	})
-	recorded := captureCallStats(t)
-
 	c := NewGuardedJevClientWithKey(srv.URL, "jev-latest", "test-key").
 		TagUsage("rss_classify", ChatSourceJev, "jev")
+	recorded := captureCallStats(t, c)
 	resp, err := c.Decide(context.Background(),
 		map[string]any{"title": "T", "content": "C"},
 		map[string]JevQuestion{
@@ -282,9 +281,9 @@ func TestJevDecideStatsOnError(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = fmt.Fprint(w, `{"error":"bad key"}`)
 	})
-	recorded := captureCallStats(t)
 	c := NewGuardedJevClientWithKey(srv.URL, "jev-1.16.0", "wrong").
 		TagUsage("rss_classify", ChatSourceJev, "jev")
+	recorded := captureCallStats(t, c)
 	if _, err := c.Decide(context.Background(), "s", map[string]JevQuestion{"q": JevNoul("q?")}); err == nil {
 		t.Fatal("401 must error")
 	}
@@ -445,8 +444,8 @@ func TestJevDecideSingleStatsCallAcrossRetries(t *testing.T) {
 		}
 		_, _ = fmt.Fprint(w, `{"model":"m","answers":{},"usage":{"input_tokens":5,"output_tokens":2}}`)
 	})
-	recorded := captureCallStats(t)
 	c := NewGuardedJevClientWithKey(srv.URL, "m", "k").TagUsage("rss_classify", ChatSourceJev, "jev")
+	recorded := captureCallStats(t, c)
 	if _, err := c.Decide(context.Background(), "s", map[string]JevQuestion{"q": JevNoul("q?")}); err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
@@ -483,8 +482,8 @@ func TestJevDecideNoAuthHeaderWithoutKey(t *testing.T) {
 // fails BEFORE any dial (no network traffic for a request that can never be
 // sent) and still reports to the stats ledger as a failed call.
 func TestJevDecideMarshalError(t *testing.T) {
-	recorded := captureCallStats(t)
 	c := NewGuardedJevClientWithKey("http://127.0.0.1:1", "m", "k")
+	recorded := captureCallStats(t, c)
 	for _, tc := range []struct {
 		name      string
 		state     any

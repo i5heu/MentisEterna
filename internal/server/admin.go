@@ -13,7 +13,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/i5heu/MentisEterna/internal/config"
 	"github.com/i5heu/MentisEterna/internal/llm"
 	"github.com/i5heu/MentisEterna/internal/media"
 	"github.com/i5heu/MentisEterna/pkg/printer"
@@ -490,12 +489,12 @@ func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	baseURL := config.Get().LLM.BaseURL
+	baseURL := s.configOrDefault().LLM.BaseURL
 	if baseURL == "" {
 		baseURL = "http://localhost:8080"
 	}
 
-	embeddingModel := config.Get().LLM.EmbeddingModel
+	embeddingModel := s.configOrDefault().LLM.EmbeddingModel
 
 	chatModel := llm.FeatureModel("title")
 
@@ -689,7 +688,7 @@ func (s *Server) handleServerStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Database file size.
-	dbPath := config.Get().Database.Path
+	dbPath := s.configOrDefault().Database.Path
 	dbSize := int64(-1)
 	if fi, err := os.Stat(dbPath); err == nil {
 		dbSize = fi.Size()

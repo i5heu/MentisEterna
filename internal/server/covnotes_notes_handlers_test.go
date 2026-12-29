@@ -25,10 +25,10 @@ import (
 // the "no actions for this note type" dispatch branch.
 type covnotesPlainPlugin struct{ manifest notetype.Manifest }
 
-func (p *covnotesPlainPlugin) ID() string                   { return p.manifest.ID }
-func (p *covnotesPlainPlugin) InitSchema(*sql.DB) error     { return nil }
-func (p *covnotesPlainPlugin) Manifest() notetype.Manifest  { return p.manifest }
-func (p *covnotesPlainPlugin) CronJobs() []notetype.CronJob { return nil }
+func (p *covnotesPlainPlugin) ID() string                         { return p.manifest.ID }
+func (p *covnotesPlainPlugin) InitSchema(notetype.SchemaDB) error { return nil }
+func (p *covnotesPlainPlugin) Manifest() notetype.Manifest        { return p.manifest }
+func (p *covnotesPlainPlugin) CronJobs() []notetype.CronJob       { return nil }
 
 // covnotesStubAutoTagger is a controllable llm.AutoTagger.
 type covnotesStubAutoTagger struct {
@@ -182,7 +182,7 @@ func TestCovnotesCreateNoteCoreDefaultsAndErrors(t *testing.T) {
 	s := newTestServer(t)
 
 	// Empty title and type are defaulted.
-	n, err := s.createNoteCore(createNoteInput{})
+	n, err := s.createNoteCore(context.Background(), createNoteInput{})
 	if err != nil {
 		t.Fatalf("createNoteCore defaults: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestCovnotesCreateNoteCoreDefaultsAndErrors(t *testing.T) {
 	}
 
 	// Whitespace-only title also counts as user-absent → Untitled.
-	n, err = s.createNoteCore(createNoteInput{Title: "   "})
+	n, err = s.createNoteCore(context.Background(), createNoteInput{Title: "   "})
 	if err != nil {
 		t.Fatalf("createNoteCore whitespace title: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestCovnotesCreateNoteCoreDefaultsAndErrors(t *testing.T) {
 	}
 
 	// High-private flag and tags persist.
-	n, err = s.createNoteCore(createNoteInput{Title: "T", HighPrivate: true, Tags: []string{"#Foo"}})
+	n, err = s.createNoteCore(context.Background(), createNoteInput{Title: "T", HighPrivate: true, Tags: []string{"#Foo"}})
 	if err != nil {
 		t.Fatalf("createNoteCore flags: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestCovnotesCreateNoteCoreDefaultsAndErrors(t *testing.T) {
 		validateErr:        errors.New("nope"),
 	}
 	covnotesRegisterPlugin(t, plugin)
-	_, err = s.createNoteCore(createNoteInput{Title: "T", Type: "covnotes_core", CustomData: json.RawMessage(`{"x":1}`)})
+	_, err = s.createNoteCore(context.Background(), createNoteInput{Title: "T", Type: "covnotes_core", CustomData: json.RawMessage(`{"x":1}`)})
 	var badReq *notetype.BadRequestError
 	if !errors.As(err, &badReq) {
 		t.Fatalf("invalid config error = %v, want BadRequestError", err)
@@ -229,7 +229,7 @@ func TestCovnotesCreateNoteCoreDefaultsAndErrors(t *testing.T) {
 	// SaveConfig failure → plain error (500 class), not BadRequestError.
 	plugin.validateErr = nil
 	plugin.saveErr = errors.New("save exploded")
-	_, err = s.createNoteCore(createNoteInput{Title: "T", Type: "covnotes_core", CustomData: json.RawMessage(`{"x":1}`)})
+	_, err = s.createNoteCore(context.Background(), createNoteInput{Title: "T", Type: "covnotes_core", CustomData: json.RawMessage(`{"x":1}`)})
 	if err == nil || errors.As(err, &badReq) {
 		t.Fatalf("save error = %v, want a non-BadRequest error", err)
 	}
@@ -240,10 +240,10 @@ func TestCovnotesCreateNoteCoreDefaultsAndErrors(t *testing.T) {
 	// Singleton conflict → BadRequestError.
 	singleton := &covnotesFakePlugin{manifest: notetype.Manifest{ID: "covnotes_coresingle", Label: "Core Single", Singleton: true}}
 	covnotesRegisterPlugin(t, singleton)
-	if _, err := s.createNoteCore(createNoteInput{Title: "one", Type: "covnotes_coresingle"}); err != nil {
+	if _, err := s.createNoteCore(context.Background(), createNoteInput{Title: "one", Type: "covnotes_coresingle"}); err != nil {
 		t.Fatalf("first singleton: %v", err)
 	}
-	_, err = s.createNoteCore(createNoteInput{Title: "two", Type: "covnotes_coresingle"})
+	_, err = s.createNoteCore(context.Background(), createNoteInput{Title: "two", Type: "covnotes_coresingle"})
 	if !errors.As(err, &badReq) {
 		t.Fatalf("second singleton error = %v, want BadRequestError", err)
 	}

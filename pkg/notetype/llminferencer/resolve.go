@@ -155,6 +155,17 @@ func (r *inferencerRow) effectiveBaseURL(tier string) (string, error) {
 	return "", fmt.Errorf("llm_inferencer: note %d: no base URL (provider %q has no default)", r.NoteID, r.Provider)
 }
 
+// NewConfigChatClient builds a config.toml-bound client with an explicitly
+// owned DB-backed statistics recorder. It is used for local pins and fallback
+// paths so they have the same ledger behavior as note-bound clients.
+func NewConfigChatClient(db *sql.DB, usage string) *llm.ChatClient {
+	client := llm.NewFeatureChatClient(usage)
+	if client != nil {
+		client.SetCallStatsRecorder(NewCallStatsRecorder(db))
+	}
+	return client
+}
+
 // ResolveChat resolves the chat client for an app usage (see
 // internal/llm's usage catalog).
 //
@@ -190,7 +201,7 @@ func ResolveChat(db *sql.DB, usage string) (*llm.ChatClient, ResolvedChat, error
 
 			if b.Local {
 				// Explicit local pin: the config.toml local LLM.
-				client := llm.NewFeatureChatClient(usage)
+				client := NewConfigChatClient(db, usage)
 				if client == nil {
 					return nil, res, fmt.Errorf("llm_inferencer: unknown usage %q", usage)
 				}
@@ -218,6 +229,7 @@ func ResolveChat(db *sql.DB, usage string) (*llm.ChatClient, ResolvedChat, error
 			// dials through the SSRF guard (internal/llm/ssrf.go).
 			client := llm.NewGuardedChatClientWithKey(baseURL, b.Model, row.Key).
 				TagUsage(usage, SourceNote, row.Provider)
+			client.SetCallStatsRecorder(NewCallStatsRecorder(db))
 			res = ResolvedChat{
 				Usage:            usage,
 				Source:           SourceNote,
@@ -233,7 +245,7 @@ func ResolveChat(db *sql.DB, usage string) (*llm.ChatClient, ResolvedChat, error
 	}
 
 	// Fallback: config.toml feature/tier system.
-	client := llm.NewFeatureChatClient(usage)
+	client := NewConfigChatClient(db, usage)
 	if client == nil {
 		return nil, res, fmt.Errorf("llm_inferencer: unknown usage %q", usage)
 	}

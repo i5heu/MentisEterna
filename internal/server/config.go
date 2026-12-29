@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"log"
 	"net"
 	"net/url"
@@ -30,15 +31,21 @@ type serverConfig struct {
 	TLSKeyFile           string
 }
 
-func loadServerConfig(addr string) serverConfig {
-	cfg := config.Get()
+func loadServerConfig(addr string) (serverConfig, error) {
+	return loadServerConfigWith(addr, config.Get())
+}
+
+func loadServerConfigWith(addr string, cfg *config.Config) (serverConfig, error) {
+	if cfg == nil {
+		cfg = config.Get()
+	}
 	certFile := strings.TrimSpace(cfg.Server.TLSCertFile)
 	keyFile := strings.TrimSpace(cfg.Server.TLSKeyFile)
 	switch {
 	case certFile == "" && keyFile == "":
 		// TLS disabled
 	case certFile == "" || keyFile == "":
-		log.Fatalf("server: tls_cert_file and tls_key_file must both be set to enable HTTPS (config.toml [server])")
+		return serverConfig{}, fmt.Errorf("server: tls_cert_file and tls_key_file must both be set to enable HTTPS (config.toml [server])")
 	}
 	tlsEnabled := certFile != "" && keyFile != ""
 
@@ -61,7 +68,7 @@ func loadServerConfig(addr string) serverConfig {
 
 	cookieSecure := parsed.Scheme == "https"
 	if !cookieSecure && !isLocalhostHost(parsed.Hostname()) {
-		log.Fatalf("server: public_base_url=%q must use https:// for non-localhost deployments", baseURL)
+		return serverConfig{}, fmt.Errorf("server: public_base_url=%q must use https:// for non-localhost deployments", baseURL)
 	}
 
 	rpID := strings.TrimSpace(cfg.Auth.WebAuthnRPID)
@@ -98,7 +105,7 @@ func loadServerConfig(addr string) serverConfig {
 		MaxJSONBodyBytes:     maxJSONBodyBytes,
 		TLSCertFile:          certFile,
 		TLSKeyFile:           keyFile,
-	}
+	}, nil
 }
 
 func defaultPublicBaseURL(addr string, tlsEnabled bool) string {

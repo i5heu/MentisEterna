@@ -15,25 +15,6 @@ import (
 	"github.com/i5heu/MentisEterna/internal/config"
 )
 
-// The call-stats sink is package-global shared state: everything that
-// installs it in tests must serialize against this mutex (install → emit →
-// restore happens under it), which keeps sink-using subtests isolated even
-// though the production sink is set exactly once at startup.
-var sinkTestMu sync.Mutex
-
-// lockSink serializes a subtest's use of the global sink and restores the
-// no-op state afterwards. The returned function restores AND unlocks.
-// lockSink serializes a test's use of the global sink and restores the
-// no-op state afterwards. The returned function restores AND unlocks. It
-// takes a testing.TB so rapid property bodies can use it too.
-func lockSink(fn func(CallStats)) func() {
-	sinkTestMu.Lock()
-	SetCallStatsSink(fn)
-	return func() {
-		SetCallStatsSink(nil)
-		sinkTestMu.Unlock()
-	}
-}
 func chatReply(content, usageJSON string) string {
 	usage := ""
 	if usageJSON != "" {
@@ -149,8 +130,7 @@ func TestTagUsageMutatesAndChains(t *testing.T) {
 // bad body) skipping emission would undercount calls in the ledger.
 func TestCompleteEmitsCallStats(t *testing.T) {
 	// The failure rows below must not pay the production retry budget;
-	// the sink and the config are process-global, so the subtests run
-	// sequentially under the sink lock.
+	// the config is process-global, so these subtests run sequentially.
 	fastRetries(t)
 	cases := map[string]struct {
 		status      int
@@ -211,11 +191,9 @@ func TestCompleteEmitsCallStats(t *testing.T) {
 			}
 
 			ch := make(chan CallStats, 1)
-			unlock := lockSink(func(s CallStats) { ch <- s })
-			defer unlock()
-
 			client := NewChatClient(url, "test-model").
 				TagUsage("rss_classify", ChatSourceNote, "openrouter")
+			client.SetCallStatsRecorder(CallStatsRecorder(func(s CallStats) { ch <- s }))
 			reply, err := client.Complete([]ChatMessage{{Role: "user", Content: "ping"}})
 
 			if (err == nil) != tc.wantOK {
@@ -253,33 +231,29 @@ func TestCompleteEmitsCallStats(t *testing.T) {
 	}
 }
 
-// TestEmitCallStatsWithoutSink: with no sink installed (tests, tool
-// binaries without the server), emitting must be a silent no-op — the
-// llm package is usable standalone. Failure mode prevented: stats
-// plumbing turning ordinary LLM calls into panics when unwired.
-func TestEmitCallStatsWithoutSink(t *testing.T) {
-	unlock := lockSink(nil)
-	defer unlock()
-	emitCallStats(CallStats{OK: true}) // must not panic or block
+// TestCallStatsRecorderWithoutRecorder: an unconfigured client and a nil
+// recorder are silent no-ops, so the llm package remains usable standalone.
+func TestCallStatsRecorderWithoutRecorder(t *testing.T) {
+	var recorder CallStatsRecorder
+	recorder.Record(CallStats{OK: true}) // must not panic or block
 	srv := newChatServer(t, 200, chatReply("ok", ""))
 	if _, err := NewChatClient(srv.URL, "m").Complete([]ChatMessage{{Role: "user", Content: "x"}}); err != nil {
-		t.Fatalf("Complete with no sink: %v", err)
+		t.Fatalf("Complete with no recorder: %v", err)
 	}
 }
 
-// TestEmitCallStatsRecoversPanic: a panicking sink must never take an
-// LLM call down — telemetry is best-effort by contract. Regression here
-// would turn a buggy recorder into broken inference for the whole app.
-func TestEmitCallStatsRecoversPanic(t *testing.T) {
-	unlock := lockSink(func(CallStats) { panic("boom") })
-	defer unlock()
-	// Direct emission with a panicking sink.
-	emitCallStats(CallStats{OK: true}) // recovered
+// TestCallStatsRecorderRecoversPanic: a panicking recorder must never take
+// an LLM call down — telemetry is best-effort by contract.
+func TestCallStatsRecorderRecoversPanic(t *testing.T) {
+	recorder := CallStatsRecorder(func(CallStats) { panic("boom") })
+	recorder.Record(CallStats{OK: true}) // recovered
 	// And through a real call: the reply still comes back.
 	srv := newChatServer(t, 200, chatReply("still-ok", ""))
-	reply, err := NewChatClient(srv.URL, "m").Complete([]ChatMessage{{Role: "user", Content: "x"}})
+	client := NewChatClient(srv.URL, "m")
+	client.SetCallStatsRecorder(recorder)
+	reply, err := client.Complete([]ChatMessage{{Role: "user", Content: "x"}})
 	if err != nil {
-		t.Fatalf("Complete despite panicking sink: %v", err)
+		t.Fatalf("Complete despite panicking recorder: %v", err)
 	}
 	if reply != "still-ok" {
 		t.Fatalf("reply = %q", reply)
@@ -287,7 +261,7 @@ func TestEmitCallStatsRecoversPanic(t *testing.T) {
 }
 
 // TestCompleteEmitsUnderConcurrency: concurrent completions against one
-// backend must each be reported exactly once — the sink sees one record
+// backend must each be reported exactly once — the recorder sees one record
 // per call, none lost or duplicated (WaitGroup-synchronized, no sleeps).
 // Failure mode prevented: a data race or lost emission under the chained
 // transport mutexes would corrupt the token ledger.
@@ -301,12 +275,11 @@ func TestCompleteEmitsUnderConcurrency(t *testing.T) {
 
 	var mu sync.Mutex
 	got := make(map[string]int) // by usage tag
-	unlock := lockSink(func(s CallStats) {
+	recorder := CallStatsRecorder(func(s CallStats) {
 		mu.Lock()
 		got[s.Usage]++
 		mu.Unlock()
 	})
-	defer unlock()
 
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
@@ -315,6 +288,7 @@ func TestCompleteEmitsUnderConcurrency(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			client := NewChatClient(srv.URL, "m").TagUsage(usage, ChatSourceConfig, "")
+			client.SetCallStatsRecorder(recorder)
 			if _, err := client.Complete([]ChatMessage{{Role: "user", Content: "x"}}); err != nil {
 				t.Errorf("complete: %v", err)
 			}
@@ -338,8 +312,6 @@ func TestCompleteEmitsUnderConcurrency(t *testing.T) {
 // pass-through of the backend's usage block (no drift, no clamping).
 func TestCallStatsPBT(t *testing.T) {
 	fastRetries(t) // success-only: skip the per-request pacing
-	// The global sink lock is held for the whole property run — running
-	// this in parallel would just serialize all sink tests behind it.
 	rapid.Check(t, func(t *rapid.T) {
 		prompt := rapid.IntRange(0, 1_000_000).Draw(t, "prompt")
 		completion := rapid.IntRange(0, 1_000_000).Draw(t, "completion")
@@ -358,10 +330,8 @@ func TestCallStatsPBT(t *testing.T) {
 		defer srv.Close()
 
 		ch := make(chan CallStats, 1)
-		unlock := lockSink(func(s CallStats) { ch <- s })
-		defer unlock()
-
 		client := NewChatClient(srv.URL, "m").TagUsage("pbt", ChatSourceNote, "openrouter")
+		client.SetCallStatsRecorder(CallStatsRecorder(func(s CallStats) { ch <- s }))
 		gotReply, err := client.Complete([]ChatMessage{{Role: "user", Content: "x"}})
 		if err != nil {
 			t.Fatalf("complete: %v", err)

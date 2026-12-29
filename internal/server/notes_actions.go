@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -75,7 +74,7 @@ func (s *Server) dispatchAction(w http.ResponseWriter, r *http.Request, noteID i
 		return
 	}
 
-	plugin, exists := notetype.Registry[noteType]
+	plugin, exists := s.pluginRegistry()[noteType]
 	if !exists {
 		http.Error(w, "no actions for this note type", http.StatusNotFound)
 		return
@@ -87,7 +86,7 @@ func (s *Server) dispatchAction(w http.ResponseWriter, r *http.Request, noteID i
 		return
 	}
 
-	result, err := ah.HandleAction(context.Background(), s.db.DB, 0, noteID, actionID, params)
+	result, err := ah.HandleAction(r.Context(), s.db.DB, 0, noteID, actionID, params)
 	if err != nil {
 		if errors.Is(err, notetype.ErrUnknownAction) {
 			http.Error(w, err.Error(), http.StatusNotFound)

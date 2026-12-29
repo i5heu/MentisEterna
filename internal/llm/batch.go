@@ -22,8 +22,9 @@ package llm
 // The client is provider-agnostic on the wire but the endpoints only exist
 // on Mistral La Plateforme; the RSS plugin gates eligibility on the resolved
 // provider (see pkg/notetype/rss/batch.go). Per-request call statistics are
-// emitted to the app's global LLM ledger as the results are parsed, so batch
-// traffic is accounted exactly like direct calls (one row per request).
+// emitted to the app-wide LLM ledger as the results are parsed, so batch
+// traffic is accounted exactly like direct calls (one row per request) through
+// the batch client's owned recorder.
 
 import (
 	"bytes"
@@ -119,7 +120,9 @@ type BatchClient struct {
 	Usage    string
 	Source   string
 	Provider string
-	http     *http.Client
+
+	callStatsEmitter
+	http *http.Client
 }
 
 // newBatchHTTPClient builds the single-shot client: same timeout and TLS
@@ -148,9 +151,9 @@ func NewBatchClient(baseURL, model, apiKey string) *BatchClient {
 }
 
 // NewBatchClientFromChat derives a batch client from a resolved chat client,
-// carrying over the model, credentials, and ledger tags (not the HTTP
-// client — see BatchClient). A guarded chat client (note-sourced base URL)
-// yields a guarded batch client.
+// carrying over the model, credentials, ledger tags, and call-statistics
+// recorder (not the HTTP client — see BatchClient). A guarded chat client
+// (note-sourced base URL) yields a guarded batch client.
 func NewBatchClientFromChat(c *ChatClient) *BatchClient {
 	if c == nil {
 		return nil
@@ -160,13 +163,14 @@ func NewBatchClientFromChat(c *ChatClient) *BatchClient {
 		httpClient = newGuardedBatchHTTPClient()
 	}
 	return &BatchClient{
-		BaseURL:  c.BaseURL,
-		APIKey:   c.APIKey,
-		Model:    c.Model,
-		Usage:    c.Usage,
-		Source:   c.Source,
-		Provider: c.Provider,
-		http:     httpClient,
+		BaseURL:          c.BaseURL,
+		APIKey:           c.APIKey,
+		Model:            c.Model,
+		Usage:            c.Usage,
+		Source:           c.Source,
+		Provider:         c.Provider,
+		callStatsEmitter: c.callStatsEmitter,
+		http:             httpClient,
 	}
 }
 
@@ -379,7 +383,7 @@ func (b *BatchClient) resultFromRow(row batchResultRow) BatchResult {
 	fail := func(msg string) BatchResult {
 		res.Err = msg
 		stats.Error = msg
-		emitCallStats(stats)
+		b.emitCallStats(stats)
 		return res
 	}
 
@@ -402,7 +406,7 @@ func (b *BatchClient) resultFromRow(row batchResultRow) BatchResult {
 	res.StatusCode = row.Response.StatusCode
 	res.Content = string(cr.Choices[0].Message.Content)
 	stats.OK = true
-	emitCallStats(stats)
+	b.emitCallStats(stats)
 	return res
 }
 

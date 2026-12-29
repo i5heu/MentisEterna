@@ -81,7 +81,7 @@ func covptNewFakePlugin(id string) *covptFakePlugin {
 
 func (p *covptFakePlugin) ID() string { return p.id }
 
-func (p *covptFakePlugin) InitSchema(db *sql.DB) error {
+func (p *covptFakePlugin) InitSchema(db notetype.SchemaDB) error {
 	p.initSchemaCalls++
 	if p.initSchemaErr != nil {
 		return p.initSchemaErr
@@ -164,7 +164,7 @@ type covptMinimalPlugin struct {
 
 func (p *covptMinimalPlugin) ID() string { return p.id }
 
-func (p *covptMinimalPlugin) InitSchema(db *sql.DB) error {
+func (p *covptMinimalPlugin) InitSchema(db notetype.SchemaDB) error {
 	if p.initSchemaEr != nil {
 		return p.initSchemaEr
 	}

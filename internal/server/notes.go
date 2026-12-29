@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/i5heu/MentisEterna/internal/notebody"
 	"github.com/i5heu/MentisEterna/internal/searchindex"
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 )
@@ -89,6 +90,10 @@ func scanSummary(row interface{ Scan(...any) error }) (NoteSummary, error) {
 
 // enrichDetail attaches plugin config/view, tags, and attachments to a note detail.
 func (s *Server) enrichDetail(n *NoteDetail) {
+	s.enrichDetailContext(context.Background(), n)
+}
+
+func (s *Server) enrichDetailContext(ctx context.Context, n *NoteDetail) {
 	if n == nil {
 		return
 	}
@@ -119,7 +124,7 @@ func (s *Server) enrichDetail(n *NoteDetail) {
 	}
 	n.AutoTags = autoTags
 
-	plugin, exists := notetype.Registry[n.Type]
+	plugin, exists := s.pluginRegistry()[n.Type]
 	if !exists {
 		return
 	}
@@ -128,7 +133,7 @@ func (s *Server) enrichDetail(n *NoteDetail) {
 
 	// Config
 	if cl, ok := plugin.(notetype.ConfigLoader); ok {
-		config, err := cl.LoadConfig(context.Background(), s.db.DB, 0, n.ID)
+		config, err := cl.LoadConfig(ctx, s.db.DB, 0, n.ID)
 		if err != nil {
 			log.Printf("notetype: load config for note %d (type=%s): %v", n.ID, n.Type, err)
 		} else if len(config) > 0 {
@@ -141,7 +146,7 @@ func (s *Server) enrichDetail(n *NoteDetail) {
 
 	// View
 	if vb, ok := plugin.(notetype.ViewBuilder); ok {
-		view, err := vb.BuildView(context.Background(), s.db.DB, 0, n.ID)
+		view, err := vb.BuildView(ctx, s.db.DB, 0, n.ID)
 		if err != nil {
 			log.Printf("notetype: build view for note %d (type=%s): %v", n.ID, n.Type, err)
 		} else {
@@ -196,7 +201,7 @@ func (s *Server) createNote(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeJSONBody(w, r, &in) {
 		return
 	}
-	n, err := s.createNoteCore(createNoteInput{
+	n, err := s.createNoteCore(r.Context(), createNoteInput{
 		Title:       in.Title,
 		Body:        in.Body,
 		ParentID:    in.ParentID,
@@ -249,7 +254,13 @@ func normalizeCustomData(raw json.RawMessage) json.RawMessage {
 func singletonCheck(q interface {
 	QueryRow(query string, args ...any) *sql.Row
 }, noteType string, excludeID int64) error {
-	plugin, exists := notetype.Registry[noteType]
+	return singletonCheckWithRegistry(q, notetype.Registry, noteType, excludeID)
+}
+
+func singletonCheckWithRegistry(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, registry map[string]notetype.Plugin, noteType string, excludeID int64) error {
+	plugin, exists := registry[noteType]
 	if !exists || !plugin.Manifest().Singleton {
 		return nil
 	}
@@ -312,7 +323,7 @@ func validateParentRef(q interface {
 // every post-creation side effect (recipe classification, media
 // reconciliation, embedding/title/auto-tag jobs, live notification). Invalid
 // plugin config yields a *notetype.BadRequestError; other errors are internal.
-func (s *Server) createNoteCore(in createNoteInput) (NoteDetail, error) {
+func (s *Server) createNoteCore(ctx context.Context, in createNoteInput) (NoteDetail, error) {
 	in.CustomData = normalizeCustomData(in.CustomData)
 	userProvidedTitle := strings.TrimSpace(in.Title) != ""
 	if !userProvidedTitle {
@@ -323,7 +334,7 @@ func (s *Server) createNoteCore(in createNoteInput) (NoteDetail, error) {
 	}
 
 	// Validate custom data against the plugin, if any.
-	if plugin, exists := notetype.Registry[in.Type]; exists && len(in.CustomData) > 0 {
+	if plugin, exists := s.pluginRegistry()[in.Type]; exists && len(in.CustomData) > 0 {
 		if cv, ok := plugin.(notetype.ConfigValidator); ok {
 			if err := cv.ValidateConfig(in.CustomData); err != nil {
 				return NoteDetail{}, &notetype.BadRequestError{Message: err.Error()}
@@ -331,14 +342,14 @@ func (s *Server) createNoteCore(in createNoteInput) (NoteDetail, error) {
 		}
 	}
 
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return NoteDetail{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	// Singleton note types (one per app) — checked inside the transaction.
-	if err := singletonCheck(tx, in.Type, 0); err != nil {
+	if err := singletonCheckWithRegistry(tx, s.pluginRegistry(), in.Type, 0); err != nil {
 		return NoteDetail{}, err
 	}
 
@@ -349,14 +360,14 @@ func (s *Server) createNoteCore(in createNoteInput) (NoteDetail, error) {
 	id, _ := res.LastInsertId()
 	resolvedBody := in.Body
 
-	if _, err = tx.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, id, resolvedBody); err != nil {
+	if err = notebody.Insert(ctx, tx, id, resolvedBody); err != nil {
 		return NoteDetail{}, err
 	}
 
 	// Let the plugin persist its config.
-	if plugin, exists := notetype.Registry[in.Type]; exists && len(in.CustomData) > 0 {
+	if plugin, exists := s.pluginRegistry()[in.Type]; exists && len(in.CustomData) > 0 {
 		if cs, ok := plugin.(notetype.ConfigSaver); ok {
-			if err := cs.SaveConfig(context.Background(), tx, 0, id, in.CustomData); err != nil {
+			if err := cs.SaveConfig(ctx, tx, 0, id, in.CustomData); err != nil {
 				return NoteDetail{}, err
 			}
 		}
@@ -367,6 +378,17 @@ func (s *Server) createNoteCore(in createNoteInput) (NoteDetail, error) {
 		return NoteDetail{}, err
 	}
 
+	notifyIDs := []int64{id}
+	if in.ParentID != nil && *in.ParentID > 0 {
+		notifyIDs = append(notifyIDs, *in.ParentID)
+	}
+	effects := noteWriteEffects{
+		vssIndex: true, generateTitle: !userProvidedTitle, titleBody: resolvedBody,
+		autoTags: true, liveReason: "created", liveNoteIDs: notifyIDs,
+	}
+	if err := s.recordNoteEffectsTx(ctx, tx, id, effects); err != nil {
+		return NoteDetail{}, err
+	}
 	if err = tx.Commit(); err != nil {
 		return NoteDetail{}, err
 	}
@@ -376,7 +398,7 @@ func (s *Server) createNoteCore(in createNoteInput) (NoteDetail, error) {
 
 	// Reconcile inline file refs from markdown body (after commit).
 	if s.mediaService != nil && resolvedBody != "" {
-		orphaned, err := s.mediaService.ReconcileInlineRefs(context.Background(), id, resolvedBody)
+		orphaned, err := s.mediaService.ReconcileInlineRefs(ctx, id, resolvedBody)
 		if err != nil {
 			log.Printf("media: reconcile inline refs for note %d: %v", id, err)
 		} else if len(orphaned) > 0 {
@@ -384,29 +406,11 @@ func (s *Server) createNoteCore(in createNoteInput) (NoteDetail, error) {
 		}
 	}
 
-	sum, err := scanSummary(s.db.QueryRow(noteSelectSQL+` WHERE n.id = ?`, id))
+	n, err := s.loadNoteDetail(ctx, id)
 	if err != nil {
 		return NoteDetail{}, err
 	}
-	n := NoteDetail{
-		ID: sum.ID, Title: sum.Title, ParentID: sum.ParentID,
-		Type: sum.Type, Pinned: sum.Pinned, HighPrivate: sum.HighPrivate,
-		Body: sum.Body, CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
-	}
-	s.enrichDetail(&n)
-	n.Attachments, _ = s.loadNoteAttachments(n.ID)
-	// Async search embedding sync via job queue.
-	s.enqueueVSSIndex(id)
-	// Async title generation (only if the user didn't provide one)
-	if !userProvidedTitle {
-		s.enqueueTitleGeneration(id, resolvedBody)
-	}
-	s.enqueueAutoTagGeneration(id)
-	notifyIDs := []int64{id}
-	if in.ParentID != nil && *in.ParentID > 0 {
-		notifyIDs = append(notifyIDs, *in.ParentID)
-	}
-	s.notifyNotesChanged("created", notifyIDs...)
+	s.dispatchNoteEffects(ctx, id, effects)
 	return n, nil
 }
 
@@ -435,6 +439,7 @@ func (s *Server) getNote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	id, ok := noteID(w, r)
 	if !ok {
 		return
@@ -460,17 +465,8 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		in.Type = "standard"
 	}
 
-	var previousParentID sql.NullInt64
-	if err := s.db.QueryRow(`SELECT parent_id FROM notes WHERE id = ?`, id).Scan(&previousParentID); errors.Is(err, sql.ErrNoRows) {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	} else if err != nil {
-		writeErr(w, err)
-		return
-	}
-
 	// Validate custom data against the plugin.
-	if plugin, exists := notetype.Registry[in.Type]; exists && len(in.CustomData) > 0 {
+	if plugin, exists := s.pluginRegistry()[in.Type]; exists && len(in.CustomData) > 0 {
 		if cv, ok := plugin.(notetype.ConfigValidator); ok {
 			if err := cv.ValidateConfig(in.CustomData); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -480,16 +476,25 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resolvedBody := s.resolveUploadPlaceholders(id, in.Body)
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var previousParentID sql.NullInt64
+	if err := tx.QueryRow(`SELECT parent_id FROM notes WHERE id = ?`, id).Scan(&previousParentID); errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	} else if err != nil {
+		writeErr(w, err)
+		return
+	}
+
 	// Singleton note types (one per app) — the note itself is excluded so
 	// an existing singleton note can still be edited.
-	if err := singletonCheck(tx, in.Type, id); err != nil {
+	if err := singletonCheckWithRegistry(tx, s.pluginRegistry(), in.Type, id); err != nil {
 		var badReq *notetype.BadRequestError
 		if errors.As(err, &badReq) {
 			http.Error(w, badReq.Error(), http.StatusBadRequest)
@@ -529,7 +534,7 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err = tx.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, id, resolvedBody); err != nil {
+	if err = notebody.Insert(ctx, tx, id, resolvedBody); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -538,9 +543,9 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 	// ran unconditionally — with no custom_data sent (or a JSON null,
 	// see normalizeCustomData) a plugin's delete-then-insert SaveConfig
 	// would wipe the persisted config on every unrelated note update.
-	if plugin, exists := notetype.Registry[in.Type]; exists && len(in.CustomData) > 0 {
+	if plugin, exists := s.pluginRegistry()[in.Type]; exists && len(in.CustomData) > 0 {
 		if cs, ok := plugin.(notetype.ConfigSaver); ok {
-			if err := cs.SaveConfig(context.Background(), tx, 0, id, in.CustomData); err != nil {
+			if err := cs.SaveConfig(ctx, tx, 0, id, in.CustomData); err != nil {
 				writeErr(w, err)
 				return
 			}
@@ -553,6 +558,21 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	notifyIDs := []int64{id}
+	if previousParentID.Valid && previousParentID.Int64 > 0 {
+		notifyIDs = append(notifyIDs, previousParentID.Int64)
+	}
+	if in.ParentID != nil && *in.ParentID > 0 {
+		notifyIDs = append(notifyIDs, *in.ParentID)
+	}
+	effects := noteWriteEffects{
+		vssIndex: true, generateTitle: !userProvidedTitle, titleBody: resolvedBody,
+		autoTags: true, liveReason: "updated", liveNoteIDs: notifyIDs,
+	}
+	if err := s.recordNoteEffectsTx(ctx, tx, id, effects); err != nil {
+		writeErr(w, err)
+		return
+	}
 	if err = tx.Commit(); err != nil {
 		writeErr(w, err)
 		return
@@ -563,7 +583,7 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 
 	// Reconcile inline file refs from markdown body (after commit).
 	if s.mediaService != nil && resolvedBody != "" {
-		orphaned, err := s.mediaService.ReconcileInlineRefs(context.Background(), id, resolvedBody)
+		orphaned, err := s.mediaService.ReconcileInlineRefs(ctx, id, resolvedBody)
 		if err != nil {
 			log.Printf("media: reconcile inline refs for note %d: %v", id, err)
 		} else if len(orphaned) > 0 {
@@ -571,34 +591,12 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var n NoteDetail
-	sum, err := scanSummary(s.db.QueryRow(noteSelectSQL+` WHERE n.id = ?`, id))
+	n, err := s.loadNoteDetail(ctx, id)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	n = NoteDetail{
-		ID: sum.ID, Title: sum.Title, ParentID: sum.ParentID,
-		Type: sum.Type, Pinned: sum.Pinned, HighPrivate: sum.HighPrivate,
-		Body: sum.Body, CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
-	}
-	s.enrichDetail(&n)
-	n.Attachments, _ = s.loadNoteAttachments(n.ID)
-	// Async search embedding sync via job queue.
-	s.enqueueVSSIndex(id)
-	// Async title generation (only if the user didn't provide one)
-	if !userProvidedTitle {
-		s.enqueueTitleGeneration(id, resolvedBody)
-	}
-	s.enqueueAutoTagGeneration(id)
-	notifyIDs := []int64{id}
-	if previousParentID.Valid && previousParentID.Int64 > 0 {
-		notifyIDs = append(notifyIDs, previousParentID.Int64)
-	}
-	if in.ParentID != nil && *in.ParentID > 0 {
-		notifyIDs = append(notifyIDs, *in.ParentID)
-	}
-	s.notifyNotesChanged("updated", notifyIDs...)
+	s.dispatchNoteEffects(ctx, id, effects)
 	writeJSON(w, http.StatusOK, n)
 }
 
@@ -680,6 +678,7 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request) {
 // setNotePin toggles the pinned status of a note.
 // POST /notes/:id/pin with {"pinned": true|false}
 func (s *Server) setNotePin(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -694,7 +693,13 @@ func (s *Server) setNotePin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.db.Exec(`UPDATE notes SET pinned = ? WHERE id = ?`, in.Pinned, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE notes SET pinned = ? WHERE id = ?`, in.Pinned, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -703,9 +708,18 @@ func (s *Server) setNotePin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	effects := noteWriteEffects{liveReason: "pin_changed", liveNoteIDs: []int64{id}}
+	if err := s.recordNoteEffectsTx(ctx, tx, id, effects); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeErr(w, err)
+		return
+	}
 
 	var n NoteDetail
-	sum, err := scanSummary(s.db.QueryRow(noteSelectSQL+` WHERE n.id = ?`, id))
+	sum, err := scanSummary(s.db.QueryRowContext(ctx, noteSelectSQL+` WHERE n.id = ?`, id))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -715,8 +729,8 @@ func (s *Server) setNotePin(w http.ResponseWriter, r *http.Request) {
 		Type: sum.Type, Pinned: sum.Pinned, HighPrivate: sum.HighPrivate,
 		Body: sum.Body, CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
 	}
-	s.enrichDetail(&n)
-	s.notifyNotesChanged("pin_changed", id)
+	s.enrichDetailContext(ctx, &n)
+	s.dispatchNoteEffects(ctx, id, effects)
 	writeJSON(w, http.StatusOK, n)
 }
 
@@ -726,6 +740,7 @@ func (s *Server) setNotePin(w http.ResponseWriter, r *http.Request) {
 // prompts (e.g. the RSS classification prompt) downgrade to the local LLM.
 // POST /notes/:id/privacy with {"high_private": true|false}
 func (s *Server) setNotePrivacy(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -740,7 +755,13 @@ func (s *Server) setNotePrivacy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.db.Exec(`UPDATE notes SET high_private = ? WHERE id = ?`, in.HighPrivate, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE notes SET high_private = ? WHERE id = ?`, in.HighPrivate, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -749,9 +770,18 @@ func (s *Server) setNotePrivacy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	effects := noteWriteEffects{liveReason: "privacy_changed", liveNoteIDs: []int64{id}}
+	if err := s.recordNoteEffectsTx(ctx, tx, id, effects); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeErr(w, err)
+		return
+	}
 
 	var n NoteDetail
-	sum, err := scanSummary(s.db.QueryRow(noteSelectSQL+` WHERE n.id = ?`, id))
+	sum, err := scanSummary(s.db.QueryRowContext(ctx, noteSelectSQL+` WHERE n.id = ?`, id))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -761,8 +791,8 @@ func (s *Server) setNotePrivacy(w http.ResponseWriter, r *http.Request) {
 		Type: sum.Type, Pinned: sum.Pinned, HighPrivate: sum.HighPrivate,
 		Body: sum.Body, CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
 	}
-	s.enrichDetail(&n)
-	s.notifyNotesChanged("privacy_changed", id)
+	s.enrichDetailContext(ctx, &n)
+	s.dispatchNoteEffects(ctx, id, effects)
 	writeJSON(w, http.StatusOK, n)
 }
 

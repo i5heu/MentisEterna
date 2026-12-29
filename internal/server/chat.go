@@ -134,7 +134,7 @@ func (s *Server) archiveChat(w http.ResponseWriter, r *http.Request) {
 	client, res, err := llminferencer.ResolveChat(s.db.DB, "chat")
 	if err != nil || client == nil {
 		log.Printf("archive chat: resolve chat usage: %v", err)
-		client = llm.NewFeatureChatClient("chat")
+		client = llminferencer.NewConfigChatClient(s.db.DB, "chat")
 		res = llminferencer.ResolvedChat{Usage: "chat", Source: llminferencer.SourceConfig}
 	}
 	remote := res.Source == llminferencer.SourceNote

@@ -39,8 +39,10 @@
                 "required": [
                     "id",
                     "title",
+                    "parent_id",
                     "type",
                     "pinned",
+                    "high_private",
                     "body",
                     "created_at",
                     "updated_at"
@@ -94,12 +96,15 @@
                 "required": [
                     "id",
                     "title",
+                    "parent_id",
                     "type",
                     "pinned",
+                    "high_private",
                     "body",
                     "created_at",
                     "updated_at",
-                    "tags"
+                    "tags",
+                    "auto_tags"
                 ],
                 "properties": {
                     "id": {
@@ -145,6 +150,13 @@
                         },
                         "description": "Tag names attached to this note"
                     },
+                    "auto_tags": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "description": "Model-generated tag names attached to this note"
+                    },
                     "attachments": {
                         "type": "array",
                         "items": {
@@ -181,7 +193,8 @@
                     "size_bytes",
                     "url",
                     "is_image",
-                    "is_audio"
+                    "is_audio",
+                    "is_video"
                 ],
                 "properties": {
                     "id": {
@@ -206,6 +219,9 @@
                         "type": "boolean"
                     },
                     "is_audio": {
+                        "type": "boolean"
+                    },
+                    "is_video": {
                         "type": "boolean"
                     }
                 }
@@ -272,13 +288,23 @@
                     {
                         "type": "object",
                         "required": [
-                            "distance"
+                            "distance",
+                            "tags"
                         ],
                         "properties": {
                             "distance": {
                                 "type": "number",
                                 "format": "double",
                                 "description": "Cosine distance from query embedding (lower = more relevant)"
+                            },
+                            "path": {
+                                "type": "string"
+                            },
+                            "tags": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                }
                             }
                         }
                     }
@@ -344,6 +370,10 @@
                     "has_actions": {
                         "type": "boolean",
                         "description": "Whether this type supports RPC actions"
+                    },
+                    "singleton": {
+                        "type": "boolean",
+                        "description": "Whether at most one note of this type may exist in the app"
                     }
                 }
             },
@@ -575,42 +605,90 @@
                         "type": "integer",
                         "format": "int64"
                     },
+                    "plugin_id": {
+                        "type": "string"
+                    },
                     "job_name": {
                         "type": "string"
                     },
                     "status": {
                         "type": "string",
                         "enum": [
-                            "pending",
+                            "planned",
                             "running",
+                            "done",
+                            "errored",
+                            "cancelled",
+                            "pending",
                             "completed",
                             "failed",
-                            "cancelled"
-                        ]
+                            "finished"
+                        ],
+                        "description": "Current statuses are planned/running/done/errored/cancelled; pending/completed/failed/finished are read-compatible legacy values"
                     },
-                    "result": {
+                    "priority": {
+                        "type": "integer",
+                        "enum": [
+                            -1,
+                            0,
+                            1
+                        ],
+                        "description": "Queue priority lane"
+                    },
+                    "retry_count": {
+                        "type": "integer"
+                    },
+                    "worker_id": {
+                        "type": "integer"
+                    },
+                    "payload": {
+                        "description": "Job-specific JSON payload"
+                    },
+                    "started_at": {
                         "type": "string",
-                        "nullable": true
+                        "format": "date-time"
+                    },
+                    "finished_at": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "next_run_at": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "duration_ms": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "progress_done": {
+                        "type": "integer"
+                    },
+                    "progress_total": {
+                        "type": "integer"
+                    },
+                    "progress_message": {
+                        "type": "string"
                     },
                     "error": {
-                        "type": "string",
-                        "nullable": true
+                        "type": "string"
+                    },
+                    "result": {
+                        "type": "string"
                     },
                     "created_at": {
                         "type": "string",
                         "format": "date-time"
-                    },
-                    "started_at": {
-                        "type": "string",
-                        "format": "date-time",
-                        "nullable": true
-                    },
-                    "finished_at": {
-                        "type": "string",
-                        "format": "date-time",
-                        "nullable": true
                     }
-                }
+                },
+                "required": [
+                    "id",
+                    "plugin_id",
+                    "job_name",
+                    "status",
+                    "priority",
+                    "retry_count",
+                    "created_at"
+                ]
             },
             "JobListResponse": {
                 "type": "object",
@@ -621,10 +699,15 @@
                             "$ref": "#/components/schemas/JobRun"
                         }
                     },
-                    "total": {
-                        "type": "integer"
+                    "pending_count": {
+                        "type": "integer",
+                        "description": "Number of planned or running runs"
                     }
-                }
+                },
+                "required": [
+                    "runs",
+                    "pending_count"
+                ]
             },
             "Device": {
                 "type": "object",
@@ -742,7 +825,15 @@
                     "high_private": {
                         "type": "boolean"
                     }
-                }
+                },
+                "required": [
+                    "id",
+                    "title",
+                    "type",
+                    "distance",
+                    "updated_at",
+                    "high_private"
+                ]
             },
             "RelatedNotesResponse": {
                 "type": "object",
@@ -756,7 +847,11 @@
                             "$ref": "#/components/schemas/RelatedNote"
                         }
                     }
-                }
+                },
+                "required": [
+                    "available",
+                    "results"
+                ]
             },
             "ArchiveChatRequest": {
                 "type": "object",
@@ -784,6 +879,8 @@
                         "enum": [
                             "status",
                             "sources",
+                            "thinking.delta",
+                            "answer.delta",
                             "answer",
                             "done",
                             "error"
@@ -802,8 +899,7 @@
                         }
                     },
                     "routing": {
-                        "type": "object",
-                        "description": "How the chat usage resolved: source (note|local|config), provider, model, base_url, tier, warning"
+                        "$ref": "#/components/schemas/ChatRouting"
                     },
                     "private_excluded": {
                         "type": "integer",
@@ -811,6 +907,155 @@
                     },
                     "answer": {
                         "type": "string"
+                    },
+                    "thinking": {
+                        "type": "string",
+                        "description": "Complete reasoning text in the final answer event"
+                    },
+                    "delta": {
+                        "type": "string",
+                        "description": "Incremental reasoning or answer text"
+                    }
+                },
+                "required": [
+                    "type"
+                ]
+            },
+            "ChatRouting": {
+                "type": "object",
+                "required": [
+                    "source",
+                    "model"
+                ],
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "enum": [
+                            "note",
+                            "local",
+                            "config"
+                        ]
+                    },
+                    "provider": {
+                        "type": "string"
+                    },
+                    "model": {
+                        "type": "string"
+                    },
+                    "base_url": {
+                        "type": "string"
+                    },
+                    "tier": {
+                        "type": "string"
+                    },
+                    "warning": {
+                        "type": "string"
+                    }
+                }
+            },
+            "SearchStreamEvent": {
+                "type": "object",
+                "required": [
+                    "type"
+                ],
+                "properties": {
+                    "type": {
+                        "type": "string",
+                        "enum": [
+                            "status",
+                            "section",
+                            "done",
+                            "error"
+                        ]
+                    },
+                    "phase": {
+                        "type": "string"
+                    },
+                    "message": {
+                        "type": "string"
+                    },
+                    "section": {
+                        "$ref": "#/components/schemas/SearchSection"
+                    },
+                    "total": {
+                        "type": "integer"
+                    }
+                }
+            },
+            "SearchSection": {
+                "type": "object",
+                "required": [
+                    "key",
+                    "label",
+                    "results"
+                ],
+                "properties": {
+                    "key": {
+                        "type": "string"
+                    },
+                    "label": {
+                        "type": "string"
+                    },
+                    "description": {
+                        "type": "string"
+                    },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/SearchResult"
+                        }
+                    }
+                }
+            },
+            "OCRResult": {
+                "type": "object",
+                "required": [
+                    "file_id",
+                    "ocr_text",
+                    "model"
+                ],
+                "properties": {
+                    "file_id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "ocr_text": {
+                        "type": "string"
+                    },
+                    "model": {
+                        "type": "string"
+                    },
+                    "error": {
+                        "type": "string"
+                    },
+                    "truncated": {
+                        "type": "boolean"
+                    }
+                }
+            },
+            "STTResult": {
+                "type": "object",
+                "required": [
+                    "file_id",
+                    "stt_text",
+                    "model"
+                ],
+                "properties": {
+                    "file_id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "stt_text": {
+                        "type": "string"
+                    },
+                    "model": {
+                        "type": "string"
+                    },
+                    "error": {
+                        "type": "string"
+                    },
+                    "truncated": {
+                        "type": "boolean"
                     }
                 }
             }
@@ -891,6 +1136,9 @@
                     },
                     "401": {
                         "description": "Not authenticated"
+                    },
+                    "503": {
+                        "description": "Passkeys are disabled on this server"
                     }
                 }
             }
@@ -909,6 +1157,12 @@
                     },
                     "400": {
                         "description": "Invalid attestation"
+                    },
+                    "503": {
+                        "description": "Passkeys are disabled on this server"
+                    },
+                    "401": {
+                        "description": "Authentication required"
                     }
                 }
             }
@@ -925,6 +1179,9 @@
                 "responses": {
                     "200": {
                         "description": "Request options JSON"
+                    },
+                    "503": {
+                        "description": "Passkeys are disabled on this server"
                     }
                 }
             }
@@ -951,6 +1208,12 @@
                     },
                     "400": {
                         "description": "Invalid assertion"
+                    },
+                    "503": {
+                        "description": "Passkeys are disabled on this server"
+                    },
+                    "401": {
+                        "description": "Passkey assertion failed"
                     }
                 }
             }
@@ -1040,18 +1303,49 @@
         },
         "/notes/search": {
             "get": {
-                "summary": "Semantic search",
+                "summary": "Hybrid note search",
                 "operationId": "searchNotes",
                 "tags": [
                     "Notes"
                 ],
-                "description": "Performs a semantic (vector) search across note bodies, OCR text, and STT text. Results are ranked by cosine distance. Falls back to empty results if VSS is unavailable.",
+                "description": "Performs exact title/tag/content search and, when available, semantic vector search across note bodies and OCR/STT text. Tag-only search does not require VSS. Semantic search returns HTTP 500 when VSS or the embedding client is unavailable. Set stream=1/true/yes or Accept: application/x-ndjson for NDJSON events.",
                 "parameters": [
                     {
                         "name": "q",
                         "in": "query",
                         "required": true,
                         "description": "Search query string",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "types",
+                        "in": "query",
+                        "required": false,
+                        "description": "Comma-separated note type filter",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "tag_only",
+                        "in": "query",
+                        "required": false,
+                        "description": "Restrict results to tag matches when set to 1",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "0",
+                                "1"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "stream",
+                        "in": "query",
+                        "required": false,
+                        "description": "Stream NDJSON events when set to 1, true, or yes",
                         "schema": {
                             "type": "string"
                         }
@@ -1068,11 +1362,33 @@
                                         "$ref": "#/components/schemas/SearchResult"
                                     }
                                 }
+                            },
+                            "application/x-ndjson": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SearchStreamEvent"
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                },
+                                "description": "no-store"
+                            },
+                            "X-Accel-Buffering": {
+                                "schema": {
+                                    "type": "string"
+                                },
+                                "description": "no"
                             }
                         }
                     },
                     "400": {
                         "description": "Missing or empty query parameter"
+                    },
+                    "500": {
+                        "description": "Semantic search is unavailable or the search backend failed"
                     }
                 }
             }
@@ -1446,7 +1762,7 @@
                 "tags": [
                     "Notes"
                 ],
-                "description": "Vector-search neighbors of a note (the note itself, ancestors, and direct children excluded). available=false when vector search or the embedding backend is unavailable.",
+                "description": "Vector-search neighbors of a note (the note itself, ancestors, and direct children excluded), using stored note chunk vectors without a new embedding. When VSS is unavailable, returns HTTP 200 with available=false and an empty results array before note lookup; with VSS, a missing note returns 404.",
                 "parameters": [
                     {
                         "name": "id",
@@ -1460,7 +1776,7 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "Related notes",
+                        "description": "Related notes, or available=false with empty results when VSS is unavailable",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1470,7 +1786,10 @@
                         }
                     },
                     "404": {
-                        "description": "Note not found"
+                        "description": "Note not found when VSS is available"
+                    },
+                    "400": {
+                        "description": "Invalid note ID"
                     }
                 }
             }
@@ -1482,7 +1801,7 @@
                 "tags": [
                     "Notes"
                 ],
-                "description": "Answers a question over the user's own notes (retrieval-augmented). Streams NDJSON events: status, sources (with routing + private_excluded), answer, done. Highly private notes are excluded from remote-provider context.",
+                "description": "Answers a question over the user's own notes (retrieval-augmented). Streams NDJSON events: status, sources (with routing + private_excluded), thinking.delta, answer.delta, answer (with thinking), done, or error. Highly private notes are excluded from remote-provider context.",
                 "requestBody": {
                     "required": true,
                     "content": {
@@ -1501,6 +1820,20 @@
                                 "schema": {
                                     "$ref": "#/components/schemas/ArchiveChatEvent"
                                 }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                },
+                                "description": "no-store"
+                            },
+                            "X-Accel-Buffering": {
+                                "schema": {
+                                    "type": "string"
+                                },
+                                "description": "no"
                             }
                         }
                     },
@@ -1756,6 +2089,9 @@
                     },
                     "503": {
                         "description": "Media service not configured"
+                    },
+                    "500": {
+                        "description": "Attachment removal failed"
                     }
                 }
             }
@@ -1797,6 +2133,57 @@
                     },
                     "503": {
                         "description": "Media service not configured"
+                    },
+                    "400": {
+                        "description": "Invalid file ID"
+                    },
+                    "502": {
+                        "description": "File content is unavailable from the media backend"
+                    }
+                }
+            },
+            "head": {
+                "summary": "Get file response headers",
+                "operationId": "headFile",
+                "tags": [
+                    "Files"
+                ],
+                "description": "HEAD variant of file serving; returns the same headers without the content body.",
+                "parameters": [
+                    {
+                        "name": "noteID",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "fileID",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "File content (binary, Content-Type set from stored MIME type)"
+                    },
+                    "404": {
+                        "description": "File not found"
+                    },
+                    "503": {
+                        "description": "Media service not configured"
+                    },
+                    "400": {
+                        "description": "Invalid file ID"
+                    },
+                    "502": {
+                        "description": "File content is unavailable from the media backend"
                     }
                 }
             }
@@ -1822,10 +2209,74 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "OCR result"
+                        "description": "OCR result",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/OCRResult"
+                                }
+                            }
+                        }
                     },
                     "404": {
                         "description": "File not found or no OCR result available"
+                    },
+                    "400": {
+                        "description": "Invalid file ID"
+                    },
+                    "503": {
+                        "description": "Media service is not configured"
+                    }
+                }
+            },
+            "post": {
+                "summary": "Trigger OCR for a file",
+                "operationId": "triggerFileOCR",
+                "tags": [
+                    "Files"
+                ],
+                "description": "Queue a background OCR job for an existing file.",
+                "parameters": [
+                    {
+                        "name": "fileID",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Job queued",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": [
+                                        "status"
+                                    ],
+                                    "properties": {
+                                        "status": {
+                                            "type": "string",
+                                            "enum": [
+                                                "queued"
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid file ID"
+                    },
+                    "404": {
+                        "description": "File not found"
+                    },
+                    "503": {
+                        "description": "OCR or media service is not configured for this file"
                     }
                 }
             }
@@ -1851,10 +2302,74 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "STT result"
+                        "description": "STT result",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/STTResult"
+                                }
+                            }
+                        }
                     },
                     "404": {
                         "description": "File not found or no STT result available"
+                    },
+                    "400": {
+                        "description": "Invalid file ID"
+                    },
+                    "503": {
+                        "description": "Media service is not configured"
+                    }
+                }
+            },
+            "post": {
+                "summary": "Trigger STT for a file",
+                "operationId": "triggerFileSTT",
+                "tags": [
+                    "Files"
+                ],
+                "description": "Queue a background STT job for an existing file.",
+                "parameters": [
+                    {
+                        "name": "fileID",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Job queued",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": [
+                                        "status"
+                                    ],
+                                    "properties": {
+                                        "status": {
+                                            "type": "string",
+                                            "enum": [
+                                                "queued"
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid file ID"
+                    },
+                    "404": {
+                        "description": "File not found"
+                    },
+                    "503": {
+                        "description": "STT or media service is not configured for this file"
                     }
                 }
             }
@@ -1954,6 +2469,16 @@
                                 }
                             }
                         }
+                    },
+                    "400": {
+                        "description": "Unknown run or run is not eligible for this action",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1988,6 +2513,16 @@
                                             "type": "boolean"
                                         }
                                     }
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Unknown run or run is not eligible for this action",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
                                 }
                             }
                         }

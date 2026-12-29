@@ -33,7 +33,7 @@ func (p *TaskPlugin) SetJobEnqueueFunc(fn func(pluginID, jobName string, payload
 	p.enqueue = fn
 }
 
-func (p *TaskPlugin) InitSchema(db *sql.DB) error {
+func (p *TaskPlugin) InitSchema(db notetype.SchemaDB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_task_config (
 			note_id                                    INTEGER PRIMARY KEY,

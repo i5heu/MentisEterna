@@ -204,14 +204,12 @@ func TestCovDBMigrateNotesFailures(t *testing.T) {
 	})
 }
 
-// TestCovDBMigrateVecTableCreateFailures covers the per-table error wrapping
-// in migrateNotes and the createVecTable error branch: an index named like
-// the vector table makes CREATE VIRTUAL TABLE fail on the vec driver (the
-// sqlite_master lookup filters on type='table', so the index is invisible to
-// it). Open then degrades to the plain driver without VSS — the observable
-// contract is a successfully opened handle with VSSAvailable() == false and
-// no vector table created.
-func TestCovDBMigrateVecTableCreateFailures(t *testing.T) {
+// TestCovDBMigrateVecTableCreateFailuresReturnError covers the per-table error
+// wrapping in migrateNotes and the createVecTable error branch: an index named
+// like the vector table makes CREATE VIRTUAL TABLE fail. This is a real schema
+// migration failure, not an extension availability probe failure, so Open must
+// return the error instead of silently retrying without VSS.
+func TestCovDBMigrateVecTableCreateFailuresReturnError(t *testing.T) {
 	covdbRequireVSS(t)
 	cases := []struct {
 		name  string
@@ -229,19 +227,12 @@ func TestCovDBMigrateVecTableCreateFailures(t *testing.T) {
 				`CREATE INDEX `+tc.table+` ON dummy(id)`,
 			)
 			d, err := Open(path)
-			if err != nil {
-				t.Fatalf("expected Open to degrade to the plain driver, got error %v", err)
+			if err == nil {
+				_ = d.Close()
+				t.Fatal("expected Open to return the vector-table migration error")
 			}
-			defer func() { _ = d.Close() }()
-			if d.VSSAvailable() {
-				t.Error("expected VSSAvailable() == false after vec table creation failure")
-			}
-			var count int
-			if err := d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, tc.table).Scan(&count); err != nil {
-				t.Fatalf("query sqlite_master: %v", err)
-			}
-			if count != 0 {
-				t.Errorf("expected no %s table after degraded open, got %d", tc.table, count)
+			if !strings.Contains(err.Error(), tc.table) {
+				t.Fatalf("error should mention %s, got %v", tc.table, err)
 			}
 		})
 	}

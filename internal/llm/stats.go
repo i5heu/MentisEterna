@@ -1,7 +1,5 @@
 package llm
 
-import "sync"
-
 // Routing sources of a model call (ChatClient.Source / JevClient.Source /
 // CallStats.Source). A call is REMOTE when an llm_inferencer note bound its
 // usage to a remote provider; "local" and "config" both land on the app's
@@ -38,33 +36,38 @@ type CallStats struct {
 	DurationMS int64
 }
 
-// callStatsSink is the global recorder installed once at server startup
-// (internal/server wires the llm_inferencer plugin's RecordCall through
-// notetype.CallStatsRecorder). Calls report via emitCallStats.
-var (
-	callStatsMu   sync.RWMutex
-	callStatsSink func(CallStats)
-)
-
-// SetCallStatsSink installs the global per-call statistics recorder
-// (nil removes it). The sink must be safe for concurrent use, must not
-// block (chat calls report inline), and must swallow its own errors —
+// CallStatsRecorder receives one completed chat call. Recorders are owned by
+// clients rather than installed process-wide, so independent servers and
+// tests cannot overwrite each other's telemetry. Implementations must be
+// safe for concurrent use, must not block, and must swallow their own errors:
 // statistics are best-effort and never break an LLM call.
-func SetCallStatsSink(fn func(CallStats)) {
-	callStatsMu.Lock()
-	callStatsSink = fn
-	callStatsMu.Unlock()
+type CallStatsRecorder func(CallStats)
+
+// CallStatsRecorderSetter is implemented by clients that accept an owned
+// call-statistics recorder.
+type CallStatsRecorderSetter interface {
+	SetCallStatsRecorder(CallStatsRecorder)
 }
 
-// emitCallStats reports one call to the installed sink. No sink → no-op.
-// A panicking sink is recovered: telemetry must never take a call down.
-func emitCallStats(s CallStats) {
-	callStatsMu.RLock()
-	fn := callStatsSink
-	callStatsMu.RUnlock()
-	if fn == nil {
+// Record delivers one call to the recorder. A nil recorder is a no-op and a
+// panicking recorder is recovered: telemetry must never take a call down.
+func (r CallStatsRecorder) Record(stats CallStats) {
+	if r == nil {
 		return
 	}
 	defer func() { _ = recover() }()
-	fn(s)
+	r(stats)
+}
+
+// callStatsEmitter is embedded by each client that reports chat statistics.
+type callStatsEmitter struct {
+	recorder CallStatsRecorder
+}
+
+func (e *callStatsEmitter) SetCallStatsRecorder(recorder CallStatsRecorder) {
+	e.recorder = recorder
+}
+
+func (e *callStatsEmitter) emitCallStats(stats CallStats) {
+	e.recorder.Record(stats)
 }

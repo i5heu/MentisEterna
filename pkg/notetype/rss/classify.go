@@ -294,7 +294,7 @@ func (l llmClassifier) BeginUse() func() {
 var newClassifier = func(db *sql.DB, readerNoteID, promptNoteID int64) classifier {
 	client, _, err := llminferencer.ResolveChatForNotes(db, "rss_classify", readerNoteID, promptNoteID)
 	if err != nil || client == nil {
-		return llmClassifier{client: llm.NewRSSClassifierClient()}
+		return llmClassifier{client: llminferencer.NewConfigChatClient(db, "rss_classify")}
 	}
 	return llmClassifier{client: client}
 }

@@ -51,6 +51,16 @@ jobs:
       - name: Install
         run: npm ci
 
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Standard test suite
+        working-directory: .
+        # Warm shared dependencies and test binaries before enforcing the budget.
+        run: make test-standard-warmup && make test-standard
+
       # The browser E2E suite is too heavy for CI, but its FILE integrity is
       # cheap: every module must import from a fresh checkout, the specFiles
       # list must match specs/, and every suite file must be git-tracked —
@@ -61,7 +71,7 @@ jobs:
 
       - name: Browser extension checks
         working-directory: .
-        run: node browser-extension/scripts/check.mjs && node --test browser-extension/tests/*.test.js && node browser-extension/scripts/package.mjs
+        run: node browser-extension/scripts/check.mjs && node --test "browser-extension/tests/**/*.test.js" && node browser-extension/scripts/package.mjs
 
       - name: Lint
         run: npm run lint

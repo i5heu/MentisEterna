@@ -29,7 +29,7 @@ type covnotesFakePlugin struct {
 }
 
 func (p *covnotesFakePlugin) ID() string                   { return p.manifest.ID }
-func (p *covnotesFakePlugin) InitSchema(*sql.DB) error     { return nil }
+func (p *covnotesFakePlugin) InitSchema(notetype.SchemaDB) error { return nil }
 func (p *covnotesFakePlugin) Manifest() notetype.Manifest  { return p.manifest }
 func (p *covnotesFakePlugin) CronJobs() []notetype.CronJob { return nil }
 func (p *covnotesFakePlugin) HandleAction(ctx context.Context, d *sql.DB, userID int, noteID int64, actionID string, params json.RawMessage) (any, error) {

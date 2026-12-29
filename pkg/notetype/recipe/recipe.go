@@ -69,7 +69,7 @@ func init() {
 
 func (p *RecipePlugin) ID() string { return pluginID }
 
-func (p *RecipePlugin) InitSchema(db *sql.DB) error {
+func (p *RecipePlugin) InitSchema(db notetype.SchemaDB) error {
 	var err error
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_recipe_ingredients (

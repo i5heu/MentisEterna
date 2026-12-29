@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 
+	"github.com/i5heu/MentisEterna/internal/notebody"
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 )
 
@@ -89,7 +90,7 @@ func (p *Plugin) HandleAction(ctx context.Context, db *sql.DB, userID int, noteI
 	case "refresh":
 		return p.actionRefresh(noteID)
 	case "save_as_note":
-		return p.actionSaveAsNote(db, noteID, params)
+		return p.actionSaveAsNote(ctx, db, noteID, params)
 	case "set_item_state":
 		return actionSetItemState(db, noteID, params)
 	case "get_item":
@@ -262,10 +263,10 @@ func (p *Plugin) actionSummarizeMissing(db *sql.DB, noteID int64) (any, error) {
 	).Scan(&skipped)
 
 	out := map[string]any{
-		"reset":                  reset,
-		"skipped_below_gate":     skipped,
-		"summarize_min_points":   gate,
-		"note_id":                noteID,
+		"reset":                reset,
+		"skipped_below_gate":   skipped,
+		"summarize_min_points": gate,
+		"note_id":              noteID,
 	}
 	p.queueEvaluationRun(noteID, out)
 	return out, nil
@@ -557,7 +558,7 @@ func saveAsNoteBody(it *itemForSave) string {
 // actionSaveAsNote creates a real standard-type child note under the reader
 // holding the article, then queues embedding generation (_system/vss_index) —
 // the same path the ingest pipelines use.
-func (p *Plugin) actionSaveAsNote(db *sql.DB, noteID int64, params json.RawMessage) (any, error) {
+func (p *Plugin) actionSaveAsNote(ctx context.Context, db *sql.DB, noteID int64, params json.RawMessage) (any, error) {
 	var pr struct {
 		ItemID int64 `json:"item_id"`
 	}
@@ -618,7 +619,7 @@ func (p *Plugin) actionSaveAsNote(db *sql.DB, noteID int64, params json.RawMessa
 		title = title[:300] + "…"
 	}
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("rss: begin save-as-note tx: %w", err)
 	}
@@ -635,7 +636,7 @@ func (p *Plugin) actionSaveAsNote(db *sql.DB, noteID int64, params json.RawMessa
 	if err != nil {
 		return nil, fmt.Errorf("rss: note id: %w", err)
 	}
-	if _, err := tx.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, newNoteID, body); err != nil {
+	if err := notebody.Insert(ctx, tx, newNoteID, body); err != nil {
 		return nil, fmt.Errorf("rss: create note body: %w", err)
 	}
 	if _, err := tx.Exec(

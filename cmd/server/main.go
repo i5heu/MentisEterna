@@ -16,6 +16,7 @@ import (
 	"github.com/i5heu/MentisEterna/internal/db"
 	"github.com/i5heu/MentisEterna/internal/llm"
 	"github.com/i5heu/MentisEterna/internal/server"
+	"github.com/i5heu/MentisEterna/pkg/notetype"
 
 	// Register note type plugins via their init() functions.
 	_ "github.com/i5heu/MentisEterna/pkg/notetype/builtins"
@@ -68,7 +69,12 @@ func newServerLLMClients() (embedding llm.Embedder, title llm.Generator, autoTag
 // realStartServer wires the LLM clients into the HTTP server and starts it.
 func realStartServer(ctx context.Context, d *db.DB, addr string) error {
 	embedding, title, autoTagger, subtask, ocr, stt := newServerLLMClients()
-	return server.New(d, addr, embedding, title, autoTagger, subtask, ocr, stt).Start(ctx)
+	appConfig := config.Get().Clone()
+	return server.NewWithDependencies(d, addr, server.Dependencies{
+		Config: &appConfig, Plugins: notetype.SnapshotRegistry(),
+		Embedder: embedding, Title: title, AutoTagger: autoTagger,
+		Subtasks: subtask, OCR: ocr, STT: stt,
+	}).Start(ctx)
 }
 
 // runServer bootstraps the server and returns the process exit code.

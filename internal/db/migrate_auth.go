@@ -1,5 +1,7 @@
 package db
 
+import "fmt"
+
 // ensureDeviceTables provisions the device-to-device channel's persistence:
 // the registry mapping every announced device id to its owning username (so
 // the relay can authorize queueing to a device even while it is offline) and
@@ -35,7 +37,7 @@ func (d *DB) ensureDeviceTables() error {
 }
 
 func (d *DB) ensureAuthTables() error {
-	_, err := d.Exec(`
+	if _, err := d.Exec(`
 		CREATE TABLE IF NOT EXISTS auth (
 			id            INTEGER PRIMARY KEY AUTOINCREMENT,
 			username      TEXT    NOT NULL UNIQUE,
@@ -57,18 +59,25 @@ func (d *DB) ensureAuthTables() error {
 			sign_count        INTEGER NOT NULL DEFAULT 0,
 			FOREIGN KEY(user_id) REFERENCES auth(id) ON DELETE CASCADE
 		);
-	`)
+	`); err != nil {
+		return fmt.Errorf("create auth tables: %w", err)
+	}
 
 	// Migrate existing webauthn_credentials tables that may lack the new columns.
-	cols, cerr := d.tableColumns("webauthn_credentials")
-	if cerr == nil {
-		if !cols["flags"] {
-			_, _ = d.Exec(`ALTER TABLE webauthn_credentials ADD COLUMN flags INTEGER NOT NULL DEFAULT 0`)
+	cols, err := d.tableColumns("webauthn_credentials")
+	if err != nil {
+		return fmt.Errorf("inspect webauthn_credentials: %w", err)
+	}
+	if !cols["flags"] {
+		if _, err := d.Exec(`ALTER TABLE webauthn_credentials ADD COLUMN flags INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add webauthn_credentials.flags: %w", err)
 		}
-		if !cols["attestation_format"] {
-			_, _ = d.Exec(`ALTER TABLE webauthn_credentials ADD COLUMN attestation_format TEXT NOT NULL DEFAULT ''`)
+	}
+	if !cols["attestation_format"] {
+		if _, err := d.Exec(`ALTER TABLE webauthn_credentials ADD COLUMN attestation_format TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add webauthn_credentials.attestation_format: %w", err)
 		}
 	}
 
-	return err
+	return nil
 }

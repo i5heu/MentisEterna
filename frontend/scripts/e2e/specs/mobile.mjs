@@ -222,13 +222,11 @@ export default {
                 return st.position === "fixed" && Math.round(sb.getBoundingClientRect().width) === 375;
             });
             assert(fullscreen, "sidebar is not the fullscreen mobile landing screen");
-            const tap = await auditTapTargets(page, 28);
+            const tap = await auditTapTargets(page, 40);
             assert(
                 tap.length === 0,
-                `landing screen has undersized tap targets: ${JSON.stringify(tap.slice(0, 6))}`,
+                `landing screen has tap targets below 40px: ${JSON.stringify(tap.slice(0, 6))}`,
             );
-            const smallish = await auditTapTargets(page, 40);
-            if (smallish.length) ctx.warn(`landing tap targets < 40px: ${JSON.stringify(smallish.slice(0, 6))}`);
             await assertNoOverflow(page, "landing");
             await shot(page, "01-landing-375");
         });
@@ -290,14 +288,12 @@ export default {
             await assertNoOverflow(page, "editor header");
         });
 
-        await ctx.test("tap targets meet the phone floor on the editor screen", async () => {
-            const tap = await auditTapTargets(page, 28);
+        await ctx.test("tap targets meet the 40px phone floor on the editor screen", async () => {
+            const tap = await auditTapTargets(page, 40);
             assert(
                 tap.length === 0,
-                `editor screen has undersized tap targets: ${JSON.stringify(tap.slice(0, 8))}`,
+                `editor screen has tap targets below 40px: ${JSON.stringify(tap.slice(0, 8))}`,
             );
-            const smallish = await auditTapTargets(page, 40);
-            if (smallish.length) ctx.warn(`editor tap targets < 40px: ${JSON.stringify(smallish.slice(0, 8))}`);
         });
 
         await ctx.test("quick-reply composer is reachable and sends on a phone", async () => {
@@ -612,7 +608,7 @@ export default {
                     await shot(page, `11-sweep-${++shots}-${t.replace(/[^a-z0-9]+/gi, "-").slice(0, 24).toLowerCase()}`);
                 }
             }
-            ctx.warn(`type sweep covered ${titles.length} notes`);
+            ctx.note(`type sweep covered ${titles.length} notes`);
         });
 
         // ============================================================
@@ -632,7 +628,10 @@ export default {
             const jobs = await page.evaluate(() => document.querySelectorAll(".job-queue").length);
             assert(jobs > 0, "job queue panel missing in options");
             const tap = await auditTapTargets(page, 28);
-            if (tap.length) ctx.warn(`options tap targets < 28px: ${JSON.stringify(tap.slice(0, 8))}`);
+            assert(
+                tap.length === 0,
+                `options view has non-exempt tap targets below 28px: ${JSON.stringify(tap.slice(0, 8))}`,
+            );
             await shot(page, "15-options-375");
             await page.evaluate(() => {
                 const b = [...document.querySelectorAll(".options-wrap button")].find((x) =>
@@ -657,8 +656,8 @@ export default {
             );
             assert(mobile, ".layout.mobile class missing at 320px");
             await assertNoOverflow(p, "landing @320");
-            const tap = await auditTapTargets(p, 28);
-            assert(tap.length === 0, `landing @320 undersized tap targets: ${JSON.stringify(tap.slice(0, 6))}`);
+            const tap = await auditTapTargets(p, 40);
+            assert(tap.length === 0, `landing @320 has tap targets below 40px: ${JSON.stringify(tap.slice(0, 6))}`);
             await shot(p, "16-landing-320");
             // landing state: notes open by a plain tap (no ☰ yet)
             await p.evaluate((t) => {
@@ -765,7 +764,7 @@ export default {
             const bad = gallery.filter((g) => !g.stats || (!g.stats.skipped && g.stats.darkPct === undefined));
             assert(bad.length === 0, "some screenshots were never pixel-audited");
             const brightest = [...gallery].sort((a, b) => (b.stats?.brightPct || 0) - (a.stats?.brightPct || 0))[0];
-            ctx.warn(
+            ctx.note(
                 `mobile gallery: ${gallery.length} shots → ${galleryDir} ` +
                     `(brightest: ${brightest?.name} ${brightest?.stats?.brightPct}% bright, ` +
                     `avg lum ${brightest?.stats?.avgLum})`,

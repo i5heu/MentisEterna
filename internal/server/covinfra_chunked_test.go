@@ -88,7 +88,11 @@ func covinfraInsertSession(t *testing.T, s *Server, noteID int64, uploadID strin
 	if err != nil {
 		t.Fatalf("insert session %s: %v", uploadID, err)
 	}
-	t.Cleanup(func() { s.cleanupUploadSession(uploadID) })
+	t.Cleanup(func() {
+		if err := s.cleanupUploadSession(uploadID); err != nil {
+			t.Errorf("cleanup upload session %s: %v", uploadID, err)
+		}
+	})
 }
 
 // covinfraCreateNoteDirect inserts a note row directly and returns its id.
@@ -1314,10 +1318,12 @@ func TestCovinfraUpdateUploadStatus(t *testing.T) {
 	}
 
 	// Error path: the failure is logged, not propagated (no return value).
-	if err := s.db.Close(); err != nil {
+	// Use an isolated server so this test's session cleanup still has an open DB.
+	closed, _ := newTestServerWithMedia(t)
+	if err := closed.db.Close(); err != nil {
 		t.Fatalf("close db: %v", err)
 	}
-	s.updateUploadStatus(uploadID, "done") // must not panic
+	closed.updateUploadStatus(uploadID, "done") // must not panic
 }
 
 // TestCovinfraCleanupUploadSession verifies row + directory removal
@@ -1329,7 +1335,9 @@ func TestCovinfraCleanupUploadSession(t *testing.T) {
 	covinfraInsertSession(t, s, noteID, uploadID, covinfraSessionOpts{})
 	covinfraWriteChunkFile(t, uploadID, 0, []byte("data"))
 
-	s.cleanupUploadSession(uploadID)
+	if err := s.cleanupUploadSession(uploadID); err != nil {
+		t.Fatalf("cleanup upload session %s: %v", uploadID, err)
+	}
 
 	var n int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM upload_sessions WHERE upload_id = ?`, uploadID).Scan(&n); err != nil {
@@ -1342,7 +1350,9 @@ func TestCovinfraCleanupUploadSession(t *testing.T) {
 		t.Fatalf("chunk dir survived cleanup: %v", err)
 	}
 	// Idempotent: a second cleanup of the same id is a no-op.
-	s.cleanupUploadSession(uploadID)
+	if err := s.cleanupUploadSession(uploadID); err != nil {
+		t.Fatalf("cleanup upload session %s: %v", uploadID, err)
+	}
 }
 
 // --- parseTime / sha256Hex ---

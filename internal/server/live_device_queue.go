@@ -64,10 +64,11 @@ func (c deviceQueueConfig) normalized() deviceQueueConfig {
 	return c
 }
 
-// deviceQueueConfigFromGlobal reads the [device] config section, applying
-// defaults for unset (zero) values.
-func deviceQueueConfigFromGlobal() deviceQueueConfig {
-	cfg := config.Get().Device
+func deviceQueueConfigFrom(appConfig *config.Config) deviceQueueConfig {
+	if appConfig == nil {
+		appConfig = config.Get()
+	}
+	cfg := appConfig.Device
 	return deviceQueueConfig{
 		TTL:         time.Duration(cfg.QueueTTLMinutes) * time.Minute,
 		MaxMessages: cfg.QueueMaxMessages,

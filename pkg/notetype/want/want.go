@@ -101,7 +101,7 @@ func init() {
 
 func (p *WantPlugin) ID() string { return PluginID }
 
-func (p *WantPlugin) InitSchema(db *sql.DB) error {
+func (p *WantPlugin) InitSchema(db notetype.SchemaDB) error {
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_want_config (
 			note_id                      INTEGER NOT NULL UNIQUE,

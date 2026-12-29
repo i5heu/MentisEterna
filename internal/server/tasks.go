@@ -53,6 +53,21 @@ func (s *Server) syncEmbeddingTask(_ context.Context, rt *jobs.RunContext) (stri
 	return fmt.Sprintf("Indexed note %d (%d search chunks)", p.NoteID, chunkCount), nil
 }
 
+func vssIndexJobPayload(noteID int64) []byte {
+	payload, _ := json.Marshal(map[string]interface{}{"note_id": noteID})
+	return payload
+}
+
+func titleGenerationJobPayload(noteID int64, body string) []byte {
+	payload, _ := json.Marshal(map[string]interface{}{"note_id": noteID, "body": body})
+	return payload
+}
+
+func autoTagGenerationJobPayload(noteID int64) []byte {
+	payload, _ := json.Marshal(map[string]interface{}{"note_id": noteID})
+	return payload
+}
+
 // enqueueVSSIndex enqueues a vss_index job for the given note.
 func (s *Server) enqueueVSSIndex(noteID int64) {
 	if s.jobManager == nil {
@@ -66,9 +81,7 @@ func (s *Server) enqueueVSSIndex(noteID int64) {
 	if s.llm == nil || !s.db.VSSAvailable() {
 		return
 	}
-	payload, _ := json.Marshal(map[string]interface{}{
-		"note_id": noteID,
-	})
+	payload := vssIndexJobPayload(noteID)
 	if _, err := s.jobManager.Enqueue("_system", "vss_index", payload); err != nil {
 		log.Printf("vss: enqueue index for note %d: %v", noteID, err)
 	}
@@ -419,10 +432,7 @@ func (s *Server) enqueueTitleGeneration(noteID int64, body string) {
 	if s.jobManager == nil || s.titleClient == nil {
 		return
 	}
-	payload, _ := json.Marshal(map[string]interface{}{
-		"note_id": noteID,
-		"body":    body,
-	})
+	payload := titleGenerationJobPayload(noteID, body)
 	if _, err := s.jobManager.Enqueue("_system", "generate_title", payload); err != nil {
 		log.Printf("title: enqueue generation for note %d: %v", noteID, err)
 	}
@@ -432,9 +442,7 @@ func (s *Server) enqueueAutoTagGeneration(noteID int64) {
 	if s.jobManager == nil || s.autoTagger == nil {
 		return
 	}
-	payload, _ := json.Marshal(map[string]interface{}{
-		"note_id": noteID,
-	})
+	payload := autoTagGenerationJobPayload(noteID)
 	if _, err := s.jobManager.Enqueue("_system", "generate_auto_tags", payload); err != nil {
 		log.Printf("auto tags: enqueue generation for note %d: %v", noteID, err)
 	}

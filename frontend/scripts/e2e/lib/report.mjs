@@ -30,11 +30,13 @@ export function makeRunner({ reportDir, label, log = () => {} } = {}) {
     let currentTest = "";
     let currentFn = null;
     const warnings = [];
+    const notes = [];
     const startedAt = Date.now();
 
     return {
         results,
         warnings,
+        notes,
 
         setSpec(name) {
             currentSpec = name;
@@ -99,6 +101,11 @@ export function makeRunner({ reportDir, label, log = () => {} } = {}) {
             log(`  ✗ ${name}: ${e && e.message ? e.message.split("\n")[0] : e}`);
         },
 
+        note(msg) {
+            notes.push(msg);
+            log(`  note: ${msg}`);
+        },
+
         warn(msg) {
             warnings.push(msg);
             log(`  ⚠ ${msg}`);
@@ -116,6 +123,7 @@ export function makeRunner({ reportDir, label, log = () => {} } = {}) {
                 durationMs: Date.now() - startedAt,
                 counts,
                 warnings,
+                notes,
                 results,
             };
             fs.mkdirSync(reportDir, { recursive: true });

@@ -54,7 +54,7 @@ func (c callSpec) stats() llm.CallStats {
 }
 
 // record plays a batch of calls into the ledger through the real
-// RecordCall path (the same one the server wires into the global sink).
+// RecordCall path (the same write path used by client-owned recorders).
 func record(t *testing.T, db *sql.DB, calls ...callSpec) {
 	t.Helper()
 	p := &Plugin{}

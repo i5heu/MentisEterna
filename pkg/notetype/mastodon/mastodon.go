@@ -19,7 +19,6 @@ package mastodon
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -53,7 +52,7 @@ type Plugin struct{}
 func (p *Plugin) ID() string { return PluginID }
 
 // InitSchema creates the plugin tables. Both cascade away with their note.
-func (p *Plugin) InitSchema(db *sql.DB) error {
+func (p *Plugin) InitSchema(db notetype.SchemaDB) error {
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_mastodon_config (
 			note_id        INTEGER PRIMARY KEY,
@@ -114,7 +113,7 @@ func (p *Plugin) InitSchema(db *sql.DB) error {
 // ensureConfigColumns migrates an existing ct_mastodon_config table to the
 // current shape. Runs on every startup; each missing column is added only
 // when absent.
-func ensureConfigColumns(db *sql.DB) error {
+func ensureConfigColumns(db notetype.SchemaDB) error {
 	migrations := []struct {
 		column string
 		ddl    string
@@ -139,7 +138,7 @@ func ensureConfigColumns(db *sql.DB) error {
 
 // tableHasColumn reports whether the given SQLite table already has the
 // named column (via the pragma_table_info table-valued function).
-func tableHasColumn(db *sql.DB, table, column string) (bool, error) {
+func tableHasColumn(db notetype.SchemaDB, table, column string) (bool, error) {
 	rows, err := db.Query(`SELECT 1 FROM pragma_table_info(?) WHERE name = ?`, table, column)
 	if err != nil {
 		return false, err

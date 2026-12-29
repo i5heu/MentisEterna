@@ -1,18 +1,20 @@
 package server
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"log"
 	"net/http"
 	"strings"
+
+	"github.com/i5heu/MentisEterna/internal/notebody"
 )
 
 // updateNoteContent saves only the inline editor's title and body. Metadata is
 // deliberately untouched so a stale editor draft cannot overwrite a concurrent
 // parent, type, tag, privacy, or plugin-config change.
 func (s *Server) updateNoteContent(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	id, ok := noteID(w, r)
 	if !ok {
 		return
@@ -39,7 +41,7 @@ func (s *Server) updateNoteContent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resolvedBody := s.resolveUploadPlaceholders(id, in.Body)
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -55,7 +57,15 @@ func (s *Server) updateNoteContent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if _, err = tx.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, id, resolvedBody); err != nil {
+	if err = notebody.Insert(ctx, tx, id, resolvedBody); err != nil {
+		writeErr(w, err)
+		return
+	}
+	effects := noteWriteEffects{
+		vssIndex: true, generateTitle: !userProvidedTitle, titleBody: resolvedBody,
+		autoTags: true, liveReason: "updated", liveNoteIDs: []int64{id}, liveIncludeParent: true,
+	}
+	if err := s.recordNoteEffectsTx(ctx, tx, id, effects); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -68,7 +78,7 @@ func (s *Server) updateNoteContent(w http.ResponseWriter, r *http.Request) {
 		s.classifyRecipeIngredientsForNotes(id)
 	}
 	if s.mediaService != nil && resolvedBody != "" {
-		orphaned, err := s.mediaService.ReconcileInlineRefs(context.Background(), id, resolvedBody)
+		orphaned, err := s.mediaService.ReconcileInlineRefs(ctx, id, resolvedBody)
 		if err != nil {
 			log.Printf("media: reconcile inline refs for note %d: %v", id, err)
 		} else if len(orphaned) > 0 {
@@ -78,7 +88,7 @@ func (s *Server) updateNoteContent(w http.ResponseWriter, r *http.Request) {
 
 	// Read after commit so the response contains the latest metadata rather
 	// than the potentially stale snapshot from when the inline draft opened.
-	sum, err := scanSummary(s.db.QueryRow(noteSelectSQL+` WHERE n.id = ?`, id))
+	n, err := s.loadNoteDetail(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -86,23 +96,12 @@ func (s *Server) updateNoteContent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	n := NoteDetail{
-		ID: sum.ID, Title: sum.Title, ParentID: sum.ParentID,
-		Type: sum.Type, Pinned: sum.Pinned, HighPrivate: sum.HighPrivate,
-		Body: sum.Body, CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
+	// The outbox resolves IncludeParent during dispatch. The direct fallback
+	// uses this same post-commit response read.
+	effects.liveNoteIDs = []int64{id}
+	if n.ParentID != nil && *n.ParentID > 0 {
+		effects.liveNoteIDs = append(effects.liveNoteIDs, *n.ParentID)
 	}
-	s.enrichDetail(&n)
-	n.Attachments, _ = s.loadNoteAttachments(n.ID)
-
-	s.enqueueVSSIndex(id)
-	if !userProvidedTitle {
-		s.enqueueTitleGeneration(id, resolvedBody)
-	}
-	s.enqueueAutoTagGeneration(id)
-	notifyIDs := []int64{id}
-	if sum.ParentID != nil && *sum.ParentID > 0 {
-		notifyIDs = append(notifyIDs, *sum.ParentID)
-	}
-	s.notifyNotesChanged("updated", notifyIDs...)
+	s.dispatchNoteEffects(ctx, id, effects)
 	writeJSON(w, http.StatusOK, n)
 }

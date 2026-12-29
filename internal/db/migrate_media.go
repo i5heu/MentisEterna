@@ -48,7 +48,6 @@ func (d *DB) ensureMediaTables() error {
 		CREATE INDEX IF NOT EXISTS idx_files_pending_inline_at ON files(pending_inline_at);
 		CREATE INDEX IF NOT EXISTS idx_files_deleted_at ON files(deleted_at);
 		CREATE INDEX IF NOT EXISTS idx_file_s3_next_retry ON file_s3(state, next_retry_at);
-		CREATE INDEX IF NOT EXISTS idx_files_refs_note_id ON files_refs(note_id);
 		CREATE INDEX IF NOT EXISTS idx_files_refs_file_id ON files_refs(file_id);
 	`)
 	return err
@@ -114,8 +113,6 @@ func (d *DB) ensureOCRTables() error {
 			updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
 			error      TEXT
 		);
-
-		CREATE INDEX IF NOT EXISTS idx_files_ocr_file_id ON files_ocr(file_id);
 	`)
 	return err
 }
@@ -131,8 +128,6 @@ func (d *DB) ensureSTTTables() error {
 			updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
 			error      TEXT
 		);
-
-		CREATE INDEX IF NOT EXISTS idx_files_stt_file_id ON files_stt(file_id);
 	`)
 	return err
 }

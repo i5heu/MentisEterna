@@ -115,4 +115,7 @@ make build-ext      # package both browsers
 make e2e-ext        # real Chromium: options UI + page/top-frame/iframe capture + API verification
 ```
 
+Test discovery is recursive (`tests/**/*.test.js`), matching the standard
+suite's manifest inventory.
+
 During local development before new files are staged, the integrity script can be run as `node browser-extension/scripts/check.mjs --allow-untracked`. CI runs it without that flag, so every extension file must be tracked by git.

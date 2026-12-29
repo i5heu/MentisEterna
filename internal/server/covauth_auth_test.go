@@ -25,7 +25,9 @@ func TestCovauthInitAdminPasswordGeneratesOnce(t *testing.T) {
 	}
 
 	// First call generates + stores a password.
-	initAdminPassword(d)
+	if err := initAdminPassword(d); err != nil {
+		t.Fatalf("initAdminPassword: %v", err)
+	}
 	has, err = d.HasAdminPassword()
 	if err != nil || !has {
 		t.Fatalf("after initAdminPassword: has=%v err=%v", has, err)
@@ -36,7 +38,9 @@ func TestCovauthInitAdminPasswordGeneratesOnce(t *testing.T) {
 	if err := d.QueryRow(`SELECT password_hash FROM auth WHERE username = 'admin'`).Scan(&hash1); err != nil {
 		t.Fatalf("read hash: %v", err)
 	}
-	initAdminPassword(d)
+	if err := initAdminPassword(d); err != nil {
+		t.Fatalf("initAdminPassword: %v", err)
+	}
 	var hash2 string
 	if err := d.QueryRow(`SELECT password_hash FROM auth WHERE username = 'admin'`).Scan(&hash2); err != nil {
 		t.Fatalf("read hash: %v", err)

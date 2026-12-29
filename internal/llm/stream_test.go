@@ -182,14 +182,12 @@ func TestCompleteStreamEmitsCallStats(t *testing.T) {
 
 	var mu sync.Mutex
 	var got []CallStats
-	SetCallStatsSink(func(s CallStats) {
+	c := NewChatClient(srv.URL, "m")
+	c.SetCallStatsRecorder(CallStatsRecorder(func(s CallStats) {
 		mu.Lock()
 		got = append(got, s)
 		mu.Unlock()
-	})
-	t.Cleanup(func() { SetCallStatsSink(nil) })
-
-	c := NewChatClient(srv.URL, "m")
+	}))
 	if _, _, err := c.CompleteStream(nil, nil); err != nil {
 		t.Fatalf("CompleteStream: %v", err)
 	}

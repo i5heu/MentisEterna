@@ -155,11 +155,12 @@ binding for a usage — the per-usage "system default"
 **Call statistics** also live at this level (`stats.go`): every
 `ChatClient.complete()` decodes the response's OpenAI-compatible `usage`
 block and reports one `CallStats` (usage, routing source, provider, model,
-tokens, latency, outcome) through a global sink — installed once at
-server startup, with no sink in standalone tools. Clients carry the
-routing tags: the feature factories tag themselves (`usage` +
-`ChatSourceConfig`), and the resolver tags remote clients (`note` +
-provider) and local pins (`local`). See §6.
+tokens, latency, outcome) to its client-owned recorder. Recorders are
+attached explicitly, so standalone tools have no recorder unless they
+install one and independent servers cannot overwrite each other's telemetry.
+Clients carry the routing tags: the feature factories tag themselves
+(`usage` + `ChatSourceConfig`), and the resolver tags remote clients (`note`
++ provider) and local pins (`local`). See §6.
 
 ## 4. Actions
 
@@ -178,7 +179,7 @@ provider) and local pins (`local`). See §6.
 
    ```go
    client, res, err := llminferencer.ResolveChat(db, "<usage>")
-   // on err: fall back to llm.NewFeatureChatClient("<usage>")
+   // on err: fall back to llminferencer.NewConfigChatClient(db, "<usage>")
    ```
 
 3. Flip the catalog entry to `Wired: true`. Any inferencer note that already
@@ -195,11 +196,13 @@ remote provider (public notes keep the remote routing; local/config
 routing includes everything and the response reports how many private
 notes were excluded).
 
-Statistics come along for free: the tags are attached where the clients are
-created — the factories in `internal/llm/tiers.go` tag themselves
+Statistics come along for free when using the resolver or
+`NewConfigChatClient`: the tags and DB-backed recorder are attached where the
+clients are created — the factories in `internal/llm/tiers.go` tag themselves
 (usage + `config` source), and `ResolveChat` tags its remote clients
-(usage + `note` source + provider) and local pins (usage + `local`). No
-call-site work needed.
+(usage + `note` source + provider) and local pins (usage + `local`). A custom
+fallback constructed directly with `llm.NewFeatureChatClient` must attach a
+recorder explicitly.
 
 ## 6. Statistics — the per-call ledger (`stats.go`)
 
@@ -208,15 +211,15 @@ vs remotely" from a **ledger of every chat completion in the app**, not
 from sampling or estimates:
 
 ```
-ChatClient.complete()             internal/llm — decodes the backend's
-   │                              OpenAI-compatible `usage` block;
-   └─ llm.emitCallStats()         reports one CallStats per call (tokens,
-      │                           routing source, model, latency, outcomes)
-      └─ global sink ───────────► installed at server startup (server.Start):
-                                 notetype.CallStatsRecorder plugins get the
-                                 db handle + become the sink
-         └─ llminferencer.RecordCall()  best-effort INSERT into
-            ct_llm_inferencer_stats     (never blocks or fails a call)
+ChatClient.complete()              internal/llm — decodes the backend's
+   |                               OpenAI-compatible `usage` block;
+   -> client.emitCallStats()       reports one CallStats per call (tokens,
+      |                            routing source, model, latency, outcomes)
+      -> client-owned recorder     attached by ResolveChat, NewConfigChatClient,
+         |                         or the server for direct clients
+         -> llminferencer recordCall(db)
+            best-effort INSERT into ct_llm_inferencer_stats
+            (never blocks or fails a call)
 ```
 
 - **One row per call**: usage, routing source (`note` = remote provider /

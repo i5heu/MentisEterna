@@ -230,7 +230,7 @@ func TestCovauthLoadServerConfigInvalidBaseURLFallsBack(t *testing.T) {
 	t.Cleanup(config.Reset)
 	config.Get().Server.PublicBaseURL = "not a url at all"
 
-	cfg := loadServerConfig(":8080")
+	cfg := mustServerConfig(t, ":8080")
 	if cfg.PublicBaseURL != "http://localhost:8080" {
 		t.Fatalf("invalid public_base_url must fall back, got %q", cfg.PublicBaseURL)
 	}
@@ -241,7 +241,7 @@ func TestCovauthLoadServerConfigStripsPathQueryFragment(t *testing.T) {
 	t.Cleanup(config.Reset)
 	config.Get().Server.PublicBaseURL = "https://notes.example.com/some/path/?q=1#frag"
 
-	cfg := loadServerConfig(":0")
+	cfg := mustServerConfig(t, ":0")
 	if cfg.PublicBaseURL != "https://notes.example.com" {
 		t.Fatalf("path/query/fragment must be stripped, got %q", cfg.PublicBaseURL)
 	}
@@ -263,7 +263,7 @@ func TestCovauthLoadServerConfigExplicitWebAuthnAndLimits(t *testing.T) {
 	config.Get().Server.MaxInlineUploadBytes = 5000 // over the upload cap -> clamped
 	config.Get().Server.MaxJSONBodyBytes = 4096
 
-	cfg := loadServerConfig(":0")
+	cfg := mustServerConfig(t, ":0")
 	if cfg.WebAuthnRPID != "login.example.com" {
 		t.Fatalf("WebAuthnRPID = %q", cfg.WebAuthnRPID)
 	}
@@ -297,7 +297,7 @@ func TestCovauthLoadServerConfigLocalhostDoesNotEnforceHosts(t *testing.T) {
 	config.Reset()
 	t.Cleanup(config.Reset)
 	// Default: http://localhost:8080 derived from the addr.
-	cfg := loadServerConfig(":9090")
+	cfg := mustServerConfig(t, ":9090")
 	if cfg.PublicBaseURL != "http://localhost:9090" {
 		t.Fatalf("PublicBaseURL = %q", cfg.PublicBaseURL)
 	}

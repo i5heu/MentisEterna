@@ -15,7 +15,7 @@ func loadNoteTagNames(d *sql.DB, refTable string, noteID int64) ([]string, error
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var out []string
+	out := make([]string, 0)
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {

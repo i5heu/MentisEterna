@@ -29,7 +29,7 @@ func init() {
 
 func (p *RecipeOverviewPlugin) ID() string { return pluginID }
 
-func (p *RecipeOverviewPlugin) InitSchema(db *sql.DB) error {
+func (p *RecipeOverviewPlugin) InitSchema(db notetype.SchemaDB) error {
 	// Table for generated grocery lists — now includes num_people.
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS ct_recipe_overview_grocery_lists (

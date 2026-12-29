@@ -45,10 +45,11 @@ func TestCleanupExpiredUploadSessionsTask(t *testing.T) {
 		t.Fatalf("empty result = %q", result)
 	}
 
-	if err := s.db.Close(); err != nil {
+	closed, _ := newTestServerWithMedia(t)
+	if err := closed.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.cleanupExpiredUploadSessionsTask(context.Background(), &jobs.RunContext{DB: s.db.DB}); err == nil {
+	if _, err := closed.cleanupExpiredUploadSessionsTask(context.Background(), &jobs.RunContext{DB: closed.db.DB}); err == nil {
 		t.Fatal("expected task error after database close")
 	}
 }

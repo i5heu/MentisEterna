@@ -142,6 +142,7 @@ stop_backend_on_idle = false
         u,
         page: null,
         warn: (m) => runner.warn(m),
+        note: (m) => runner.note(m),
 
         // Fresh page in the default context (shares session + device identity).
         async openPage(viewport = VIEWPORT) {

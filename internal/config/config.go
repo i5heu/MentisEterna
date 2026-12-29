@@ -191,6 +191,29 @@ func Load(path string) error {
 	return nil
 }
 
+// Clone returns an independent snapshot. Maps and slices are copied so a
+// server can own its configuration without sharing mutable reference fields
+// with the process-wide default or another server.
+func (c Config) Clone() Config {
+	c.Auth.WebAuthnRPOrigins = append([]string(nil), c.Auth.WebAuthnRPOrigins...)
+	c.Media.Endpoints = append([]MediaEndpointConfig(nil), c.Media.Endpoints...)
+	if c.LLM.Tiers != nil {
+		tiers := make(map[string]TierConfig, len(c.LLM.Tiers))
+		for name, tier := range c.LLM.Tiers {
+			tiers[name] = tier
+		}
+		c.LLM.Tiers = tiers
+	}
+	if c.LLM.Features != nil {
+		features := make(map[string]FeatureConfig, len(c.LLM.Features))
+		for name, feature := range c.LLM.Features {
+			features[name] = feature
+		}
+		c.LLM.Features = features
+	}
+	return c
+}
+
 // Get returns the process-wide config; DefaultConfig() is returned until Load
 // is called, so unloaded (test) use behaves identically to defaults.
 func Get() *Config { return &current }

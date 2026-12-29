@@ -101,7 +101,7 @@ func ResolveChatForNotes(db *sql.DB, usage string, noteIDs ...int64) (*llm.ChatC
 	// Downgrade: same fallback as an unbound usage — the config.toml
 	// feature/tier system client (the local LLM), tagged "config" for the
 	// call ledger.
-	local := llm.NewFeatureChatClient(usage)
+	local := NewConfigChatClient(db, usage)
 	if local == nil {
 		return nil, res, fmt.Errorf("llm_inferencer: unknown usage %q", usage)
 	}

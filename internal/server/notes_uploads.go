@@ -4,10 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/i5heu/MentisEterna/internal/notebody"
 )
 
 // uploadPlaceholderRe matches ![any alt text](__upload__:TOKEN).
@@ -86,26 +87,20 @@ func (s *Server) persistResolvedUploadPlaceholders(noteID int64) (string, bool, 
 		return "", false, nil
 	}
 
-	var currentBody string
-	err := s.db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&currentBody)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
+	ctx := context.Background()
+	resolvedBody, changed, err := notebody.RewriteLatest(ctx, s.db, noteID, func(currentBody string) (string, bool) {
+		resolved := s.resolveUploadPlaceholders(noteID, currentBody)
+		return resolved, resolved != currentBody
+	})
 	if err != nil {
 		return "", false, err
 	}
-
-	resolvedBody := s.resolveUploadPlaceholders(noteID, currentBody)
-	if resolvedBody == currentBody {
-		return currentBody, false, nil
-	}
-
-	if _, err := s.db.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, noteID, resolvedBody); err != nil {
-		return "", false, err
+	if !changed {
+		return resolvedBody, false, nil
 	}
 
 	if s.mediaService != nil {
-		if _, err := s.mediaService.ReconcileInlineRefs(context.Background(), noteID, resolvedBody); err != nil {
+		if _, err := s.mediaService.ReconcileInlineRefs(ctx, noteID, resolvedBody); err != nil {
 			return resolvedBody, true, err
 		}
 	}

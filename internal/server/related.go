@@ -26,6 +26,12 @@ type RelatedNote struct {
 	HighPrivate bool    `json:"high_private"`
 }
 
+// RelatedNotesResponse is the slim related-notes panel payload.
+type RelatedNotesResponse struct {
+	Available bool          `json:"available"`
+	Results   []RelatedNote `json:"results"`
+}
+
 // getNoteRelated returns the semantic neighbors of a note: the notes whose
 // content is closest to it in embedding space. The note itself, its
 // ancestors, and its direct children are excluded — they are already
@@ -48,7 +54,7 @@ func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !s.db.VSSAvailable() {
-		writeJSON(w, http.StatusOK, map[string]any{"available": false, "results": []RelatedNote{}})
+		writeJSON(w, http.StatusOK, RelatedNotesResponse{Available: false, Results: []RelatedNote{}})
 		return
 	}
 
@@ -69,7 +75,7 @@ func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
 	if len(seedVecs) == 0 {
 		// Nothing indexed yet (empty note, or the embedding job has not
 		// run). Honest empty answer instead of a panic or a GPU call.
-		writeJSON(w, http.StatusOK, map[string]any{"available": true, "results": []RelatedNote{}})
+		writeJSON(w, http.StatusOK, RelatedNotesResponse{Available: true, Results: []RelatedNote{}})
 		return
 	}
 
@@ -124,7 +130,7 @@ func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
 			HighPrivate: res.HighPrivate,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": true, "results": out})
+	writeJSON(w, http.StatusOK, RelatedNotesResponse{Available: true, Results: out})
 }
 
 // noteSeedEmbeddings loads the note's own stored chunk vectors from the

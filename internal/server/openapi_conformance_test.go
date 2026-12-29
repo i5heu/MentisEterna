@@ -14,13 +14,9 @@ import (
 	_ "github.com/i5heu/MentisEterna/pkg/notetype/builtins"
 )
 
-// ---------------------------------------------------------------------------
-// TestOpenAPI_Conformance — validates that every endpoint in the OpenAPI spec
-// returns responses that deserialize into the documented Go structs.
-//
-// This test uses the full HTTP stack (router + auth middleware) so that status
-// codes, content types, and body shapes are verified end-to-end.
-// ---------------------------------------------------------------------------
+// TestOpenAPI_Conformance verifies detailed response shapes through the same
+// production handler used by Server.Start. TestOpenAPISpecOperationCoverage
+// separately loads docs/openapi.json and pins operation and status coverage.
 
 func TestOpenAPI_Conformance(t *testing.T) {
 	s := newTestServer(t)
@@ -33,10 +29,10 @@ func TestOpenAPI_Conformance(t *testing.T) {
 		}
 	}
 
-	// Build the mux once with the same public/protected split as the real server.
-	mux := s.getMuxForTest()
+	// Build the complete production handler once.
+	handler := s.handler()
 
-	// Helper: send a request through the mux.
+	// Helper: send a request through the production handler.
 	do := func(method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 		var req *http.Request
 		if body != "" {
@@ -51,7 +47,7 @@ func TestOpenAPI_Conformance(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, req)
+		handler.ServeHTTP(w, req)
 		return w
 	}
 
@@ -95,7 +91,7 @@ func TestOpenAPI_Conformance(t *testing.T) {
 			strings.NewReader(`{"username":"admin","password":"openapitest"}`))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
-		s2.getMuxForTest().ServeHTTP(w, req)
+		s2.handler().ServeHTTP(w, req)
 		assertStatus(t, w, http.StatusOK)
 		var resp LoginResponse
 		mustDecode(t, w, &resp)
@@ -116,7 +112,7 @@ func TestOpenAPI_Conformance(t *testing.T) {
 			strings.NewReader(`{"username":"admin","password":"wrong"}`))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
-		s2.getMuxForTest().ServeHTTP(w, req)
+		s2.handler().ServeHTTP(w, req)
 		assertStatus(t, w, http.StatusUnauthorized)
 	})
 
@@ -607,127 +603,6 @@ type LoginResponse struct {
 // but we also import notetype.ListManifests() return type.
 // We'll just use the notetype.Manifest from the package directly.
 type Manifest = notetype.Manifest
-
-// getMuxForTest returns a minimal mux that routes like the real server.
-// We build a fresh one for tests so route registration matches.
-func (s *Server) getMuxForTest() *http.ServeMux {
-	mux := http.NewServeMux()
-	protected := func(h http.HandlerFunc) http.Handler {
-		return s.requireAuth(h)
-	}
-
-	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
-		s.handleLogin(w, r)
-	})
-	mux.HandleFunc("/logout", s.handleLogout)
-	mux.Handle("/session", protected(s.handleSession))
-	mux.HandleFunc("/health", s.handleHealth)
-	mux.Handle("/notes", protected(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			s.listNotes(w, r)
-		case http.MethodPost:
-			s.createNote(w, r)
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}))
-	mux.Handle("/note-types", protected(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			s.handleNoteTypes(w, r)
-		} else {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}))
-	mux.Handle("/notes/search", protected(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			s.searchNotes(w, r)
-		} else {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}))
-	mux.Handle("/notes/chat", protected(func(w http.ResponseWriter, r *http.Request) {
-		s.archiveChat(w, r)
-	}))
-	mux.Handle("/notes/", protected(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/history") {
-			if r.Method == http.MethodGet {
-				s.getNoteHistory(w, r)
-			} else {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			}
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/children") {
-			if r.Method == http.MethodGet {
-				s.getNoteChildren(w, r)
-			} else {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			}
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/ancestors") {
-			if r.Method == http.MethodGet {
-				s.getNoteAncestors(w, r)
-			} else {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			}
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/related") {
-			s.getNoteRelated(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/privacy") {
-			s.setNotePrivacy(w, r)
-			return
-		}
-		if idx := strings.LastIndex(r.URL.Path, "/actions/"); idx >= 0 {
-			s.handlePluginActionV2(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/action") {
-			s.handlePluginAction(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/pin") {
-			s.setNotePin(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/auto-tags") {
-			s.handleAutoTags(w, r)
-			return
-		}
-		switch r.Method {
-		case http.MethodGet:
-			s.getNote(w, r)
-		case http.MethodPut:
-			s.updateNote(w, r)
-		case http.MethodPatch:
-			s.updateNoteContent(w, r)
-		case http.MethodDelete:
-			s.deleteNote(w, r)
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}))
-	mux.Handle("/tags", protected(s.handleTags))
-	mux.Handle("/jobs", protected(s.handleJobs))
-	mux.Handle("/jobs/stats", protected(s.handleJobStats))
-	mux.Handle("/jobs/", protected(s.handleJobByID))
-	mux.Handle("/backup/trigger", protected(s.handleBackupTrigger))
-	mux.Handle("/backup/purge", protected(s.handleBackupPurge))
-	mux.Handle("/maintenance/reindex", protected(s.handleReindexNotes))
-	mux.Handle("/maintenance/reindex-ocr", protected(s.handleReindexOCR))
-	mux.Handle("/maintenance/reindex-ocr-all", protected(s.handleReindexAllOCR))
-	mux.Handle("/maintenance/reindex-stt", protected(s.handleReindexSTT))
-	mux.Handle("/maintenance/reindex-stt-all", protected(s.handleReindexAllSTT))
-	mux.Handle("/maintenance/refresh-auto-tags", protected(s.handleRefreshAllAutoTags))
-	mux.Handle("/maintenance/recalculate-recipe-categories", protected(s.handleRecalculateRecipeIngredientCategories))
-	mux.Handle("/maintenance/delete-unknown-s3-files", protected(s.handleDeleteUnknownS3Files))
-	mux.Handle("/maintenance/delete-search-leftovers", protected(s.handleDeleteSearchLeftovers))
-	return mux
-}
 
 func assertStatus(t *testing.T, w *httptest.ResponseRecorder, want int) {
 	t.Helper()

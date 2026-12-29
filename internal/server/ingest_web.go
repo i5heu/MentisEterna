@@ -135,7 +135,7 @@ func (s *Server) handleWebIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tags := internaltags.NormalizeNames(append(append([]string{}, in.Tags...), webClipNoteTag))
-	n, err := s.createNoteCore(createNoteInput{
+	n, err := s.createNoteCore(r.Context(), createNoteInput{
 		Title:    normalizeWebClipTitle(in.Title),
 		Body:     webClipBody(sourceURL, content),
 		ParentID: in.ParentID,

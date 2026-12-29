@@ -62,7 +62,7 @@ Plugins may also implement these optional interfaces as needed:
 - `ActionHandler` — `HandleAction(ctx, db, userID, noteID, actionID, params) (any, error)` — execute actions
 - `JobEnqueuer` — `SetJobEnqueueFunc(fn func(pluginID, jobName string, payload []byte) (int64, error))` — lets a plugin's actions enqueue background jobs; the server injects the job manager's `Enqueue`
 - `ProgressReporter` — `SetProgressFunc(fn func(payload json.RawMessage))` — lets a plugin stream live progress for long-running background work; the server injects a broadcast that relays the payload to all ws connections as a `plugin.progress` live message (`{plugin_id, data}`). Implemented by `rss` (evaluation drain: `{note_id, done, total, finished}` per article)
-- `CallStatsRecorder` — `SetCallStatsDB(db *sql.DB)` + `RecordCall(stats llm.CallStats)` — the app's LLM call ledger: the server injects the db at startup and installs `RecordCall` as the global sink every chat completion reports through (tokens, routing, latency). `RecordCall` must be concurrency-safe, non-blocking, error-swallowing, and never panic. Implemented by `llminferencer`
+- `CallStatsRecorder` — `SetCallStatsDB(db *sql.DB)` + `RecordCall(stats llm.CallStats)` — the app's LLM call ledger: the server injects the db at startup and attaches `RecordCall` to directly constructed clients through `llm.CallStatsRecorderSetter`; resolved clients carry an explicitly owned DB-backed recorder (tokens, routing, latency). `RecordCall` must be concurrency-safe, non-blocking, error-swallowing, and never panic. Implemented by `llminferencer`
 
 **Capability declaration is mandatory**: if a plugin's `Manifest` declares `HasConfig=true`, the plugin MUST implement `ConfigValidator`, `ConfigSaver`, and `ConfigLoader`. Similarly for `HasView` (→ `ViewBuilder`) and `HasActions` (→ `ActionHandler`). The server validates this at startup and will `log.Fatal` on mismatch.
 
@@ -113,11 +113,13 @@ notes force the local LLM). API-keyed chat clients skip the LocalAI
 idle-stop machinery.
 
 **Call statistics**: every chat completion in the app (any usage, local or
-remote, incl. the note's connection tests) reports through a global sink
-in `internal/llm` into the llm_inferencer-owned ledger
+remote, incl. the note's connection tests) reports through its client-owned
+recorder in `internal/llm` into the llm_inferencer-owned ledger
 `ct_llm_inferencer_stats` — per-call tokens (backend-reported), routing
 source (`note` remote / `local` pin / `config` fallback), model, latency,
-and errors. The note's view aggregates it (per usage×routing×model, recent
+and errors. `ResolveChat` and `NewConfigChatClient` attach the DB-backed
+recorder; the server attaches the plugin recorder to directly constructed
+clients. The note's view aggregates it (per usage×routing×model, recent
 calls, local↔remote split, 90-day retention via the `stats_retention` cron
 job; `clear_stats` action wipes it). See docs/LLMInferencer.md §6.
 
@@ -239,6 +241,7 @@ Tunnel (client side): `go test ./internal/mcptunnel/` and
 - **Table names**: always prefix with `ct_<pluginID>_` (e.g. `ct_recipe_ingredients`).
 - **Foreign keys**: always `REFERENCES notes(id) ON DELETE CASCADE`.
   Exception: app-global ledgers that the note only SURFACES (llm_inferencer's `ct_llm_inferencer_stats`: rows exist before/without the note — config-source calls — so theirs must not cascade away with it).
+- **Schema versions**: `InitSchema` accepts `notetype.SchemaDB` (implemented by both `*sql.DB` and `*sql.Tx`) and must be idempotent. The server records each plugin's current revision in `plugin_schema_migrations` and runs changed schemas in a transaction. Implement `SchemaVersion() int` and increment it whenever schema logic changes; the default is version 1. A revision describes the complete shape produced by `InitSchema`, so existing databases are adopted safely and a failed revision rolls back its DDL and ledger row together.
 - **Config shape consistency**: `ValidateConfig`, `SaveConfig`, and `LoadConfig` must all use the **same JSON structure**. Wrap arrays in an object: `{"items": [...]}` not `[...]`. The test harness catches shape mismatches automatically.
 - **Upserts in plugin tables**: DELETE old rows, then INSERT new ones. `INSERT OR REPLACE` with foreign keys can cause issues.
 - **Plugin actions (RPC)**: Declare actions in the `Manifest` (with `HasActions: true`) and implement `ActionHandler` on your plugin struct. The server automatically exposes `POST /notes/:id/actions/:actionID` and the legacy `POST /notes/:id/action`.
@@ -870,14 +873,17 @@ regression) and checks function AND looks:
   right viewport edge and the document must not scroll horizontally —
   asserted on every screen AND on a sweep over every note of every type
   earlier specs left in the DB (the mobile spec runs late for exactly
-  that reason); tap targets must be ≥ 28px (fail) — the app's own mobile
-  floor is 40px (warn band); every overlay must fit the viewport.
+  that reason); notes-screen tap targets are asserted at 40px and Options
+  controls at 28px (dense `.btn-sm` rows excepted); every overlay must fit
+  the viewport.
 - **Looks audits** (`lib/pixels.mjs`): every screenshot is decoded and
   must be predominantly dark with < 5% near-white and < 30% mid-bright
   pixels — a light-background fallback (the classic historical
   `--bg-color` bug) lights the shot up and fails the case. A gallery of
   ~18 screenshots lands in `<report-dir>/mobile-gallery/` (+gallery.json
-  with per-shot stats) for human inspection.
+  with per-shot stats) for human inspection. Informational messages use
+  `ctx.note` and land in `report.notes`; `report.warnings` is reserved for
+  actual regressions.
 
 Suite conventions and hard-won gotchas (all encoded in the harness):
 
@@ -911,6 +917,11 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
   Live Event Stream section). Belt-and-suspenders: if you ever do poll
   `GET /jobs` again, note the two shapes: the live `RunEvent.run_id` vs
   the `/jobs` list's `Run.id`.
+- **Embedding-backed E2E waits for exact jobs**: note save returns before
+  `vss_index` finishes. `waitForNoteIndexed(page, id)` polls `GET /jobs` only
+  inside the E2E harness and matches `job_name` plus `payload.note_id`; list
+  rows use `id`, while live `RunEvent` frames use `run_id`. Production
+  components still use live events, never this polling helper.
 - **WebAuthn is untestable from an IP origin**: Chromium rejects
   `credentials.create/get` when the RP ID is not registrable to the
   origin. The harness serves 127.0.0.1 while `lib/server.mjs` pins
@@ -970,11 +981,13 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
   arrow (`(await page.evaluate(...)) === expected`), or do the
   comparison inside the browser function.
 - **`.btn-sm` is deliberately exempt** from the mobile tap-target floor
-  (dense list rows); audit warnings for it in OptionsView are expected.
-  The floor itself lives in the `@media (max-width: 767px)` block of
-  `views/styles/notesview/mobile.css` (+ a ≤600px block in
+  (dense list rows), and the audit skips it explicitly. Notes screens assert
+  40px; Options asserts 28px for every non-exempt control. The 40px floor lives
+  in the `@media (max-width: 767px)` block of
+  `views/styles/notesview/mobile.css` (+ a max-width: 600px block in
   `views/styles/optionsview.css`) and covers every button class family, inputs,
-  selects and textareas — not just `.btn`.
+  selects and textareas — not just `.btn`. It uses explicit pixels because the
+  15px root font makes 2.5rem only 37.5px.
 
 **This suite earns its keep**: its first full runs found three real,
 shipped bugs — (1) the Monaco migration never passed its created model to
@@ -1141,12 +1154,41 @@ make build-ext   # package dist/chrome and dist/firefox (dist/ is gitignored)
 make e2e-ext     # real-Chromium options UI + page/top-frame/iframe capture + API verification
 ```
 
-### Everything (mirrors CI)
+### Test and build commands
 ```bash
-make check       # go build + vet + golangci-lint + go/jest/extension tests + eslint + frontend/extension builds
-make test        # go + frontend + browser-extension tests
-make build       # go binary + frontend production build + browser-extension packages
+make test-standard  # focused Go/Jest/extension regressions; enforced below 3 s
+make test-standard-warmup  # optional cold-cache build/test warm-up
+make test           # alias for test-standard
+make test-full      # make check + both real-Chromium E2E suites
+make check          # build + vet + lint + all unit/integrity tests + script self-tests + frontend/extension builds
+make build          # go binary + frontend production build + browser-extension packages
 ```
+
+The standard entry point is `scripts/test-standard.mjs`; its declarative test
+manifest is `scripts/lib/standard-suite.mjs`, and process/deadline handling is
+`scripts/lib/test-runner.mjs`. Up to five groups run in parallel with captured
+output. The manifest pins selected Go names, exact per-package Go counts, and
+exact Jest/extension/self-test files and counts; update it deliberately when
+adding or removing tests. The extension list is checked against a recursive
+directory inventory, so additions fail as manifest drift too. Make and CI use
+the same quoted `tests/**/*.test.js` discovery. Core packages use `go test -json`,
+so interleaved events are attributed by `Package`. Nonzero exits, missing files,
+empty manifests, selected or count-mismatched tests, and
+incomplete Jest/TAP totals all fail. A shared deadline kills the process group,
+with a bounded post-kill wait so surviving pipe holders cannot hang the runner.
+Live child trees stay tracked until close and are killed on SIGINT, SIGTERM, and
+parent exit (synchronous `taskkill` on Windows). Stdout/stderr capture is separate
+and preserves both ends of long logs; output beyond 256 KiB on one stream fails
+explicitly instead of validating truncated data.
+`scripts/test-standard-runner.test.mjs` pins these contracts and runs in the
+standard suite, `make test-scripts`, the full target, and CI.
+
+The full target is `make check` plus the real-Chromium app and browser-extension
+suites; its recipe waits for `check` before starting either suite, including
+under parallel make. It needs a Chromium binary and takes several minutes. CI runs
+`make test-standard-warmup` before the standard suite so cold test-binary
+compilation does not make the budget flaky. The same warm-up target is available
+for local cold caches; the budget still includes any compilation that remains.
 
 ## Live Event Stream (the app's change bus)
 

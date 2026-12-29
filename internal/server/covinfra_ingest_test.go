@@ -276,7 +276,7 @@ func TestCovinfraInsertIngestNote(t *testing.T) {
 	parentID := covinfraCreateNoteDirect(t, s, "ingest-insert-parent")
 
 	t.Run("without parent", func(t *testing.T) {
-		id, err := s.insertIngestNote("plain", nil)
+		id, err := s.insertIngestNote(context.Background(), "plain", nil)
 		if err != nil {
 			t.Fatalf("insert: %v", err)
 		}
@@ -298,7 +298,7 @@ func TestCovinfraInsertIngestNote(t *testing.T) {
 		}
 	})
 	t.Run("with parent", func(t *testing.T) {
-		id, err := s.insertIngestNote("child", &parentID)
+		id, err := s.insertIngestNote(context.Background(), "child", &parentID)
 		if err != nil {
 			t.Fatalf("insert: %v", err)
 		}
@@ -315,7 +315,7 @@ func TestCovinfraInsertIngestNote(t *testing.T) {
 		if err := s2.db.Close(); err != nil {
 			t.Fatalf("close: %v", err)
 		}
-		if _, err := s2.insertIngestNote("x", nil); err == nil {
+		if _, err := s2.insertIngestNote(context.Background(), "x", nil); err == nil {
 			t.Fatal("expected error on closed DB")
 		}
 	})
@@ -402,7 +402,7 @@ func TestCovinfraAppendNoteText(t *testing.T) {
 
 	t.Run("empty text is a no-op", func(t *testing.T) {
 		noteID := covinfraCreateNoteDirect(t, s, "append-empty")
-		if err := s.appendNoteText(noteID, "   "); err != nil {
+		if err := s.appendNoteTextContext(context.Background(), noteID, "   "); err != nil {
 			t.Fatalf("append: %v", err)
 		}
 		var n int
@@ -415,7 +415,7 @@ func TestCovinfraAppendNoteText(t *testing.T) {
 	})
 	t.Run("first text becomes the body", func(t *testing.T) {
 		noteID := covinfraCreateNoteDirect(t, s, "append-first")
-		if err := s.appendNoteText(noteID, "hello"); err != nil {
+		if err := s.appendNoteTextContext(context.Background(), noteID, "hello"); err != nil {
 			t.Fatalf("append: %v", err)
 		}
 		var body string
@@ -433,7 +433,7 @@ func TestCovinfraAppendNoteText(t *testing.T) {
 		if _, err := s.db.Exec(`INSERT INTO updates (note_id, body) VALUES (?, ?)`, noteID, "first\n\n"); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
-		if err := s.appendNoteText(noteID, "second"); err != nil {
+		if err := s.appendNoteTextContext(context.Background(), noteID, "second"); err != nil {
 			t.Fatalf("append: %v", err)
 		}
 		var body string
@@ -445,7 +445,7 @@ func TestCovinfraAppendNoteText(t *testing.T) {
 		}
 	})
 	t.Run("missing note returns the FK error", func(t *testing.T) {
-		if err := s.appendNoteText(999999, "text"); err == nil {
+		if err := s.appendNoteTextContext(context.Background(), 999999, "text"); err == nil {
 			t.Fatal("expected error appending to a nonexistent note")
 		}
 	})

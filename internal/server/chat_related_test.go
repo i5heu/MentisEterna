@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -600,7 +601,7 @@ func TestSetNotePrivacyToggle(t *testing.T) {
 
 func TestCreateNoteWithHighPrivate(t *testing.T) {
 	s := newTestServer(t)
-	n, err := s.createNoteCore(createNoteInput{
+	n, err := s.createNoteCore(context.Background(), createNoteInput{
 		Title:       "Born private",
 		Body:        "body",
 		Type:        "standard",

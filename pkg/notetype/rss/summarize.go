@@ -119,7 +119,7 @@ func (l llmSummarizer) BeginUse() func() {
 var newSummarizer = func(db *sql.DB, noteID int64) summarizer {
 	client, _, err := llminferencer.ResolveChat(db, "rss_summarize")
 	if err != nil || client == nil {
-		return llmSummarizer{client: llm.NewFeatureChatClient("rss_summarize")}
+		return llmSummarizer{client: llminferencer.NewConfigChatClient(db, "rss_summarize")}
 	}
 	return llmSummarizer{client: client}
 }

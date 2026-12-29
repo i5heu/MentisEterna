@@ -1,13 +1,18 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"time"
+
+	"github.com/i5heu/MentisEterna/internal/sqliteutil"
 )
 
 // --- Run queue API ---
+
+type jobDB = sqliteutil.DBTX
 
 // insertPlannedRun inserts a planned run for jobID with the given
 // payload, retry count, and optional due time (delayed auto-retries).
@@ -20,11 +25,15 @@ import (
 // design — the scheduler prevents cron pile-up with its own active-run
 // check); a NULL-payload insert therefore always inserts.
 func (m *Manager) insertPlannedRun(jobID int64, payload *string, retryCount int, nextRunAt *time.Time) (runID int64, duplicate bool, err error) {
+	return m.insertPlannedRunContext(context.Background(), m.db, jobID, payload, retryCount, nextRunAt)
+}
+
+func (m *Manager) insertPlannedRunContext(ctx context.Context, db jobDB, jobID int64, payload *string, retryCount int, nextRunAt *time.Time) (runID int64, duplicate bool, err error) {
 	var nextRunStr any
 	if nextRunAt != nil {
 		nextRunStr = dbTimestamp(*nextRunAt)
 	}
-	res, err := m.db.Exec(
+	res, err := db.ExecContext(ctx,
 		`INSERT INTO job_runs (job_id, status, payload, retry_count, next_run_at, priority)
 		 SELECT ?, ?, ?, ?, ?, priority FROM job_definitions WHERE id = ?`,
 		jobID, StatusPlanned, payload, retryCount, nextRunStr, jobID,
@@ -36,7 +45,7 @@ func (m *Manager) insertPlannedRun(jobID int64, payload *string, retryCount int,
 	// The unique index rejected the insert: an identical active run
 	// exists. `payload IS ?` matches both NULL and TEXT payloads.
 	var existing int64
-	if lookupErr := m.db.QueryRow(
+	if lookupErr := db.QueryRowContext(ctx,
 		`SELECT id FROM job_runs WHERE job_id = ? AND payload IS ? AND status IN (?, ?) LIMIT 1`,
 		jobID, payload, StatusPlanned, StatusRunning,
 	).Scan(&existing); lookupErr == nil {
@@ -45,19 +54,57 @@ func (m *Manager) insertPlannedRun(jobID int64, payload *string, retryCount int,
 	return 0, false, err
 }
 
+// EnqueueReceipt describes a planned run without publishing its lifecycle
+// event. The event is private so callers cannot accidentally publish a
+// transaction-scoped enqueue before their own transaction commits.
+type EnqueueReceipt struct {
+	RunID     int64
+	Duplicate bool
+	jobID     int64
+	event     RunEvent
+}
+
 // Enqueue creates a new planned job run and returns the run ID.
 // payload can be nil for cron-triggered jobs. Workers are woken
 // immediately; an identical active run with the same NON-NULL payload
 // dedupes to its ID (NULL-payload runs are exempt — see
 // insertPlannedRun).
 func (m *Manager) Enqueue(pluginID, jobName string, payload []byte) (int64, error) {
-	var jobID int64
-	err := m.db.QueryRow(
-		`SELECT id FROM job_definitions WHERE plugin_id = ? AND name = ?`,
-		pluginID, jobName,
-	).Scan(&jobID)
+	receipt, err := m.enqueueContext(context.Background(), m.db, pluginID, jobName, payload)
 	if err != nil {
-		return 0, fmt.Errorf("job definition %s/%s not found: %w", pluginID, jobName, err)
+		return 0, err
+	}
+	meta := m.lookupDefinition(receipt.jobID)
+	if receipt.Duplicate {
+		log.Printf("jobs: enqueue skipped run=%d %s (identical active run exists)", receipt.RunID, formatJobMeta(meta))
+		return receipt.RunID, nil
+	}
+	log.Printf("jobs: enqueued run=%d %s payload_bytes=%d payload_preview=%q",
+		receipt.RunID, formatJobMeta(meta), len(payload), previewText(string(payload), 160))
+	m.AnnounceEnqueued(receipt)
+	return receipt.RunID, nil
+}
+
+// EnqueueTx inserts a planned run using the caller's transaction. It does
+// not emit an event or wake workers. The caller must call AnnounceEnqueued
+// after a successful commit; if the process dies before that call, the
+// workers' normal poll still recovers the persisted planned row.
+func (m *Manager) EnqueueTx(ctx context.Context, tx sqliteutil.DBTX, pluginID, jobName string, payload []byte) (EnqueueReceipt, error) {
+	if tx == nil {
+		return EnqueueReceipt{}, fmt.Errorf("enqueue job run: nil transaction")
+	}
+	return m.enqueueContext(ctx, tx, pluginID, jobName, payload)
+}
+
+func (m *Manager) enqueueContext(ctx context.Context, db jobDB, pluginID, jobName string, payload []byte) (EnqueueReceipt, error) {
+	var jobID int64
+	var definedPlugin, definedName string
+	err := db.QueryRowContext(ctx,
+		`SELECT id, plugin_id, name FROM job_definitions WHERE plugin_id = ? AND name = ?`,
+		pluginID, jobName,
+	).Scan(&jobID, &definedPlugin, &definedName)
+	if err != nil {
+		return EnqueueReceipt{}, fmt.Errorf("job definition %s/%s not found: %w", pluginID, jobName, err)
 	}
 
 	payloadStr := (*string)(nil)
@@ -65,21 +112,30 @@ func (m *Manager) Enqueue(pluginID, jobName string, payload []byte) (int64, erro
 		s := string(payload)
 		payloadStr = &s
 	}
-
-	id, duplicate, err := m.insertPlannedRun(jobID, payloadStr, 0, nil)
+	id, duplicate, err := m.insertPlannedRunContext(ctx, db, jobID, payloadStr, 0, nil)
 	if err != nil {
-		return 0, fmt.Errorf("enqueue job run: %w", err)
+		return EnqueueReceipt{}, fmt.Errorf("enqueue job run: %w", err)
 	}
-	meta := m.lookupDefinition(jobID)
-	if duplicate {
-		log.Printf("jobs: enqueue skipped run=%d %s (identical active run exists)", id, formatJobMeta(meta))
-		return id, nil
+	return EnqueueReceipt{
+		RunID:     id,
+		Duplicate: duplicate,
+		jobID:     jobID,
+		event: RunEvent{
+			Type: "enqueued", RunID: id, PluginID: definedPlugin,
+			JobName: definedName, Status: StatusPlanned,
+		},
+	}, nil
+}
+
+// AnnounceEnqueued publishes the lifecycle event and wakes workers for a
+// run whose enclosing transaction has committed. Duplicate receipts are
+// intentionally silent, matching Enqueue's existing dedupe behavior.
+func (m *Manager) AnnounceEnqueued(receipt EnqueueReceipt) {
+	if m == nil || receipt.Duplicate || receipt.RunID <= 0 {
+		return
 	}
-	log.Printf("jobs: enqueued run=%d %s payload_bytes=%d payload_preview=%q",
-		id, formatJobMeta(meta), len(payload), previewText(string(payload), 160))
-	m.emitEvent(RunEvent{Type: "enqueued", RunID: id, PluginID: meta.PluginID, JobName: meta.Name, Status: StatusPlanned})
+	m.emitEvent(receipt.event)
 	m.kick()
-	return id, nil
 }
 
 // RetryRun re-queues an errored or cancelled run by inserting a new

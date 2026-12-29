@@ -54,24 +54,25 @@ func (s *Server) clearAuthCookie(w http.ResponseWriter) {
 	})
 }
 
-func initAdminPassword(d *db.DB) {
+func initAdminPassword(d *db.DB) error {
 	has, err := d.HasAdminPassword()
 	if err != nil {
-		log.Fatalf("auth: check admin password: %v", err)
+		return fmt.Errorf("auth: check admin password: %w", err)
 	}
 	if has {
-		return
+		return nil
 	}
 
 	pw, err := generatePassword(100)
 	if err != nil {
-		log.Fatalf("auth: generate password: %v", err)
+		return fmt.Errorf("auth: generate password: %w", err)
 	}
 	if err := d.SetAdminPassword(pw); err != nil {
-		log.Fatalf("auth: set admin password: %v", err)
+		return fmt.Errorf("auth: set admin password: %w", err)
 	}
 
 	fmt.Printf("\n*** Admin password (shown only once): %s ***\n\n", pw)
+	return nil
 }
 
 func generatePassword(n int) (string, error) {

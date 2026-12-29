@@ -13,20 +13,20 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-// captureCallStats swaps in a recording ledger sink for the test's lifetime.
-func captureCallStats(t *testing.T) *[]CallStats {
+// captureCallStats attaches a recording ledger to one client for the test's
+// lifetime. The client owns the recorder; no package-global state is used.
+func captureCallStats(t *testing.T, client CallStatsRecorderSetter) *[]CallStats {
 	t.Helper()
+	if client == nil {
+		t.Fatal("captureCallStats requires a client")
+	}
 	var mu sync.Mutex
 	recorded := []CallStats{}
-	callStatsMu.Lock()
-	prev := callStatsSink
-	callStatsMu.Unlock()
-	SetCallStatsSink(func(s CallStats) {
+	client.SetCallStatsRecorder(CallStatsRecorder(func(s CallStats) {
 		mu.Lock()
 		recorded = append(recorded, s)
 		mu.Unlock()
-	})
-	t.Cleanup(func() { SetCallStatsSink(prev) })
+	}))
 	return &recorded
 }
 
@@ -285,8 +285,8 @@ func TestBatchJobPollErrors(t *testing.T) {
 
 func TestBatchResultsParseRowsAndEmitStats(t *testing.T) {
 	st := newMistralStub(t)
-	recorded := captureCallStats(t)
 	c := st.newClient()
+	recorded := captureCallStats(t, c)
 
 	// One row per wire shape: a normal completion with usage, a completion
 	// whose content arrives as a parts array (the same provider quirk fixed

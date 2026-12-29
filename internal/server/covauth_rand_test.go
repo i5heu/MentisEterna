@@ -20,7 +20,7 @@ import (
 // no test can execute them. generatePassword is different: it calls
 // rand.Int(rand.Reader, max), and rand.Int reads the passed reader directly
 // and DOES return its error — so its error branch (and initAdminPassword's
-// "auth: generate password" fatal on top of it) is reachable by overriding
+// "auth: generate password" error return) is reachable by overriding
 // crypto/rand.Reader.
 //
 // The override happens in a re-execed helper process so the package global
@@ -60,10 +60,10 @@ func TestCovauthRandFailureHelper(t *testing.T) {
 			t.Fatal("generatePassword with failing rand must error")
 		}
 	case "init-admin-generate":
-		// generatePassword fails -> log.Fatalf("auth: generate password")
-		// exits the child with code 1; the parent asserts that.
-		initAdminPassword(d)
-		t.Fatal("initAdminPassword must not return when password generation fails")
+		err := initAdminPassword(d)
+		if err == nil || !strings.Contains(err.Error(), "auth: generate password") {
+			t.Fatalf("initAdminPassword error = %v, want password generation error", err)
+		}
 	default:
 		t.Fatalf("unknown scenario %q", scenario)
 	}
@@ -86,18 +86,11 @@ func TestCovauthGeneratePasswordRandFailure(t *testing.T) {
 	}
 }
 
-// TestCovauthInitAdminPasswordGenerateFatal pins initAdminPassword's last
-// fatal branch: entropy failure during password generation exits the process.
-func TestCovauthInitAdminPasswordGenerateFatal(t *testing.T) {
+// TestCovauthInitAdminPasswordGenerateReturnsError pins entropy-failure
+// propagation without terminating the test process.
+func TestCovauthInitAdminPasswordGenerateReturnsError(t *testing.T) {
 	out, err := covauthRunRandScenario(t, "init-admin-generate")
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("helper must exit non-zero via log.Fatalf, err=%v output=%s", err, out)
-	}
-	if exitErr.ExitCode() != 1 {
-		t.Fatalf("helper exit code = %d, want 1", exitErr.ExitCode())
-	}
-	if !strings.Contains(out, "auth: generate password") {
-		t.Fatalf("helper log must contain the generate fatal, got: %s", out)
+	if err != nil {
+		t.Fatalf("helper scenario failed: %v\n%s", err, out)
 	}
 }

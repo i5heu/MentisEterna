@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,9 @@ type Server struct {
 	db            *db.DB
 	addr          string
 	cfg           serverConfig
+	appConfig     *config.Config
+	plugins       map[string]notetype.Plugin
+	initErr       error
 	llm           llm.Embedder
 	titleClient   llm.Generator
 	autoTagger    llm.AutoTagger
@@ -46,6 +50,8 @@ type Server struct {
 	mediaService  *media.Service
 	backupService *backup.Service
 	liveHub       *liveHub
+	outbox        *noteOutboxDispatcher
+	outboxOnce    sync.Once
 	ingestToken   string
 	mcpToken      string
 	mcpServer     *mcp.Server
@@ -55,6 +61,20 @@ type Server struct {
 	// chunk uploads can each append to a stale snapshot and lose a chunk.
 	chunkDoneMu sync.Mutex
 	uploadLocks chunkedUploadLocks
+}
+
+func (s *Server) configOrDefault() *config.Config {
+	if s != nil && s.appConfig != nil {
+		return s.appConfig
+	}
+	return config.Get()
+}
+
+func (s *Server) pluginRegistry() map[string]notetype.Plugin {
+	if s != nil && s.plugins != nil {
+		return s.plugins
+	}
+	return notetype.Registry
 }
 
 // newWebAuthn builds the WebAuthn relying-party instance from the derived
@@ -86,8 +106,58 @@ func newWebAuthn(cfg serverConfig) (*webauthn.WebAuthn, error) {
 	})
 }
 
+// Dependencies contains the server's explicit configuration and collaborators.
+// Nil Config or Plugins selects the legacy process-wide defaults; passing an
+// empty plugin map deliberately creates a server with no note types.
+type Dependencies struct {
+	Config     *config.Config
+	Plugins    map[string]notetype.Plugin
+	Embedder   llm.Embedder
+	Title      llm.Generator
+	AutoTagger llm.AutoTagger
+	Subtasks   llm.SubTaskGenerator
+	OCR        llm.OCRer
+	STT        llm.STTer
+}
+
+// New preserves the original constructor for existing callers. New code should
+// use NewWithDependencies so configuration and plugins have an explicit owner.
 func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generator, autoTagger llm.AutoTagger, subtaskGen llm.SubTaskGenerator, ocrClient llm.OCRer, sttClient llm.STTer) *Server {
-	cfg := loadServerConfig(addr)
+	return NewWithDependencies(d, addr, Dependencies{
+		Embedder: llmClient, Title: titleClient, AutoTagger: autoTagger,
+		Subtasks: subtaskGen, OCR: ocrClient, STT: sttClient,
+	})
+}
+
+func NewWithDependencies(d *db.DB, addr string, deps Dependencies) *Server {
+	appConfig := deps.Config
+	if appConfig == nil {
+		appConfig = config.Get()
+	} else {
+		cloned := appConfig.Clone()
+		appConfig = &cloned
+	}
+	plugins := deps.Plugins
+	if plugins == nil {
+		plugins = notetype.Registry
+	} else {
+		snapshot := make(map[string]notetype.Plugin, len(plugins))
+		for id, plugin := range plugins {
+			snapshot[id] = plugin
+		}
+		plugins = snapshot
+	}
+	llmClient := deps.Embedder
+	titleClient := deps.Title
+	autoTagger := deps.AutoTagger
+	subtaskGen := deps.Subtasks
+	ocrClient := deps.OCR
+	sttClient := deps.STT
+
+	cfg, configErr := loadServerConfigWith(addr, appConfig)
+	if configErr != nil {
+		return &Server{db: d, addr: addr, cfg: cfg, appConfig: appConfig, plugins: plugins, initErr: configErr}
+	}
 	// go-webauthn v0.18+ validates the RP ID as a domain string (WebAuthn
 	// L3), so an IP-literal public_base_url (or a malformed [auth]
 	// webauthn_rpid) cannot produce a usable config. Passkeys never worked
@@ -99,11 +169,11 @@ func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generato
 		log.Printf("webauthn: passkeys disabled: %v", err)
 	}
 
-	jobMgr := jobs.NewManager(d.DB, config.Get().Jobs.Workers, config.Get().Jobs.FastWorkers)
+	jobMgr := jobs.NewManager(d.DB, appConfig.Jobs.Workers, appConfig.Jobs.FastWorkers)
 	liveHub := newLiveHub()
 	// Device-to-device queue: persisted offline delivery for the device
 	// channel (opaque payloads, FIFO, acked on receipt, TTL-bounded).
-	liveHub.attachDeviceQueue(newDeviceQueue(d.DB, deviceQueueConfigFromGlobal()))
+	liveHub.attachDeviceQueue(newDeviceQueue(d.DB, deviceQueueConfigFrom(appConfig)))
 	jobMgr.SetObserver(func(evt jobs.RunEvent) {
 		// Progress events stream on their own live type (the job queue
 		// merges them into the running row without a refetch); every
@@ -123,8 +193,8 @@ func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generato
 	// Media subsystem: set up cache, S3 store, and the service orchestrator.
 	var mediaSvc *media.Service
 	var mediaEndpoints []media.EndpointConfig
-	cacheDir := config.Get().Media.CacheDir
-	endpoints, epErr := media.BuildEndpoints() // endpoint defs from config, keys stay env
+	cacheDir := appConfig.Media.CacheDir
+	endpoints, epErr := media.BuildEndpointsFromConfig(appConfig.Media) // endpoint defs from config, keys stay env
 	if cacheDir == "" {
 		log.Printf("media: not enabled (media.cache_dir not set)")
 	} else if epErr != nil {
@@ -157,6 +227,8 @@ func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generato
 		db:            d,
 		addr:          addr,
 		cfg:           cfg,
+		appConfig:     appConfig,
+		plugins:       plugins,
 		llm:           llmClient,
 		titleClient:   titleClient,
 		autoTagger:    autoTagger,
@@ -174,6 +246,7 @@ func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generato
 		ingestToken:   os.Getenv("INGEST_TOKEN"),
 		mcpToken:      os.Getenv("MCP_TOKEN"),
 	}
+	s.outbox = newNoteOutboxDispatcher(d.DB, jobMgr, liveHub)
 	s.mcpServer = newMCPRegistry(s)
 	if len(s.mcpServer.Tools()) > 0 {
 		log.Printf("mcp: endpoint /mcp enabled (%d tools)", len(s.mcpServer.Tools()))
@@ -189,7 +262,7 @@ func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generato
 // to the LAN endpoint. The tunnel token comes from MCP_TUNNEL_TOKEN or, when
 // that is unset, is generated and persisted by resolveMCPTunnelToken.
 func newMCPTunnel(s *Server) *mcptunnel.Client {
-	mcpCfg := config.Get().MCP
+	mcpCfg := s.configOrDefault().MCP
 	if mcpCfg.Disabled {
 		return nil
 	}
@@ -284,43 +357,56 @@ func generateTokenHex(n int) (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-func (s *Server) Start(ctx context.Context) error {
-	initAdminPassword(s.db)
+func (s *Server) initialize(ctx context.Context) error {
+	if s.initErr != nil {
+		return s.initErr
+	}
+	if err := initAdminPassword(s.db); err != nil {
+		return err
+	}
 
-	// Device queue janitor: sweep TTL-expired rows until shutdown.
-	s.liveHub.startJanitor(ctx)
+	plugins := make([]notetype.Plugin, 0, len(s.pluginRegistry()))
+	for _, plugin := range s.pluginRegistry() {
+		plugins = append(plugins, plugin)
+	}
+	sort.Slice(plugins, func(i, j int) bool { return plugins[i].ID() < plugins[j].ID() })
 
 	// Validate all registered plugins at startup — fail fast on capability mismatches.
-	for _, plugin := range notetype.Registry {
+	for _, plugin := range plugins {
 		if err := notetype.ValidatePlugin(plugin); err != nil {
-			log.Fatalf("plugin validation failed: %v", err)
+			return fmt.Errorf("plugin validation failed: %w", err)
 		}
 		log.Printf("plugin %s: validated", plugin.ID())
 	}
 
-	// Initialize all registered plugin schemas.
-	for _, plugin := range notetype.Registry {
-		if err := plugin.InitSchema(s.db.DB); err != nil {
-			log.Fatalf("Failed to initialize schema for plugin %s: %v", plugin.ID(), err)
-		}
-		log.Printf("plugin %s initialized", plugin.ID())
+	// Apply each plugin's current schema version exactly once. The runner
+	// keeps DDL and its ledger entry in the same transaction.
+	if err := notetype.MigratePluginSchemas(ctx, s.db.DB, plugins); err != nil {
+		return fmt.Errorf("initialize plugin schemas: %w", err)
+	}
+	for _, plugin := range plugins {
+		log.Printf("plugin %s schema ready", plugin.ID())
 	}
 
-	// Wire LLM call statistics into the plugin that records them
-	// (llm_inferencer): every chat completion the transport performs —
-	// tokens, routing source, model, latency — reports through the global
-	// sink into the ct_llm_inferencer_stats ledger, surfaced in the
-	// llm_inferencer note's view.
-	for _, plugin := range notetype.Registry {
+	// Wire LLM call statistics into the directly injected chat clients.
+	// Resolved clients carry their own DB-backed recorder; these clients
+	// are constructed by the composition root and need the same explicit
+	// attachment. No process-global recorder is installed.
+	for _, plugin := range s.pluginRegistry() {
 		if csr, ok := plugin.(notetype.CallStatsRecorder); ok {
 			csr.SetCallStatsDB(s.db.DB)
-			llm.SetCallStatsSink(csr.RecordCall)
-			log.Printf("plugin %s: llm call stats recorder wired", plugin.ID())
+			recorder := llm.CallStatsRecorder(csr.RecordCall)
+			for _, client := range []any{s.titleClient, s.autoTagger, s.subtaskGen} {
+				if setter, ok := client.(llm.CallStatsRecorderSetter); ok {
+					setter.SetCallStatsRecorder(recorder)
+				}
+			}
+			log.Printf("plugin %s: llm call stats recorder attached to clients", plugin.ID())
 		}
 	}
 
 	// Initialize the job system: upsert plugin cron jobs and start workers.
-	for _, plugin := range notetype.Registry {
+	for _, plugin := range s.pluginRegistry() {
 		pluginJobs := plugin.CronJobs()
 		if len(pluginJobs) == 0 {
 			continue
@@ -339,7 +425,7 @@ func (s *Server) Start(ctx context.Context) error {
 			}
 		}
 		if err := s.jobManager.UpsertDefinitions(plugin.ID(), jobsForPlugin); err != nil {
-			log.Fatalf("Failed to register jobs for plugin %s: %v", plugin.ID(), err)
+			return fmt.Errorf("register jobs for plugin %s: %w", plugin.ID(), err)
 		}
 		log.Printf("plugin %s: %d job(s) registered", plugin.ID(), len(jobsForPlugin))
 	}
@@ -350,13 +436,13 @@ func (s *Server) Start(ctx context.Context) error {
 		Name: "cleanup_expired_uploads", Schedule: "@every 1h", Timeout: 5 * time.Minute, MaxRetries: 3,
 		Task: s.cleanupExpiredUploadSessionsTask,
 	}}); err != nil {
-		log.Fatalf("Failed to register chunked upload cleanup job: %v", err)
+		return fmt.Errorf("register chunked upload cleanup job: %w", err)
 	}
 
 	// Register ad-hoc maintenance jobs (on-demand, not cron).
 	// High priority + generous parallelism: these are per-note jobs the
-	// UI actively waits on. Must happen before Start() so workers see
-	// the tasks.
+	// UI actively waits on. Register them before workers start so the tasks
+	// are available.
 	embeddingParallel := 4
 	llmTimeout := 30 * time.Minute
 	if s.llm != nil {
@@ -374,7 +460,7 @@ func (s *Server) Start(ctx context.Context) error {
 			)
 		}
 		if err := s.jobManager.RegisterAdHoc("_system", systemJobs); err != nil {
-			log.Fatalf("Failed to register system maintenance jobs: %v", err)
+			return fmt.Errorf("register system maintenance jobs: %w", err)
 		}
 	}
 
@@ -398,7 +484,7 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 		if len(chatJobs) > 0 {
 			if err := s.jobManager.RegisterAdHoc("_system", chatJobs); err != nil {
-				log.Fatalf("Failed to register chat-model jobs: %v", err)
+				return fmt.Errorf("register chat-model jobs: %w", err)
 			}
 		}
 	}
@@ -412,18 +498,18 @@ func (s *Server) Start(ctx context.Context) error {
 			Timeout:     llmTimeout,
 			Task:        s.generateSubTasksTask,
 		}}); err != nil {
-			log.Fatalf("Failed to register subtask generation job: %v", err)
+			return fmt.Errorf("register subtask generation job: %w", err)
 		}
 	}
 
-	// Register media jobs (cron + ad-hoc). Must happen before Start().
+	// Register media jobs (cron + ad-hoc). Must happen before workers start.
 	if s.mediaService != nil {
 		s.mediaService.EnqueueFunc = s.jobManager.Enqueue
 		if err := s.jobManager.UpsertDefinitions("_media", []jobs.CronJob{
 			{Name: "repair_replicas", Schedule: "@every 30m", Timeout: 30 * time.Minute, MaxRetries: 3, Task: s.mediaService.RepairSweepTask},
 			{Name: "cleanup_pending_inline", Schedule: "@every 1h", Timeout: 30 * time.Minute, Task: s.mediaService.PendingInlineCleanupTask},
 		}); err != nil {
-			log.Fatalf("Failed to register media cron jobs: %v", err)
+			return fmt.Errorf("register media cron jobs: %w", err)
 		}
 		if err := s.jobManager.RegisterAdHoc("_media", []jobs.CronJob{
 			{Name: "repair_file_replica", Priority: jobs.PriorityHigh, MaxRetries: 3, Task: s.mediaService.RepairReplicaTask},
@@ -433,7 +519,7 @@ func (s *Server) Start(ctx context.Context) error {
 			{Name: "stt_to_note", Priority: jobs.PriorityHigh, Timeout: llmTimeout, Task: s.ingestSTTToNoteTask},
 			{Name: "ocr_to_note", Priority: jobs.PriorityHigh, Timeout: llmTimeout, Task: s.ingestOCRToNoteTask},
 		}); err != nil {
-			log.Fatalf("Failed to register media ad-hoc jobs: %v", err)
+			return fmt.Errorf("register media ad-hoc jobs: %w", err)
 		}
 		log.Printf("media: jobs registered")
 	}
@@ -444,13 +530,13 @@ func (s *Server) Start(ctx context.Context) error {
 			{Name: "encrypted_backup", Schedule: "@every 12h", Timeout: 1 * time.Hour, Task: s.backupTask},
 			{Name: "retention_purge", Schedule: "@every 24h", Timeout: 1 * time.Hour, Task: s.purgeTask},
 		}); err != nil {
-			log.Fatalf("Failed to register backup job: %v", err)
+			return fmt.Errorf("register backup job: %w", err)
 		}
 		log.Printf("backup: jobs registered (encrypted_backup: @every 12h, retention_purge: @every 24h)")
 	}
 
 	// Inject the job enqueue function into plugins that asked for it.
-	for _, plugin := range notetype.Registry {
+	for _, plugin := range s.pluginRegistry() {
 		if je, ok := plugin.(notetype.JobEnqueuer); ok {
 			je.SetJobEnqueueFunc(s.jobManager.Enqueue)
 		}
@@ -458,7 +544,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Inject the live progress broadcast into plugins that stream progress
 	// for long-running background work (notetype.ProgressReporter).
-	for _, plugin := range notetype.Registry {
+	for _, plugin := range s.pluginRegistry() {
 		if pr, ok := plugin.(notetype.ProgressReporter); ok {
 			pluginID := plugin.ID()
 			pr.SetProgressFunc(func(payload json.RawMessage) {
@@ -469,7 +555,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Start workers after all task registrations are complete.
 	if err := s.jobManager.Start(); err != nil {
-		log.Fatalf("Failed to start job manager: %v", err)
+		return fmt.Errorf("start job manager: %w", err)
 	}
 
 	// No finalizer survives a restart; do not leave interrupted sessions active.
@@ -481,203 +567,29 @@ func (s *Server) Start(ctx context.Context) error {
 		log.Printf("chunked upload: startup cleanup: %v", err)
 	}
 
-	mux := http.NewServeMux()
-	protected := func(h http.HandlerFunc) http.Handler {
-		return s.requireAuth(h)
+	// Start background sweeping only after every error-prone initialization
+	// step has succeeded, so a failed Start cannot leak the janitor.
+	s.liveHub.startJanitor(ctx)
+	if s.outbox != nil {
+		s.outboxOnce.Do(func() { go s.outbox.run(ctx) })
 	}
+	return nil
+}
 
-	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
-		s.handleLogin(w, r)
-	})
-	mux.HandleFunc("/logout", s.handleLogout)
-	mux.Handle("/session", protected(s.handleSession))
-	mux.Handle("/devices", protected(s.handleDevices))
-	mux.HandleFunc("/health", s.handleHealth)
-	mux.Handle("/oauth/mastodon/callback", protected(s.handleMastodonOAuthCallback))
-	mux.Handle("/mcp", http.HandlerFunc(s.handleMCP))
-	mux.Handle("/ws", protected(s.handleWebSocket))
-	mux.Handle("/notes", protected(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			s.listNotes(w, r)
-		case http.MethodPost:
-			s.createNote(w, r)
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}))
-	mux.Handle("/note-types", protected(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			s.handleNoteTypes(w, r)
-		} else {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}))
-	mux.Handle("/notes/search", protected(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			s.searchNotes(w, r)
-		} else {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}))
-	mux.Handle("/notes/chat", protected(func(w http.ResponseWriter, r *http.Request) {
-		s.archiveChat(w, r)
-	}))
-	mux.Handle("/notes/", protected(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/history") {
-			if r.Method == http.MethodGet {
-				s.getNoteHistory(w, r)
-			} else {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			}
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/children") {
-			if r.Method == http.MethodGet {
-				s.getNoteChildren(w, r)
-			} else {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			}
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/ancestors") {
-			if r.Method == http.MethodGet {
-				s.getNoteAncestors(w, r)
-			} else {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			}
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/related") {
-			s.getNoteRelated(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/privacy") {
-			s.setNotePrivacy(w, r)
-			return
-		}
-		// POST /notes/:id/actions/:actionID (must be checked before /action)
-		if idx := strings.LastIndex(r.URL.Path, "/actions/"); idx >= 0 {
-			s.handlePluginActionV2(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/action") {
-			s.handlePluginAction(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/pin") {
-			s.setNotePin(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/auto-tags") {
-			s.handleAutoTags(w, r)
-			return
-		}
-		if strings.Contains(r.URL.Path, "/chunked/") {
-			s.handleChunkedRoute(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/files/inline") {
-			s.uploadInlineFile(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/files") {
-			s.uploadAttachment(w, r)
-			return
-		}
-		// DELETE /notes/:id/files/:fileID
-		if idx := strings.LastIndex(r.URL.Path, "/files/"); idx > 0 && r.Method == http.MethodDelete {
-			s.deleteAttachment(w, r)
-			return
-		}
-		switch r.Method {
-		case http.MethodGet:
-			s.getNote(w, r)
-		case http.MethodPut:
-			s.updateNote(w, r)
-		case http.MethodPatch:
-			s.updateNoteContent(w, r)
-		case http.MethodDelete:
-			s.deleteNote(w, r)
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}))
-
-	// WebAuthn routes
-	mux.Handle("/webauthn/register/begin", protected(s.handleWebAuthnRegisterBegin))
-	mux.Handle("/webauthn/register/finish", protected(s.handleWebAuthnRegisterFinish))
-	mux.HandleFunc("/webauthn/login/begin", s.handleWebAuthnLoginBegin)
-	mux.HandleFunc("/webauthn/login/finish", s.handleWebAuthnLoginFinish)
-
-	// Tag autocomplete
-	mux.Handle("/tags", protected(s.handleTags))
-
-	// Job routes
-	mux.Handle("/jobs", protected(s.handleJobs))
-	mux.Handle("/jobs/stats", protected(s.handleJobStats))
-	mux.Handle("/jobs/", protected(s.handleJobByID))
-
-	// On-demand backup trigger
-	mux.Handle("/backup/trigger", protected(s.handleBackupTrigger))
-	mux.Handle("/backup/purge", protected(s.handleBackupPurge))
-
-	// Maintenance reindex endpoints
-	mux.Handle("/maintenance/reindex", protected(s.handleReindexNotes))
-	mux.Handle("/maintenance/reindex-ocr", protected(s.handleReindexOCR))
-	mux.Handle("/maintenance/reindex-ocr-all", protected(s.handleReindexAllOCR))
-	mux.Handle("/maintenance/reindex-stt", protected(s.handleReindexSTT))
-	mux.Handle("/maintenance/reindex-stt-all", protected(s.handleReindexAllSTT))
-	mux.Handle("/maintenance/refresh-auto-tags", protected(s.handleRefreshAllAutoTags))
-	mux.Handle("/maintenance/recalculate-recipe-categories", protected(s.handleRecalculateRecipeIngredientCategories))
-	mux.Handle("/maintenance/delete-unknown-s3-files", protected(s.handleDeleteUnknownS3Files))
-	mux.Handle("/maintenance/delete-search-leftovers", protected(s.handleDeleteSearchLeftovers))
-
-	// System status endpoints
-	mux.Handle("/system/printer-status", protected(s.handlePrinterStatus))
-	mux.Handle("/system/ai-status", protected(s.handleAIStatus))
-	mux.Handle("/system/stats", protected(s.handleServerStats))
-
-	mux.Handle("/file/", protected(s.serveFile))
-
-	// Files routes: OCR and STT results
-	mux.Handle("/files/", protected(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/stt") {
-			if r.Method == http.MethodPost {
-				s.handleTriggerSTT(w, r)
-				return
-			}
-			s.handleFileSTT(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/ocr") {
-			if r.Method == http.MethodPost {
-				s.handleTriggerOCR(w, r)
-				return
-			}
-			s.handleFileOCR(w, r)
-			return
-		}
-		http.Error(w, "not found", http.StatusNotFound)
-	}))
-
-	mux.HandleFunc("/ingest/audio", s.handleAudioIngest)
-	mux.HandleFunc("/ingest/audio/{parent_id}", s.handleAudioIngest)
-	mux.HandleFunc("/ingest/audio/{parent_id}/{flag}", s.handleAudioIngest)
-
-	mux.HandleFunc("/ingest/handwritten", s.handleHandwrittenIngest)
-	mux.HandleFunc("/ingest/handwritten/{parent_id}", s.handleHandwrittenIngest)
-	mux.HandleFunc("/ingest/handwritten/{parent_id}/{flag}", s.handleHandwrittenIngest)
-
-	mux.HandleFunc("/ingest/web", s.handleWebIngest)
-
-	mux.Handle("/ingest/token", protected(s.handleIngestToken))
-
-	mux.Handle("/", newSPAHandler("./FrontEndDist"))
+func (s *Server) Start(ctx context.Context) error {
+	serveCtx, cancel := context.WithCancel(ctx)
+	if err := s.initialize(serveCtx); err != nil {
+		cancel()
+		return err
+	}
+	defer func() {
+		cancel()
+		s.jobManager.Stop()
+	}()
 
 	srv := &http.Server{
 		Addr:              s.addr,
-		Handler:           s.withSecurityHeaders(s.requireTrustedRequest(mux)),
+		Handler:           s.handler(),
 		ReadTimeout:       10 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -686,7 +598,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	go func() {
-		<-ctx.Done()
+		<-serveCtx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutCtx); err != nil {
@@ -697,7 +609,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// Outbound MCP proxy tunnel: permanent reconnecting connection to the
 	// public relay proxy (see docs/MCPProxy.md).
 	if s.mcpTunnel != nil {
-		go s.mcpTunnel.Run(ctx)
+		go s.mcpTunnel.Run(serveCtx)
 	}
 
 	listenURL := listenerURL(s.addr, s.cfg.TLSEnabled())

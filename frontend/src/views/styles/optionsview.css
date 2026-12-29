@@ -484,15 +484,15 @@
 }
 
 @media (max-width: 600px) {
-    /* Phone tap-target floor (matches the notes-view mobile block):
-       non-compact buttons and form controls get at least 2.5rem. */
+    /* Phone tap-target floor (matches the notes-view mobile block). The
+       root font is 15px, so 40px is explicit rather than 2.5rem (37.5px). */
     .options-wrap button:not(.btn-sm) {
-        min-height: 2.5rem;
+        min-height: 40px;
     }
     .options-wrap input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
     .options-wrap select,
     .options-wrap textarea {
-        min-height: 2.5rem;
+        min-height: 40px;
     }
 
     .options-card {

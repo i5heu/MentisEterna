@@ -53,6 +53,9 @@ func (d *DB) ensureVecTable(tableName, columnName string, expectedDim int) error
 	}
 
 	testRowID := int64(-1)
+	// Best-effort cleanup of a probe left by an interrupted older open. The
+	// following insert is the actual shape check and recreates the table if
+	// this stale row prevents it.
 	_, _ = d.Exec(`DELETE FROM `+tableName+` WHERE rowid = ?`, testRowID)
 	if _, err := d.Exec(
 		`INSERT INTO `+tableName+`(rowid, `+columnName+`) VALUES (?, ?)`,
@@ -62,7 +65,9 @@ func (d *DB) ensureVecTable(tableName, columnName string, expectedDim int) error
 		log.Printf("%s rejected the expected embedding shape; recreating table", tableName)
 		return d.recreateVecTable(tableName, columnName, expectedDim)
 	}
-	_, _ = d.Exec(`DELETE FROM `+tableName+` WHERE rowid = ?`, testRowID)
+	if _, err := d.Exec(`DELETE FROM `+tableName+` WHERE rowid = ?`, testRowID); err != nil {
+		return fmt.Errorf("clean up %s probe row: %w", tableName, err)
+	}
 	return nil
 }
 
