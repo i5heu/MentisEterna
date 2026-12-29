@@ -9,7 +9,8 @@ cmd/server/      — main binary (Go HTTP server)
 cmd/backfill/    — one-shot tool: generate missing embeddings for existing notes
 cmd/restore/     — one-shot tool: download + decrypt a backup from S3
 internal/backup/ — AES-256-GCM encrypted database backups to S3
-internal/db/     — SQLite wrapper, migrations, auth, session management
+internal/db/     — SQLite wrapper + migration orchestration (db.go), domain migrations
+                 (migrate_auth/jobs/notes/media/tags/fts/vector.go), auth, session management
 internal/llm/    — LocalAI embedding client (interface: Embedder)
 internal/mcp/    — MCP JSON-RPC protocol core (transport-agnostic)
 internal/mcptunnel/ — outbound MCP proxy tunnel client (see docs/MCPProxy.md)
