@@ -16,15 +16,14 @@ import (
 )
 
 const (
-	searchResultLimit           = 10
-	searchCandidateLimit        = 30
-	searchChunkQueryLimit       = 80
-	searchAttachmentQueryK      = 20
-	searchStreamTagLimit        = 6
-	searchStreamTitleLimit      = 8
-	searchStreamContentLimit    = 8
-	searchStreamSemanticLimit   = 10
-	searchContentCandidateLimit = 100
+	searchResultLimit         = 10
+	searchCandidateLimit      = 30
+	searchChunkQueryLimit     = 80
+	searchAttachmentQueryK    = 20
+	searchStreamTagLimit      = 6
+	searchStreamTitleLimit    = 8
+	searchStreamContentLimit  = 8
+	searchStreamSemanticLimit = 10
 )
 
 // SearchResult extends NoteSummary with ranked search metadata.
@@ -734,8 +733,7 @@ func (s *Server) searchContentResults(query string, allowedTypes []string, exclu
 			SELECT id FROM updates WHERE note_id = n.id ORDER BY id DESC LIMIT 1
 		)
 		WHERE f.body MATCH ? AND f.body != ''`+typeClause+`
-		ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, f.note_id ASC
-		LIMIT `+fmt.Sprint(searchContentCandidateLimit),
+		ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, f.note_id ASC`,
 		append([]any{match}, typeArgs...)...)
 	if err != nil {
 		return nil, err
@@ -756,8 +754,7 @@ func (s *Server) searchContentResults(query string, allowedTypes []string, exclu
 				SELECT id FROM updates WHERE note_id = n.id ORDER BY id DESC LIMIT 1
 			)
 			WHERE aft.content MATCH ? AND aft.content != ''`+typeClause+`
-			ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, fr.note_id ASC
-			LIMIT `+fmt.Sprint(searchContentCandidateLimit),
+			ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, fr.note_id ASC`,
 			append([]any{attachmentMatch}, typeArgs...)...)
 		if err != nil {
 			return nil, err

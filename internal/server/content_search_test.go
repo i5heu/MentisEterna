@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/i5heu/MentisEterna/internal/jobs"
 	"github.com/i5heu/MentisEterna/internal/llm"
@@ -192,6 +193,80 @@ func TestPlainTextExtractionFeedsAttachmentSemanticIndex(t *testing.T) {
 	}
 	if scores[note.ID] == nil {
 		t.Fatalf("extracted text did not produce a semantic hit for note %d", note.ID)
+	}
+}
+
+func TestSearchContentResultsRanksBeforeLimiting(t *testing.T) {
+	s := newTestServer(t)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var exactID int64
+	for i := 0; i < 101; i++ {
+		body := "needle filler"
+		if i == 0 {
+			body = "needle"
+		}
+		stamp := base.Add(time.Duration(i) * time.Minute).Format("2006-01-02T15:04:05.000Z")
+		res, err := s.db.Exec(`INSERT INTO notes (title, created_at) VALUES (?, ?)`, fmt.Sprintf("note-%d", i), stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := res.LastInsertId()
+		if i == 0 {
+			exactID = id
+		}
+		if _, err := s.db.Exec(`INSERT INTO updates (note_id, body, created_at) VALUES (?, ?, ?)`, id, body, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	results, err := s.searchContentResults("needle", nil, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 10 {
+		t.Fatalf("result count = %d, want final limit 10", len(results))
+	}
+	if results[0].ID != exactID {
+		t.Fatalf("exact body match note %d did not rank first; results=%v", exactID, covnotesResultIDs(results))
+	}
+}
+
+func TestSearchContentResultsAttachmentRanksBeforeLimiting(t *testing.T) {
+	s := newTestServer(t)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var exactID int64
+	for i := 0; i < 101; i++ {
+		stamp := base.Add(time.Duration(i) * time.Minute).Format("2006-01-02T15:04:05.000Z")
+		res, err := s.db.Exec(`INSERT INTO notes (title, created_at) VALUES (?, ?)`, fmt.Sprintf("attachment-note-%d", i), stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		noteID, _ := res.LastInsertId()
+		if i == 0 {
+			exactID = noteID
+		}
+		if _, err := s.db.Exec(`INSERT INTO updates (note_id, body, created_at) VALUES (?, '', ?)`, noteID, stamp); err != nil {
+			t.Fatal(err)
+		}
+		fileID := covnotesInsertFileRow(t, s, noteID, fmt.Sprintf("ranking-%d", i))
+		text := "needle filler"
+		if i == 0 {
+			text = "needle"
+		}
+		if _, err := s.db.Exec(`INSERT INTO files_ocr (file_id, ocr_text, model) VALUES (?, ?, 'test')`, fileID, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	results, err := s.searchContentResults("needle", nil, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 10 {
+		t.Fatalf("result count = %d, want final limit 10", len(results))
+	}
+	if results[0].ID != exactID {
+		t.Fatalf("exact attachment match note %d did not rank first; results=%v", exactID, covnotesResultIDs(results))
 	}
 }
 
