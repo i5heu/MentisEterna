@@ -97,12 +97,15 @@ describe("useNoteUrlSync", () => {
     });
 
     it("loadFromURL clears the selection for non-note paths", async () => {
-        const { urlSync, selected, threadNote, replaceState } = setup({ pathname: "/options" });
+        const { urlSync, selected, threadNote, closeThreadSidebar, replaceState } = setup({ pathname: "/options" });
         selected.value = { id: 5 };
         threadNote.value = { id: 9 };
         await urlSync.loadFromURL();
         expect(selected.value).toBeNull();
-        expect(threadNote.value).toBeNull();
+        expect(closeThreadSidebar).toHaveBeenCalledWith({
+            updateURL: false,
+            skipDirtyCheck: true,
+        });
         expect(replaceState).toHaveBeenCalled();
     });
 
@@ -124,15 +127,18 @@ describe("useNoteUrlSync", () => {
         );
         expect(ctx.openThreadSidebar).toHaveBeenCalledWith(
             expect.objectContaining({ id: 9 }),
-            { updateURL: false },
+            { updateURL: false, skipDirtyCheck: true },
         );
     });
 
-    it("loadFromURL closes a stale thread when the URL has no thread part", async () => {
+    it("loadFromURL cancels a pending thread when the URL has no thread part", async () => {
         const { urlSync, threadNote, closeThreadSidebar } = setup({ pathname: "/note/5" });
-        threadNote.value = { id: 9 };
+        expect(threadNote.value).toBeNull();
         await urlSync.loadFromURL();
-        expect(closeThreadSidebar).toHaveBeenCalledWith({ updateURL: false });
+        expect(closeThreadSidebar).toHaveBeenCalledWith({
+            updateURL: false,
+            skipDirtyCheck: true,
+        });
     });
 
     it("on mobile, a thread URL opens the thread note as the main view", async () => {

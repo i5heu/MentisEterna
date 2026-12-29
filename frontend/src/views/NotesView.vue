@@ -806,6 +806,12 @@
             :children-loaded="threadChildrenLoaded"
             :ancestors="threadAncestors"
             :renderer-key="threadRendererKey"
+            v-model:edit-title="threadEditTitle"
+            v-model:edit-body="threadEditBody"
+            :thread-edit-note-id="threadEditNoteID"
+            :thread-saving="threadSaving"
+            :thread-save-error="threadSaveError"
+            :thread-editing-elsewhere="threadEditingElsewhere"
             v-model:reply-title="threadReplyTitle"
             v-model:reply-body="threadReplyBody"
             :sending-reply="threadSendingReply"
@@ -836,6 +842,9 @@
             :toggle-link-section="toggleLinkSearchSection"
             :select-link-result="selectLinkResult"
             @link-hover-index="(i) => (linkSearchIndex = i)"
+            :start-thread-edit="startThreadEdit"
+            :cancel-thread-edit="cancelThreadEdit"
+            :save-thread-edit="saveThreadEdit"
             :send-reply="sendThreadReply"
             :load-children="loadThreadChildren"
             :select-child="selectThreadChild"
@@ -1074,7 +1083,7 @@ const {
     toggleEdit,
     onTypeChange,
     hasUnsavedSelectedChanges,
-    confirmLeaveCurrentNote,
+    confirmLeaveCurrentNote: confirmLeaveSelectedNote,
     ensureSelectedNoteSaved,
     save,
     saveReplacedPlaceholder,
@@ -1178,6 +1187,18 @@ const {
     threadReplyBody,
     threadSendingReply,
     canSendThreadReply,
+    threadEditNoteID,
+    threadEditTitle,
+    threadEditBody,
+    threadEditActive,
+    threadDirty,
+    threadSaving,
+    threadSaveError,
+    hasUnsavedThreadChanges,
+    confirmLeaveThread,
+    startThreadEdit,
+    cancelThreadEdit,
+    saveThreadEdit,
     applyThreadDetail,
     loadThreadChildren,
     openThreadSidebar,
@@ -1193,7 +1214,9 @@ const {
     fetchChildren,
     fetchAncestors,
     createNote,
+    updateNote,
     loadNotes,
+    afterThreadSave,
     children,
     saveError,
     selectNote,
@@ -1201,6 +1224,27 @@ const {
     hideHints: () => hideHintOverlay?.(),
     pushURL: () => pushURL(),
 });
+
+function confirmLeaveCurrentNote() {
+    return confirmLeaveSelectedNote() && confirmLeaveThread();
+}
+
+async function afterThreadSave(updated) {
+    if (selected.value?.id === updated.id && !dirty.value) {
+        applySelectedDetail(updated);
+    }
+    populateParentSearch(updated);
+    if (
+        selected.value &&
+        (selected.value.id === updated.id ||
+            selected.value.id === updated.parent_id)
+    ) {
+        loadChildren(selected.value.id);
+        loadAncestors(selected.value.id);
+        if (showHistory.value) await loadHistory(selected.value.id);
+    }
+    pushURL();
+}
 
 // File attachments: attach modal, drag-drop/paste inline uploads, removal
 const {
@@ -1421,7 +1465,7 @@ const {
 });
 
 function onBeforeUnload(event) {
-    if (!hasUnsavedSelectedChanges()) return;
+    if (!hasUnsavedSelectedChanges() && !hasUnsavedThreadChanges()) return;
     event.preventDefault();
     event.returnValue = "";
 }
@@ -1494,6 +1538,9 @@ const shortcutDefinitions = computed(() =>
         state: {
             selected,
             threadNote,
+            threadEditNoteID,
+            threadDirty,
+            threadSaving,
             isEditing,
             dirty,
             saving,
@@ -1514,7 +1561,7 @@ const shortcutDefinitions = computed(() =>
             toggleEdit,
             newChildNote,
             onAttachFile,
-            save,
+            save: () => (threadEditNoteID.value ? saveThreadEdit() : save()),
             toggleHistory,
             togglePin,
             confirmDelete,
@@ -1583,6 +1630,8 @@ const keyboard = useSearchListKeyboard({
     showHotkeys,
     showDeleteModal,
     showHistory,
+    threadEditNoteID,
+    cancelThreadEdit,
     threadNote,
     closeThreadSidebar,
     selectNote,
@@ -1655,6 +1704,8 @@ const {
     threadAncestors,
     selected,
     threadNote,
+    threadEditActive,
+    threadSaveError,
     noteType,
     children,
     childrenLoaded,
@@ -1681,10 +1732,14 @@ async function loadNotes() {
     return loadNotesData();
 }
 
-const { editingElsewhere, liveRefreshPending } =
+const { editingElsewhere, threadEditingElsewhere, liveRefreshPending } =
     useNotesLiveSync({
         selected,
         threadNote,
+        threadEditNoteID,
+        threadEditBody,
+        threadEditActive,
+        threadSaving,
         isEditing,
         editBody,
         dirty,
@@ -1722,7 +1777,7 @@ async function selectNote(
     }
 
     mobileSidebarOpen.value = false;
-    threadNote.value = null;
+    closeThreadSidebar({ updateURL: false, skipDirtyCheck: true });
     // Re-fetch from server to get full enriched data (plugin.config, plugin.view, etc.)
     try {
         const full = await fetchNote(props.token, note.id);
@@ -1770,7 +1825,7 @@ async function selectSearchResult(
         return false;
     }
 
-    threadNote.value = null;
+    closeThreadSidebar({ updateURL: false, skipDirtyCheck: true });
     // Re-fetch full note for proper hydration.
     try {
         const full = await fetchNote(props.token, sr.id);
@@ -1817,7 +1872,7 @@ function newNote(
         return false;
     }
 
-    threadNote.value = null;
+    closeThreadSidebar({ updateURL: false, skipDirtyCheck: true });
     // On mobile the user taps + New Note from the drawer; the fresh editor
     // must not stay hidden behind it (selectNote does the same).
     mobileSidebarOpen.value = false;
@@ -1871,6 +1926,7 @@ function confirmDelete() {
 }
 
 async function doDelete() {
+    if (!confirmLeaveThread()) return;
     deleting.value = true;
     saveError.value = "";
     try {
@@ -1878,7 +1934,7 @@ async function doDelete() {
         notes.value = notes.value.filter((n) => n.id !== selected.value.id);
         selected.value = null;
         liveRefreshPending.value = false;
-        threadNote.value = null;
+        closeThreadSidebar({ updateURL: false, skipDirtyCheck: true });
         showDeleteModal.value = false;
         pushURL();
     } catch (e) {

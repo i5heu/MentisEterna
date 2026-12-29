@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { getDefaultChildType, isLazyChildren } from "../note-types/registry.js";
 
 // Double-tap Control opens the thread note in the main view.
@@ -16,7 +16,9 @@ export function useThreadSidebar({
     fetchChildren,
     fetchAncestors,
     createNote,
+    updateNote,
     loadNotes,
+    afterThreadSave,
     children,
     saveError,
     selectNote,
@@ -34,6 +36,26 @@ export function useThreadSidebar({
     const threadReplyBody = ref("");
     const threadSendingReply = ref(false);
 
+    // One inline title/body draft at a time. Plugin config is deliberately
+    // not edited here; saves send custom_data=null so the server preserves it.
+    const threadEditNoteID = ref(null);
+    const threadEditTitle = ref("");
+    const threadEditBody = ref("");
+    const threadEditMetadata = ref(null);
+    const threadSaving = ref(false);
+    const threadSaveError = ref("");
+    const threadEditActive = computed(() => threadEditNoteID.value !== null);
+    const threadDirty = computed(() => {
+        const metadata = threadEditMetadata.value;
+        if (!metadata) return false;
+        return (
+            threadEditTitle.value !== metadata.originalTitle ||
+            threadEditBody.value !== metadata.originalBody
+        );
+    });
+    let threadEditSequence = 0;
+    let expectedThreadNoteID;
+
     let threadSidebarCtrlTapArmed = false;
     let lastThreadSidebarCtrlTapAt = 0;
     let threadSidebarCtrlChordUsed = false;
@@ -45,8 +67,159 @@ export function useThreadSidebar({
             hasReplyDraft(threadReplyTitle.value, threadReplyBody.value),
     );
 
+    function resetThreadEdit() {
+        threadEditNoteID.value = null;
+        threadEditTitle.value = "";
+        threadEditBody.value = "";
+        threadEditMetadata.value = null;
+        threadSaving.value = false;
+        threadSaveError.value = "";
+    }
+
+    function invalidateThreadEdit() {
+        threadEditSequence += 1;
+        resetThreadEdit();
+    }
+
+    function confirmDiscardThreadEdit() {
+        if (!threadDirty.value) return true;
+        return window.confirm("Discard unsaved changes in this thread note?");
+    }
+
+    function hasUnsavedThreadChanges() {
+        return threadDirty.value;
+    }
+
+    function confirmLeaveThread() {
+        return confirmDiscardThreadEdit();
+    }
+
+    async function startThreadEdit(note) {
+        if (!note?.id || threadSaving.value) return false;
+        if (!confirmDiscardThreadEdit()) return false;
+        invalidateThreadEdit();
+        const sequence = threadEditSequence;
+        try {
+            // Child feed rows are summaries. Fetch the full detail so tags and
+            // plugin-owned fields survive the title/body-only update.
+            const full = await fetchNote(token.value, note.id);
+            if (sequence !== threadEditSequence) return false;
+            threadEditTitle.value = full.title || "";
+            threadEditBody.value = full.body || "";
+            threadEditMetadata.value = {
+                rootID: threadNote.value?.id ?? full.id,
+                originalTitle: full.title || "",
+                originalBody: full.body || "",
+                parentID: full.parent_id ?? null,
+                type: full.type || "standard",
+                tags: Array.isArray(full.tags) ? [...full.tags] : [],
+            };
+            // Set the id last so live-sync watches see a fully hydrated draft.
+            threadEditNoteID.value = full.id;
+            return true;
+        } catch (e) {
+            if (sequence === threadEditSequence) {
+                threadSaveError.value = e?.message || String(e);
+            }
+            return false;
+        }
+    }
+
+    function cancelThreadEdit({ skipDirtyCheck = false } = {}) {
+        if (threadSaving.value && !skipDirtyCheck) return false;
+        if (!skipDirtyCheck && !confirmDiscardThreadEdit()) return false;
+        invalidateThreadEdit();
+        return true;
+    }
+
+    async function saveThreadEdit() {
+        const metadata = threadEditMetadata.value;
+        const noteID = threadEditNoteID.value;
+        if (!metadata || !noteID || threadSaving.value) return false;
+        const sequence = ++threadEditSequence;
+        const rootID = metadata.rootID;
+        threadSaving.value = true;
+        threadSaveError.value = "";
+        try {
+            const updated = await updateNote(
+                token.value,
+                noteID,
+                threadEditTitle.value,
+                threadEditBody.value,
+                metadata.parentID,
+                metadata.type,
+                null,
+                metadata.tags,
+            );
+            await loadNotes();
+            if (sequence !== threadEditSequence) return true;
+
+            if (threadNote.value?.id === rootID) {
+                if (noteID === rootID) {
+                    applyThreadDetail(updated);
+                    try {
+                        const ancestors = await fetchAncestors(token.value, rootID);
+                        if (sequence !== threadEditSequence) return true;
+                        threadAncestors.value = ancestors;
+                    } catch {
+                        if (sequence === threadEditSequence) {
+                            threadAncestors.value = [];
+                        }
+                    }
+                } else {
+                    const index = threadChildren.value.findIndex(
+                        (child) => child.id === noteID,
+                    );
+                    if (index === -1) {
+                        await loadThreadChildren();
+                    } else {
+                        const previous = threadChildren.value[index];
+                        threadChildren.value[index] = {
+                            ...previous,
+                            ...updated,
+                            child_count: previous.child_count,
+                        };
+                    }
+                    if (sequence !== threadEditSequence) return true;
+                }
+            }
+
+            resetThreadEdit();
+            await afterThreadSave?.(updated);
+            return true;
+        } catch (e) {
+            if (sequence === threadEditSequence) {
+                threadSaveError.value = e?.message || String(e);
+            }
+            return false;
+        } finally {
+            if (sequence === threadEditSequence) {
+                threadSaving.value = false;
+            }
+        }
+    }
+
+    // Direct threadNote assignments in the shell also invalidate drafts and
+    // any in-flight save response when the visible thread changes. Internal
+    // detail application is expected and must not cancel its own open/save.
+    watch(
+        () => threadNote.value?.id,
+        (newID, oldID) => {
+            if (newID === oldID) return;
+            if (newID === expectedThreadNoteID) {
+                expectedThreadNoteID = undefined;
+                resetThreadEdit();
+                return;
+            }
+            expectedThreadNoteID = undefined;
+            invalidateThreadEdit();
+        },
+        { flush: "sync" },
+    );
+
     function applyThreadDetail(detail, { remount = true } = {}) {
         if (!detail) return;
+        expectedThreadNoteID = detail.id;
         threadNote.value = detail;
         if (remount) {
             threadRendererKey.value += 1;
@@ -58,26 +231,40 @@ export function useThreadSidebar({
     }
 
     async function loadThreadChildren() {
-        if (!threadNote.value?.id) return;
+        const noteID = threadNote.value?.id;
+        if (!noteID) return;
         threadChildrenLoading.value = true;
         try {
-            threadChildren.value = await fetchChildren(
-                token.value,
-                threadNote.value.id,
-            );
+            const loaded = await fetchChildren(token.value, noteID);
+            if (threadNote.value?.id !== noteID) return;
+            threadChildren.value = loaded;
         } catch {
-            threadChildren.value = [];
+            if (threadNote.value?.id === noteID) {
+                threadChildren.value = [];
+            }
         } finally {
-            threadChildrenLoading.value = false;
-            threadChildrenLoaded.value = true;
+            if (threadNote.value?.id === noteID) {
+                threadChildrenLoading.value = false;
+                threadChildrenLoaded.value = true;
+            }
         }
     }
 
-    async function openThreadSidebar(note, { updateURL = true } = {}) {
+    async function openThreadSidebar(
+        note,
+        { updateURL = true, skipDirtyCheck = false } = {},
+    ) {
+        if (threadSaving.value) return false;
+        if (!skipDirtyCheck && !confirmDiscardThreadEdit()) return false;
+        invalidateThreadEdit();
+        const openSequence = threadEditSequence;
         // Fetch the full enriched note so plugin data is available for rendering.
         try {
-            applyThreadDetail(await fetchNote(token.value, note.id));
+            const full = await fetchNote(token.value, note.id);
+            if (openSequence !== threadEditSequence) return false;
+            applyThreadDetail(full);
         } catch {
+            if (openSequence !== threadEditSequence) return false;
             applyThreadDetail(note);
         }
         threadReplyTitle.value = "";
@@ -89,32 +276,46 @@ export function useThreadSidebar({
         } else {
             threadChildrenLoading.value = true;
             try {
-                threadChildren.value = await fetchChildren(token.value, note.id);
+                const loaded = await fetchChildren(token.value, note.id);
+                if (openSequence !== threadEditSequence) return false;
+                threadChildren.value = loaded;
             } catch {
+                if (openSequence !== threadEditSequence) return false;
                 threadChildren.value = [];
             } finally {
-                threadChildrenLoading.value = false;
-                threadChildrenLoaded.value = true;
+                if (openSequence === threadEditSequence) {
+                    threadChildrenLoading.value = false;
+                    threadChildrenLoaded.value = true;
+                }
             }
         }
         // Load ancestors for breadcrumb
         try {
-            threadAncestors.value = await fetchAncestors(token.value, note.id);
+            const ancestors = await fetchAncestors(token.value, note.id);
+            if (openSequence !== threadEditSequence) return false;
+            threadAncestors.value = ancestors;
         } catch {
+            if (openSequence !== threadEditSequence) return false;
             threadAncestors.value = [];
         }
+        if (openSequence !== threadEditSequence) return false;
         if (updateURL) {
             pushURL();
         }
+        return true;
     }
 
-    function closeThreadSidebar({ updateURL = true } = {}) {
+    function closeThreadSidebar({ updateURL = true, skipDirtyCheck = false } = {}) {
+        if (threadSaving.value && !skipDirtyCheck) return false;
+        if (!skipDirtyCheck && !confirmDiscardThreadEdit()) return false;
+        invalidateThreadEdit();
         threadNote.value = null;
         threadChildren.value = [];
         threadAncestors.value = [];
         if (updateURL) {
             pushURL();
         }
+        return true;
     }
 
     async function sendThreadReply() {
@@ -230,6 +431,18 @@ export function useThreadSidebar({
         threadReplyBody,
         threadSendingReply,
         canSendThreadReply,
+        threadEditNoteID,
+        threadEditTitle,
+        threadEditBody,
+        threadEditActive,
+        threadDirty,
+        threadSaving,
+        threadSaveError,
+        hasUnsavedThreadChanges,
+        confirmLeaveThread,
+        startThreadEdit,
+        cancelThreadEdit,
+        saveThreadEdit,
         applyThreadDetail,
         loadThreadChildren,
         openThreadSidebar,

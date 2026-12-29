@@ -97,9 +97,10 @@ export function useNoteUrlSync({
         // Slugs: "new" or "123:title:title" — we only care about the numeric ID before any colon.
         const m = path.match(/^\/note\/([^/]+)(?:\/thread\/([^/]+))?\/?$/);
         if (!m) {
-            if (selected.value || threadNote.value) {
-                selected.value = null;
-                threadNote.value = null;
+            const hadLocationState = Boolean(selected.value || threadNote.value);
+            selected.value = null;
+            closeThreadSidebar({ updateURL: false, skipDirtyCheck: true });
+            if (hadLocationState) {
                 replaceURL();
             }
             return;
@@ -150,14 +151,17 @@ export function useNoteUrlSync({
                 if (!threadNote.value || threadNote.value.id !== tid) {
                     const tNote = await findOrFetchNote(tid);
                     if (tNote) {
-                        await openThreadSidebar(tNote, { updateURL: false });
+                        await openThreadSidebar(tNote, {
+                            updateURL: false,
+                            skipDirtyCheck: true,
+                        });
                     }
                 }
             }
         } else {
-            if (threadNote.value) {
-                closeThreadSidebar({ updateURL: false });
-            }
+            // Also cancel an open whose fetch is still in flight; threadNote is
+            // null until that fetch resolves.
+            closeThreadSidebar({ updateURL: false, skipDirtyCheck: true });
         }
     }
 

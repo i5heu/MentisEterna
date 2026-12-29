@@ -31,6 +31,8 @@ function setup({
     const showDeleteModal = ref(false);
     const showHistory = ref(false);
     const threadNote = ref(null);
+    const threadEditNoteID = ref(null);
+    const cancelThreadEdit = jest.fn();
     const hasSidebarSearch = computed(() => Boolean(sidebar.query.value.trim()));
 
     const selectNote = jest.fn();
@@ -81,6 +83,8 @@ function setup({
         showHotkeys,
         showDeleteModal,
         showHistory,
+        threadEditNoteID,
+        cancelThreadEdit,
         threadNote,
         closeThreadSidebar,
         selectNote,
@@ -99,6 +103,8 @@ function setup({
         showDeleteModal,
         showHistory,
         threadNote,
+        threadEditNoteID,
+        cancelThreadEdit,
         selectNote,
         selectSearchResult,
         selectParent,
@@ -180,6 +186,15 @@ describe("useSearchListKeyboard", () => {
         ctx.keyboard.handleEnterShortcut({ ...enter });
         expect(ctx.selectParent).toHaveBeenCalledWith({ id: 8 });
         global.document = { activeElement: null, querySelector: () => null };
+    });
+
+    it("escape cancels an inline thread edit before closing the sidebar", () => {
+        const ctx = setup();
+        ctx.threadNote.value = { id: 9 };
+        ctx.threadEditNoteID.value = 9;
+        ctx.keyboard.handleEscapeShortcut({ ...esc });
+        expect(ctx.cancelThreadEdit).toHaveBeenCalledTimes(1);
+        expect(ctx.closeThreadSidebar).not.toHaveBeenCalled();
     });
 
     it("escape closes panels in priority order: thread sidebar before search", () => {

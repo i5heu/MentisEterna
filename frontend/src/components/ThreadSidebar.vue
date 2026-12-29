@@ -30,6 +30,13 @@
                 />
             </button>
         </div>
+        <div
+            v-if="threadSaveError && threadEditNoteId === null"
+            class="thread-save-error"
+            role="alert"
+        >
+            {{ threadSaveError }}
+        </div>
         <!-- Breadcrumb -->
         <div v-if="ancestors.length" class="thread-breadcrumb">
             <span
@@ -60,8 +67,27 @@
                         fmtDateFull(note.created_at)
                     }}</span>
                     <span class="message-badge">root</span>
+                    <button
+                        v-if="threadEditNoteId !== note.id"
+                        class="btn-ghost btn-sm thread-edit-button"
+                        :disabled="threadSaving"
+                        @click="startThreadEdit(note)"
+                    >
+                        Edit
+                    </button>
                 </div>
+                <ThreadInlineEditor
+                    v-if="threadEditNoteId === note.id"
+                    v-model:title="editTitle"
+                    v-model:body="editBody"
+                    :saving="threadSaving"
+                    :error="threadSaveError"
+                    :editing-elsewhere="threadEditingElsewhere"
+                    @save="saveThreadEdit"
+                    @cancel="cancelThreadEdit()"
+                />
                 <div
+                    v-else
                     class="message-body markdown-body"
                     v-html="renderMarkdown(note.body, note.attachments)"
                 />
@@ -98,8 +124,27 @@
                     <span class="message-date">{{
                         fmtDateFull(tc.created_at)
                     }}</span>
+                    <button
+                        v-if="threadEditNoteId !== tc.id"
+                        class="btn-ghost btn-sm thread-edit-button"
+                        :disabled="threadSaving"
+                        @click="startThreadEdit(tc)"
+                    >
+                        Edit
+                    </button>
                 </div>
+                <ThreadInlineEditor
+                    v-if="threadEditNoteId === tc.id"
+                    v-model:title="editTitle"
+                    v-model:body="editBody"
+                    :saving="threadSaving"
+                    :error="threadSaveError"
+                    :editing-elsewhere="threadEditingElsewhere"
+                    @save="saveThreadEdit"
+                    @cancel="cancelThreadEdit()"
+                />
                 <div
+                    v-else
                     class="message-body markdown-body"
                     v-html="renderMarkdown(tc.body, tc.attachments)"
                 />
@@ -217,11 +262,17 @@ import ShortcutHint from "./ShortcutHint.vue";
 import NoteTypeRenderer from "./NoteTypeRenderer.vue";
 import NoteAttachments from "./NoteAttachments.vue";
 import NoteLinkSearchPopup from "./NoteLinkSearchPopup.vue";
+import ThreadInlineEditor from "./ThreadInlineEditor.vue";
 
 defineProps({
     // The note whose thread is shown
     note: { type: Object, required: true },
     token: { type: String, default: "" },
+    // Inline title/body draft (owned by useThreadSidebar)
+    threadEditNoteId: { type: Number, default: null },
+    threadSaving: { type: Boolean, default: false },
+    threadSaveError: { type: String, default: "" },
+    threadEditingElsewhere: { type: Boolean, default: false },
     // Children feed
     children: { type: Array, default: () => [] },
     childrenLoading: { type: Boolean, default: false },
@@ -265,6 +316,9 @@ defineProps({
     toggleLinkSection: { type: Function, required: true },
     selectLinkResult: { type: Function, required: true },
     // Actions
+    startThreadEdit: { type: Function, required: true },
+    cancelThreadEdit: { type: Function, required: true },
+    saveThreadEdit: { type: Function, required: true },
     sendReply: { type: Function, required: true },
     loadChildren: { type: Function, required: true },
     selectChild: { type: Function, required: true },
@@ -278,6 +332,8 @@ defineEmits(["link-hover-index"]);
 
 const replyTitle = defineModel("replyTitle", { type: String, default: "" });
 const replyBody = defineModel("replyBody", { type: String, default: "" });
+const editTitle = defineModel("editTitle", { type: String, default: "" });
+const editBody = defineModel("editBody", { type: String, default: "" });
 </script>
 
 <style scoped>
@@ -289,6 +345,17 @@ const replyBody = defineModel("replyBody", { type: String, default: "" });
 
 .icon-btn {
     flex-shrink: 0;
+}
+
+.thread-edit-button {
+    margin-left: auto;
+    flex-shrink: 0;
+}
+
+.thread-save-error {
+    margin: 0.5rem 0.75rem 0;
+    color: var(--accent-amber);
+    font-size: 0.75rem;
 }
 
 /* =============================================

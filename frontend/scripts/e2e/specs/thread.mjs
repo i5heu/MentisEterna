@@ -4,6 +4,15 @@
 import { createNote } from "../lib/app.mjs";
 import { assert, assertEventually } from "../lib/report.mjs";
 
+async function setEditorValue(page, selector, value) {
+    await page.evaluate((sel, val) => {
+        const el = document.querySelector(sel);
+        if (!el) throw new Error(`missing editor field: ${sel}`);
+        el.value = val;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+    }, selector, value);
+}
+
 export default {
     name: "thread",
     async run(ctx) {
@@ -11,6 +20,8 @@ export default {
         const parent = u("thread-parent");
         const child = u("thread-child");
         const grandchild = u("thread-grandchild");
+        const editedChild = `${child}-edited`;
+        const editedGrandchild = `${grandchild}-edited`;
 
         await createNote(page, { title: parent, body: "thread parent body" });
         await page.type("input.composer-title", child);
@@ -68,6 +79,143 @@ export default {
             );
         });
 
+        await ctx.test("root note saves an inline title/body edit", async () => {
+            await page.click(".thread-sidebar .chat-message-root .thread-edit-button");
+            await page.waitForSelector(".thread-sidebar .chat-message-root .thread-inline-editor");
+            await setEditorValue(
+                page,
+                ".thread-sidebar .chat-message-root .thread-edit-title",
+                editedChild,
+            );
+            await setEditorValue(
+                page,
+                ".thread-sidebar .chat-message-root .thread-edit-body",
+                "edited root body",
+            );
+            await page.click(
+                ".thread-sidebar .chat-message-root .thread-inline-editor .btn-primary",
+            );
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (title) => {
+                            const root = document.querySelector(
+                                ".thread-sidebar .chat-message-root",
+                            );
+                            return (
+                                root?.textContent.includes(title) &&
+                                root?.textContent.includes("edited root body") &&
+                                !root?.querySelector(".thread-inline-editor")
+                            );
+                        },
+                        editedChild,
+                    ),
+                { msg: "root inline edit did not save" },
+            );
+        });
+
+        await ctx.test("child note saves an inline title/body edit", async () => {
+            await page.evaluate((title) => {
+                const message = [...document.querySelectorAll(
+                    ".thread-sidebar .chat-message-child",
+                )].find((m) => m.textContent.includes(title));
+                message?.querySelector(".thread-edit-button")?.click();
+            }, grandchild);
+            await page.waitForSelector(".thread-sidebar .chat-message-child .thread-inline-editor");
+            await setEditorValue(
+                page,
+                ".thread-sidebar .chat-message-child .thread-edit-title",
+                editedGrandchild,
+            );
+            await setEditorValue(
+                page,
+                ".thread-sidebar .chat-message-child .thread-edit-body",
+                "edited child body",
+            );
+            await page.click(
+                ".thread-sidebar .chat-message-child .thread-inline-editor .btn-primary",
+            );
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (title) =>
+                            [...document.querySelectorAll(
+                                ".thread-sidebar .chat-message-child",
+                            )].some(
+                                (m) =>
+                                    m.textContent.includes(title) &&
+                                    m.textContent.includes("edited child body") &&
+                                    !m.querySelector(".thread-inline-editor"),
+                            ),
+                        editedGrandchild,
+                    ),
+                { msg: "child inline edit did not save" },
+            );
+        });
+
+        await ctx.test("Escape discards a dirty inline draft but keeps the thread open", async () => {
+            await page.evaluate((title) => {
+                const message = [...document.querySelectorAll(
+                    ".thread-sidebar .chat-message-child",
+                )].find((m) => m.textContent.includes(title));
+                message?.querySelector(".thread-edit-button")?.click();
+            }, editedGrandchild);
+            await page.waitForSelector(".thread-sidebar .chat-message-child .thread-inline-editor");
+            await setEditorValue(
+                page,
+                ".thread-sidebar .chat-message-child .thread-edit-body",
+                "discard this draft",
+            );
+            await page.click(".thread-sidebar .chat-message-child .thread-edit-body");
+            await page.keyboard.press("Escape");
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (title) => {
+                            const sidebar = document.querySelector(".thread-sidebar");
+                            const message = [...document.querySelectorAll(
+                                ".thread-sidebar .chat-message-child",
+                            )].find((m) => m.textContent.includes(title));
+                            return (
+                                sidebar &&
+                                message &&
+                                !message.querySelector(".thread-inline-editor") &&
+                                !message.textContent.includes("discard this draft")
+                            );
+                        },
+                        editedGrandchild,
+                    ),
+                { msg: "Escape did not cancel the inline draft cleanly" },
+            );
+        });
+
+        await ctx.test("Mod+S saves the active inline draft", async () => {
+            await page.click(".thread-sidebar .chat-message-root .thread-edit-button");
+            await page.waitForSelector(".thread-sidebar .chat-message-root .thread-inline-editor");
+            await setEditorValue(
+                page,
+                ".thread-sidebar .chat-message-root .thread-edit-body",
+                "saved with Mod+S",
+            );
+            await page.click(".thread-sidebar .chat-message-root .thread-edit-body");
+            await page.keyboard.down("Control");
+            await page.keyboard.press("s");
+            await page.keyboard.up("Control");
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => {
+                        const root = document.querySelector(
+                            ".thread-sidebar .chat-message-root",
+                        );
+                        return (
+                            root?.textContent.includes("saved with Mod+S") &&
+                            !root?.querySelector(".thread-inline-editor")
+                        );
+                    }),
+                { msg: "Mod+S did not save the inline draft" },
+            );
+        });
+
         await ctx.test("Ctrl-double-tap opens the thread note in the main view", async () => {
             await page.keyboard.down("Control");
             await page.keyboard.up("Control");
@@ -77,7 +225,7 @@ export default {
                 async () =>
                     page.evaluate(
                         (t) => document.querySelector("h2.title-display")?.textContent.trim() === t,
-                        child,
+                        editedChild,
                     ),
                 { msg: "double-tap Ctrl did not open the thread note in the main view" },
                 10000,

@@ -16,6 +16,10 @@ const PRESENCE_TTL_MS = 30000;
 export function useNotesLiveSync({
     selected,
     threadNote,
+    threadEditNoteID,
+    threadEditBody,
+    threadEditActive,
+    threadSaving,
     isEditing,
     editBody,
     dirty,
@@ -31,9 +35,16 @@ export function useNotesLiveSync({
     applyInlineUploadResolution,
 }) {
     const liveRefreshPending = ref(false);
+    const threadRefreshPending = ref(false);
     const presence = ref({});
     const editingElsewhere = computed(() => {
         const id = selected.value?.id;
+        if (!id) return false;
+        const entry = presence.value[String(id)];
+        return Boolean(entry && entry.editing && entry.device_id !== deviceId);
+    });
+    const threadEditingElsewhere = computed(() => {
+        const id = threadEditNoteID.value;
         if (!id) return false;
         const entry = presence.value[String(id)];
         return Boolean(entry && entry.editing && entry.device_id !== deviceId);
@@ -49,15 +60,45 @@ export function useNotesLiveSync({
     const offs = [];
     let editBodySendTimer = null;
     let lastEditBodySent = {};
+    let threadEditBodySendTimer = null;
+    let lastThreadEditBodySent = {};
 
     watch([isEditing, () => selected.value?.id], ([editing, noteID]) => {
         if (!noteID) return;
         sendLiveMessage({
             type: "edit.sync",
             note_id: Number(noteID),
-            editing: Boolean(editing),
+            editing: Boolean(editing || threadEditNoteID.value === noteID),
             device_id: deviceId,
         });
+    });
+
+    watch(threadEditNoteID, (noteID, previousID) => {
+        if (threadEditBodySendTimer) {
+            clearTimeout(threadEditBodySendTimer);
+            threadEditBodySendTimer = null;
+        }
+        lastThreadEditBodySent = {};
+        if (
+            previousID &&
+            previousID !== noteID &&
+            !(selected.value?.id === previousID && isEditing.value)
+        ) {
+            sendLiveMessage({
+                type: "edit.sync",
+                note_id: Number(previousID),
+                editing: false,
+                device_id: deviceId,
+            });
+        }
+        if (noteID) {
+            sendLiveMessage({
+                type: "edit.sync",
+                note_id: Number(noteID),
+                editing: true,
+                device_id: deviceId,
+            });
+        }
     });
 
     watch(editBody, (body) => {
@@ -73,6 +114,19 @@ export function useNotesLiveSync({
         }, 300);
     });
 
+    watch(threadEditBody, (body) => {
+        const noteID = threadEditNoteID.value;
+        if (!noteID) return;
+        const key = String(noteID);
+        if (body === lastThreadEditBodySent[key]) return;
+        if (threadEditBodySendTimer) clearTimeout(threadEditBodySendTimer);
+        threadEditBodySendTimer = setTimeout(() => {
+            threadEditBodySendTimer = null;
+            lastThreadEditBodySent[key] = body;
+            sendLiveMessage({ type: "edit.body", note_id: Number(noteID), body });
+        }, 300);
+    });
+
     function applyRemoteBody(noteID, body, fromDeviceID) {
         const target = selected.value;
         if (!target || target.id !== noteID || fromDeviceID === deviceId) return;
@@ -80,6 +134,13 @@ export function useNotesLiveSync({
         lastEditBodySent[String(noteID)] = body;
         editBody.value = body;
         dirty.value = true;
+    }
+
+    function applyRemoteThreadBody(noteID, body, fromDeviceID) {
+        if (threadEditNoteID.value !== noteID || fromDeviceID === deviceId) return;
+        if (threadEditBody.value === body) return;
+        lastThreadEditBodySent[String(noteID)] = body;
+        threadEditBody.value = body;
     }
 
     async function runLiveRefresh() {
@@ -113,7 +174,12 @@ export function useNotesLiveSync({
                 }
             }
             if (refreshThread && threadNote.value?.id) {
-                await refreshThreadNoteInPlace(threadNote.value.id);
+                if (threadEditActive.value || threadSaving.value) {
+                    threadRefreshPending.value = true;
+                } else {
+                    threadRefreshPending.value = false;
+                    await refreshThreadNoteInPlace(threadNote.value.id);
+                }
             }
         } finally {
             liveRefreshRunning = false;
@@ -177,11 +243,10 @@ export function useNotesLiveSync({
     function handleEditBody(detail) {
         const noteID = Number(detail.note_id);
         if (noteID > 0) {
-            applyRemoteBody(
-                noteID,
-                typeof detail.body === "string" ? detail.body : "",
-                detail.device_id || "",
-            );
+            const body = typeof detail.body === "string" ? detail.body : "";
+            const fromDeviceID = detail.device_id || "";
+            applyRemoteBody(noteID, body, fromDeviceID);
+            applyRemoteThreadBody(noteID, body, fromDeviceID);
         }
     }
 
@@ -237,6 +302,12 @@ export function useNotesLiveSync({
         scheduleLiveRefresh({ selected: true });
     });
 
+    watch([threadEditActive, threadSaving], ([editing, savingThread]) => {
+        if (!threadRefreshPending.value || editing || savingThread) return;
+        threadRefreshPending.value = false;
+        scheduleLiveRefresh({ thread: true });
+    });
+
     onMounted(() => {
         offs.push(onEditSync(handleEditSync));
         offs.push(onEditBody(handleEditBody));
@@ -256,6 +327,10 @@ export function useNotesLiveSync({
             clearTimeout(editBodySendTimer);
             editBodySendTimer = null;
         }
+        if (threadEditBodySendTimer) {
+            clearTimeout(threadEditBodySendTimer);
+            threadEditBodySendTimer = null;
+        }
         if (presenceTimer) {
             window.clearInterval(presenceTimer);
             presenceTimer = null;
@@ -268,7 +343,9 @@ export function useNotesLiveSync({
 
     return {
         editingElsewhere,
+        threadEditingElsewhere,
         liveRefreshPending,
+        threadRefreshPending,
         scheduleLiveRefresh,
     };
 }

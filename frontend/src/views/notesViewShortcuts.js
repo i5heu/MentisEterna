@@ -64,8 +64,19 @@ export function createNotesViewShortcutDefinitions({
         },
         {
             ...catalogEntry("save-note"),
-            enabled: () => Boolean(state.selected.value) && state.dirty.value && !state.saving.value,
+            enabled: () => {
+                if (state.threadEditNoteID.value != null) {
+                    return state.threadDirty.value && !state.threadSaving.value;
+                }
+                return Boolean(state.selected.value) && state.dirty.value && !state.saving.value;
+            },
             handler: () => {
+                if (state.threadEditNoteID.value != null) {
+                    if (state.threadDirty.value && !state.threadSaving.value) {
+                        handlers.save();
+                    }
+                    return;
+                }
                 if (state.dirty.value && state.selected.value) handlers.save();
             },
         },

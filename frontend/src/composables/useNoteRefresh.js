@@ -11,6 +11,8 @@ export function useNoteRefresh({
     threadAncestors,
     selected,
     threadNote,
+    threadEditActive,
+    threadSaveError,
     noteType,
     children,
     childrenLoaded,
@@ -110,7 +112,12 @@ export function useNoteRefresh({
         } catch (e) {
             if (threadNote.value?.id !== noteId) return;
             if ((e?.message || "").includes("not found")) {
-                closeThreadSidebar({ updateURL: false });
+                if (threadEditActive.value) {
+                    threadSaveError.value =
+                        "This note was deleted remotely. Copy your draft before closing it.";
+                    return;
+                }
+                closeThreadSidebar({ updateURL: false, skipDirtyCheck: true });
             }
         }
     }

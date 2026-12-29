@@ -1,0 +1,318 @@
+import { jest } from "@jest/globals";
+import { ref } from "vue";
+import { useThreadSidebar } from "../composables/useThreadSidebar.js";
+
+function setup() {
+    const fetchNote = jest.fn();
+    const fetchChildren = jest.fn().mockResolvedValue([]);
+    const fetchAncestors = jest.fn().mockResolvedValue([]);
+    const createNote = jest.fn();
+    const updateNote = jest.fn(async (_token, id, title, body, parentID, type, _custom, tags) => ({
+        id,
+        title,
+        body,
+        parent_id: parentID,
+        type,
+        tags,
+        attachments: [],
+    }));
+    const loadNotes = jest.fn().mockResolvedValue();
+    const afterThreadSave = jest.fn().mockResolvedValue();
+    const saveError = ref("");
+    const children = ref([]);
+    const sidebar = useThreadSidebar({
+        token: ref("tok"),
+        fetchNote,
+        fetchChildren,
+        fetchAncestors,
+        createNote,
+        updateNote,
+        loadNotes,
+        afterThreadSave,
+        children,
+        saveError,
+        selectNote: jest.fn(),
+        linkHintActive: () => false,
+        hideHints: jest.fn(),
+        pushURL: jest.fn(),
+    });
+    return {
+        sidebar,
+        fetchNote,
+        fetchChildren,
+        fetchAncestors,
+        updateNote,
+        loadNotes,
+        afterThreadSave,
+    };
+}
+
+beforeEach(() => {
+    global.window = { confirm: jest.fn().mockReturnValue(true) };
+});
+
+describe("useThreadSidebar inline editing", () => {
+    it("hydrates a full root note and saves title/body without replacing plugin config or tags", async () => {
+        const h = setup();
+        h.sidebar.threadNote.value = { id: 1, type: "task" };
+        h.fetchNote.mockResolvedValue({
+            id: 1,
+            title: "Old title",
+            body: "Old body",
+            parent_id: null,
+            type: "task",
+            tags: ["keep"],
+            plugin: { config: { private: true } },
+        });
+        h.fetchAncestors.mockResolvedValue([{ id: 1, title: "New title" }]);
+
+        expect(await h.sidebar.startThreadEdit({ id: 1 })).toBe(true);
+        expect(h.fetchNote).toHaveBeenCalledWith("tok", 1);
+        h.sidebar.threadEditTitle.value = "New title";
+        h.sidebar.threadEditBody.value = "New body";
+        expect(h.sidebar.threadDirty.value).toBe(true);
+
+        expect(await h.sidebar.saveThreadEdit()).toBe(true);
+        expect(h.updateNote).toHaveBeenCalledWith(
+            "tok",
+            1,
+            "New title",
+            "New body",
+            null,
+            "task",
+            null,
+            ["keep"],
+        );
+        expect(h.sidebar.threadNote.value.title).toBe("New title");
+        expect(h.sidebar.threadAncestors.value).toEqual([{ id: 1, title: "New title" }]);
+        expect(h.sidebar.threadEditNoteID.value).toBeNull();
+        expect(h.sidebar.threadSaving.value).toBe(false);
+        expect(h.loadNotes).toHaveBeenCalled();
+        expect(h.afterThreadSave).toHaveBeenCalledWith(
+            expect.objectContaining({ id: 1, title: "New title" }),
+        );
+    });
+
+    it("updates a child in place and preserves its child_count", async () => {
+        const h = setup();
+        h.sidebar.threadNote.value = { id: 1, type: "standard" };
+        h.sidebar.threadChildren.value = [
+            { id: 2, title: "Child", body: "Old", child_count: 7 },
+        ];
+        h.fetchNote.mockResolvedValue({
+            id: 2,
+            title: "Child",
+            body: "Old",
+            parent_id: 1,
+            type: "standard",
+            tags: ["child-tag"],
+        });
+
+        await h.sidebar.startThreadEdit({ id: 2 });
+        h.sidebar.threadEditBody.value = "Edited child";
+        expect(await h.sidebar.saveThreadEdit()).toBe(true);
+
+        expect(h.updateNote).toHaveBeenCalledWith(
+            "tok",
+            2,
+            "Child",
+            "Edited child",
+            1,
+            "standard",
+            null,
+            ["child-tag"],
+        );
+        expect(h.sidebar.threadChildren.value[0]).toMatchObject({
+            id: 2,
+            body: "Edited child",
+            child_count: 7,
+        });
+        expect(h.sidebar.threadNote.value.id).toBe(1);
+    });
+
+    it("keeps the draft and surfaces an error when save fails", async () => {
+        const h = setup();
+        h.sidebar.threadNote.value = { id: 1 };
+        h.fetchNote.mockResolvedValue({ id: 1, title: "T", body: "B", tags: [] });
+        h.updateNote.mockRejectedValue(new Error("boom"));
+        await h.sidebar.startThreadEdit({ id: 1 });
+        h.sidebar.threadEditBody.value = "Changed";
+
+        expect(await h.sidebar.saveThreadEdit()).toBe(false);
+        expect(h.sidebar.threadSaveError.value).toBe("boom");
+        expect(h.sidebar.threadEditNoteID.value).toBe(1);
+        expect(h.sidebar.threadEditBody.value).toBe("Changed");
+        expect(h.sidebar.threadSaving.value).toBe(false);
+        expect(h.afterThreadSave).not.toHaveBeenCalled();
+    });
+
+    it("honors discard confirmation when cancelling a dirty draft", async () => {
+        const h = setup();
+        h.sidebar.threadNote.value = { id: 1 };
+        h.fetchNote.mockResolvedValue({ id: 1, title: "T", body: "B", tags: [] });
+        await h.sidebar.startThreadEdit({ id: 1 });
+        h.sidebar.threadEditBody.value = "Changed";
+
+        global.window.confirm.mockReturnValue(false);
+        expect(h.sidebar.cancelThreadEdit()).toBe(false);
+        expect(h.sidebar.threadEditNoteID.value).toBe(1);
+        global.window.confirm.mockReturnValue(true);
+        expect(h.sidebar.cancelThreadEdit()).toBe(true);
+        expect(h.sidebar.threadEditNoteID.value).toBeNull();
+        expect(h.sidebar.threadEditBody.value).toBe("");
+    });
+
+    it("clears the previous draft before hydrating a different note", async () => {
+        const h = setup();
+        h.sidebar.threadNote.value = { id: 1 };
+        h.fetchNote.mockResolvedValue({ id: 1, title: "One", body: "Body 1", tags: [] });
+        await h.sidebar.startThreadEdit({ id: 1 });
+        h.sidebar.threadEditBody.value = "Dirty draft";
+
+        let resolveSecond;
+        h.fetchNote.mockImplementationOnce(
+            () => new Promise((resolve) => { resolveSecond = resolve; }),
+        );
+        const starting = h.sidebar.startThreadEdit({ id: 2 });
+        expect(h.sidebar.threadEditNoteID.value).toBeNull();
+        expect(h.sidebar.threadEditBody.value).toBe("");
+
+        resolveSecond({ id: 2, title: "Two", body: "Body 2", tags: [] });
+        expect(await starting).toBe(true);
+        expect(h.sidebar.threadEditNoteID.value).toBe(2);
+        expect(h.sidebar.threadEditBody.value).toBe("Body 2");
+    });
+
+    it("surfaces a hydration error without activating a draft", async () => {
+        const h = setup();
+        h.sidebar.threadNote.value = { id: 1 };
+        h.fetchNote.mockRejectedValue(new Error("load failed"));
+
+        expect(await h.sidebar.startThreadEdit({ id: 1 })).toBe(false);
+        expect(h.sidebar.threadEditNoteID.value).toBeNull();
+        expect(h.sidebar.threadSaveError.value).toBe("load failed");
+    });
+
+    it("ignores a save response after the visible thread changes", async () => {
+        const h = setup();
+        h.sidebar.threadNote.value = { id: 1 };
+        h.fetchNote.mockResolvedValue({ id: 1, title: "T", body: "B", tags: [] });
+        await h.sidebar.startThreadEdit({ id: 1 });
+        let resolveUpdate;
+        h.updateNote.mockImplementation(
+            () => new Promise((resolve) => { resolveUpdate = resolve; }),
+        );
+        const saving = h.sidebar.saveThreadEdit();
+        h.sidebar.threadNote.value = { id: 99, title: "Other thread" };
+        resolveUpdate({ id: 1, title: "T", body: "B", tags: [] });
+
+        expect(await saving).toBe(true);
+        expect(h.sidebar.threadNote.value.id).toBe(99);
+        expect(h.afterThreadSave).not.toHaveBeenCalled();
+    });
+
+    it("keeps a dirty draft when thread navigation is declined", async () => {
+        const h = setup();
+        h.sidebar.threadNote.value = { id: 1 };
+        h.fetchNote.mockResolvedValue({ id: 1, title: "T", body: "B", tags: [] });
+        await h.sidebar.startThreadEdit({ id: 1 });
+        h.sidebar.threadEditBody.value = "Dirty draft";
+        h.fetchNote.mockClear();
+        global.window.confirm.mockReturnValue(false);
+
+        expect(
+            await h.sidebar.openThreadSidebar({ id: 2 }, { updateURL: false }),
+        ).toBe(false);
+        expect(h.fetchNote).not.toHaveBeenCalled();
+        expect(h.sidebar.threadNote.value.id).toBe(1);
+        expect(h.sidebar.threadEditNoteID.value).toBe(1);
+        expect(h.sidebar.threadEditBody.value).toBe("Dirty draft");
+    });
+
+    it("does not apply a child reload to a newer thread", async () => {
+        const h = setup();
+        h.sidebar.threadNote.value = { id: 1 };
+        h.sidebar.threadChildren.value = [];
+        h.fetchNote.mockResolvedValue({
+            id: 2,
+            title: "Child",
+            body: "B",
+            parent_id: 1,
+            type: "standard",
+            tags: [],
+        });
+        await h.sidebar.startThreadEdit({ id: 2 });
+
+        let resolveUpdate;
+        h.updateNote.mockImplementation(
+            () => new Promise((resolve) => { resolveUpdate = resolve; }),
+        );
+        let resolveChildren;
+        let markRequested;
+        const requested = new Promise((resolve) => { markRequested = resolve; });
+        h.fetchChildren.mockImplementation(() => {
+            markRequested();
+            return new Promise((resolve) => { resolveChildren = resolve; });
+        });
+
+        const saving = h.sidebar.saveThreadEdit();
+        resolveUpdate({
+            id: 2,
+            title: "Child",
+            body: "B",
+            parent_id: 1,
+            type: "standard",
+            tags: [],
+        });
+        await requested;
+        h.sidebar.threadNote.value = { id: 99, title: "Other thread" };
+        h.sidebar.threadChildren.value = [{ id: 99, title: "Other child" }];
+        resolveChildren([{ id: 2, title: "Stale child" }]);
+
+        expect(await saving).toBe(true);
+        expect(h.sidebar.threadChildren.value).toEqual([
+            { id: 99, title: "Other child" },
+        ]);
+        expect(h.afterThreadSave).not.toHaveBeenCalled();
+    });
+
+    it("ignores an open response after a pending thread is closed", async () => {
+        const h = setup();
+        let resolveOpen;
+        h.fetchNote.mockImplementation(
+            () => new Promise((resolve) => { resolveOpen = resolve; }),
+        );
+        const opening = h.sidebar.openThreadSidebar(
+            { id: 1 },
+            { updateURL: false },
+        );
+        expect(h.sidebar.threadNote.value).toBeNull();
+
+        h.sidebar.closeThreadSidebar({
+            updateURL: false,
+            skipDirtyCheck: true,
+        });
+        resolveOpen({ id: 1, title: "Stale", body: "", tags: [] });
+
+        expect(await opening).toBe(false);
+        expect(h.sidebar.threadNote.value).toBeNull();
+    });
+
+    it("ignores an older open response after a newer thread opens", async () => {
+        const h = setup();
+        let resolveFirst;
+        h.fetchNote.mockImplementation((_token, id) => {
+            if (id === 1) {
+                return new Promise((resolve) => { resolveFirst = resolve; });
+            }
+            return Promise.resolve({ id, title: `Note ${id}`, body: "", tags: [] });
+        });
+        const first = h.sidebar.openThreadSidebar({ id: 1 }, { updateURL: false });
+        const second = h.sidebar.openThreadSidebar({ id: 2 }, { updateURL: false });
+        expect(await second).toBe(true);
+        resolveFirst({ id: 1, title: "Stale", body: "", tags: [] });
+
+        expect(await first).toBe(false);
+        expect(h.sidebar.threadNote.value.id).toBe(2);
+    });
+});

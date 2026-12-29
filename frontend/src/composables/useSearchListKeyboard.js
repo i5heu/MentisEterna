@@ -44,6 +44,8 @@ export function useSearchListKeyboard({
     showHotkeys,
     showDeleteModal,
     showHistory,
+    threadEditNoteID,
+    cancelThreadEdit,
     threadNote,
     closeThreadSidebar,
     selectNote,
@@ -70,6 +72,11 @@ export function useSearchListKeyboard({
         }
         if (showHistory.value) {
             showHistory.value = false;
+            return;
+        }
+        if (threadEditNoteID?.value != null) {
+            event.preventDefault();
+            cancelThreadEdit?.();
             return;
         }
         if (threadNote.value) {

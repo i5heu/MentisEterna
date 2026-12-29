@@ -30,6 +30,9 @@ function createHarness() {
     const state = {
         selected: ref({ id: 1, parent_id: null }),
         threadNote: ref(null),
+        threadEditNoteID: ref(null),
+        threadDirty: ref(false),
+        threadSaving: ref(false),
         isEditing: ref(false),
         dirty: ref(false),
         saving: ref(false),
@@ -139,6 +142,29 @@ describe("createNotesViewShortcutDefinitions", () => {
         expect(definition(h, "save-note").enabled()).toBe(false);
         definition(h, "toggle-pin").handler();
         expect(h.handlers.togglePin).toHaveBeenCalledWith(h.state.selected.value);
+    });
+
+    it("routes save through a dirty inline thread draft", () => {
+        const h = createHarness();
+        h.state.selected.value = null;
+        h.state.threadEditNoteID.value = 3;
+        h.state.threadDirty.value = true;
+        const save = definition(h, "save-note");
+
+        expect(save.enabled()).toBe(true);
+        save.handler();
+        expect(h.handlers.save).toHaveBeenCalledTimes(1);
+
+        h.state.threadSaving.value = true;
+        expect(save.enabled()).toBe(false);
+        save.handler();
+        expect(h.handlers.save).toHaveBeenCalledTimes(1);
+
+        h.state.threadSaving.value = false;
+        h.state.threadDirty.value = false;
+        expect(save.enabled()).toBe(false);
+        save.handler();
+        expect(h.handlers.save).toHaveBeenCalledTimes(1);
     });
 
     it("opens the thread note in the main view", () => {

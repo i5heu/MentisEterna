@@ -11,6 +11,8 @@ function createHarness() {
         threadAncestors: ref([]),
         selected: ref({ id: 1, type: "standard" }),
         threadNote: ref({ id: 2, type: "standard" }),
+        threadEditActive: ref(false),
+        threadSaveError: ref(""),
         noteType: ref("standard"),
         children: ref([{ id: 3 }]),
         childrenLoaded: ref(false),
@@ -153,6 +155,20 @@ describe("useNoteRefresh thread note", () => {
         h.fetchNote.mockRejectedValue(new Error("not found"));
         await h.refresh.refreshThreadNoteInPlace(2);
 
-        expect(h.closeThreadSidebar).toHaveBeenCalledWith({ updateURL: false });
+        expect(h.closeThreadSidebar).toHaveBeenCalledWith({
+            updateURL: false,
+            skipDirtyCheck: true,
+        });
+    });
+
+    it("preserves an active draft when its note is deleted remotely", async () => {
+        const h = createHarness();
+        h.threadEditActive.value = true;
+        h.fetchNote.mockRejectedValue(new Error("not found"));
+        await h.refresh.refreshThreadNoteInPlace(2);
+
+        expect(h.closeThreadSidebar).not.toHaveBeenCalled();
+        expect(h.threadNote.value.id).toBe(2);
+        expect(h.threadSaveError.value).toContain("deleted remotely");
     });
 });
