@@ -342,11 +342,16 @@ defineEmits(["link-hover-index"]);
 const sidebarEl = ref(null);
 
 async function beginThreadEdit(note) {
+    const focusBefore = document.activeElement;
     const started = await props.startThreadEdit(note);
     if (!started) return;
     await nextTick();
+    const active = document.activeElement;
+    if (active && active !== focusBefore && active !== document.body) return;
     sidebarEl.value
-        ?.querySelector(".thread-inline-editor .thread-edit-title")
+        ?.querySelector(
+            `[data-thread-note-id="${note.id}"] .thread-inline-editor .thread-edit-title`,
+        )
         ?.focus();
 }
 
@@ -456,7 +461,7 @@ const editBody = defineModel("editBody", { type: String, default: "" });
         display: flex;
         position: fixed;
         inset: 0;
-        z-index: 2000;
+        z-index: 90;
         width: 100%;
         min-width: 0;
         max-width: none;

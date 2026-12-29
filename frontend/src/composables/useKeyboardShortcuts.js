@@ -163,12 +163,18 @@ function normalizeShortcutDefinition(definition, index) {
             typeof definition.visible === "function"
                 ? Boolean(definition.visible())
                 : definition.visible !== false,
-        enabled:
-            typeof definition.enabled === "function"
-                ? Boolean(definition.enabled())
-                : definition.enabled !== false,
+        // Keep predicates intact: focus and other non-reactive state must be
+        // evaluated at dispatch time, not frozen when this catalog is built.
+        enabled: definition.enabled ?? true,
         handler: definition.handler,
     };
+}
+
+function evaluateShortcutEnabled(shortcut) {
+    if (!shortcut) return false;
+    return typeof shortcut.enabled === "function"
+        ? Boolean(shortcut.enabled())
+        : shortcut.enabled !== false;
 }
 
 export function useKeyboardShortcuts(shortcutDefinitions, options = {}) {
@@ -223,7 +229,7 @@ export function useKeyboardShortcuts(shortcutDefinitions, options = {}) {
                     description: shortcut.description,
                     keys: badges.join(" • "),
                     group: shortcut.group,
-                    enabled: shortcut.enabled,
+                    enabled: evaluateShortcutEnabled(shortcut),
                 };
             })
             .filter(Boolean),
@@ -234,7 +240,7 @@ export function useKeyboardShortcuts(shortcutDefinitions, options = {}) {
     }
 
     function isShortcutEnabled(id) {
-        return Boolean(findShortcut(id)?.enabled);
+        return evaluateShortcutEnabled(findShortcut(id));
     }
 
     function getHintLabel(id) {
@@ -275,7 +281,7 @@ export function useKeyboardShortcuts(shortcutDefinitions, options = {}) {
     }
 
     function canRunShortcut(shortcut) {
-        if (!shortcut?.enabled) return false;
+        if (!evaluateShortcutEnabled(shortcut)) return false;
         if (
             !shortcut.allowInInput &&
             isEditableElement(document.activeElement)

@@ -203,6 +203,7 @@ describe("useSearchListKeyboard", () => {
         ctx.threadEditNoteID.value = 9;
         global.document = {
             activeElement: {
+                tagName: "INPUT",
                 classList: { contains: () => false },
                 closest: (selector) => (selector === ".editor-pane" ? {} : null),
             },
@@ -214,6 +215,23 @@ describe("useSearchListKeyboard", () => {
         expect(ctx.cancelThreadEdit).not.toHaveBeenCalled();
         expect(ctx.closeThreadSidebar).not.toHaveBeenCalled();
         expect(event.preventDefault).not.toHaveBeenCalled();
+    });
+
+    it("escape still cancels a thread draft from a non-input editor button", () => {
+        const ctx = setup();
+        ctx.threadNote.value = { id: 9 };
+        ctx.threadEditNoteID.value = 9;
+        global.document = {
+            activeElement: {
+                tagName: "BUTTON",
+                classList: { contains: () => false },
+                closest: (selector) => (selector === ".editor-pane" ? {} : null),
+            },
+            querySelector: () => null,
+        };
+
+        ctx.keyboard.handleEscapeShortcut({ ...esc });
+        expect(ctx.cancelThreadEdit).toHaveBeenCalledTimes(1);
     });
 
     it("escape clears a nonempty search before cancelling a thread draft", () => {

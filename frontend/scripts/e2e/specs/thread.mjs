@@ -352,6 +352,36 @@ export default {
             await saveNote(page);
         });
 
+        await ctx.test("Mod+S re-evaluates a clean thread target after focus moves", async () => {
+            const mainTitle = `${parent}-clean-thread-main`;
+            await startEdit(page);
+            await setEditorValue(page, "input.title-input", mainTitle);
+            await openRootInlineEditor(page);
+            // The draft is clean, so the catalog can snapshot save as disabled
+            // while focus is in the thread. Moving focus must not leave Mod+S dead.
+            await page.click("input.title-input");
+            await pressModS(page);
+
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        (title) =>
+                            document.querySelector("h2.title-display")?.textContent.trim() ===
+                                title &&
+                            !!document.querySelector(
+                                ".thread-sidebar .thread-inline-editor",
+                            ),
+                        mainTitle,
+                    ),
+                { msg: "Mod+S stayed disabled after focus moved to the main editor" },
+            );
+            await page.click(".thread-sidebar .thread-edit-title");
+            await page.keyboard.press("Escape");
+            await page.waitForFunction(
+                () => !document.querySelector(".thread-sidebar .thread-inline-editor"),
+            );
+        });
+
         await ctx.test("dirty inline editor stays visible after a phone resize", async () => {
             const desktop = page.viewport();
             try {
@@ -385,6 +415,37 @@ export default {
                         }),
                     { msg: "dirty inline editor did not fit the phone viewport" },
                 );
+
+                // Blur the input so the main editor's typing guard does not
+                // suppress help; this isolates modal stacking from focus policy.
+                await page.evaluate(() => document.activeElement?.blur());
+                await page.keyboard.down("Shift");
+                await page.keyboard.press("?");
+                await page.keyboard.up("Shift");
+                await page.waitForSelector(".keyboard-shortcuts-modal");
+                const stacking = await page.evaluate(() => {
+                    const sidebar = document.querySelector(".thread-sidebar");
+                    const modal = document.querySelector(".keyboard-shortcuts-modal");
+                    const overlay = modal?.parentElement;
+                    const top = document.elementFromPoint(
+                        window.innerWidth / 2,
+                        window.innerHeight / 2,
+                    );
+                    return {
+                        sidebarZ: Number(getComputedStyle(sidebar).zIndex),
+                        modalZ: Number(getComputedStyle(overlay).zIndex),
+                        modalOnTop: Boolean(top?.closest(".keyboard-shortcuts-modal")),
+                    };
+                });
+                assert(
+                    stacking.modalZ > stacking.sidebarZ && stacking.modalOnTop,
+                    `mobile editor covered the shortcuts modal: ${JSON.stringify(stacking)}`,
+                );
+                await page.keyboard.press("Escape");
+                await page.waitForFunction(
+                    () => !document.querySelector(".keyboard-shortcuts-modal"),
+                );
+
                 await page.click(".thread-inline-editor .btn-ghost");
                 await page.waitForFunction(
                     () => !document.querySelector(".thread-inline-editor"),

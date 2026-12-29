@@ -79,6 +79,7 @@ export function useSearchListKeyboard({
         }
         if (
             threadEditNoteID?.value != null &&
+            isEditableElement(active) &&
             active?.closest?.(".editor-pane") &&
             !active?.closest?.(".thread-inline-editor")
         ) {
