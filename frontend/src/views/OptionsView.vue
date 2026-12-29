@@ -1208,7 +1208,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted } from "vue";
 import JobQueue from "../components/JobQueue.vue";
 import { fmtMs, fmtSuccess, fmtLast } from "../jobSystem.js";
 import ShortcutHint from "../components/ShortcutHint.vue";
@@ -1243,14 +1243,20 @@ import {
     sharePayloadText,
 } from "../device/pairing.js";
 import {
-    cancelPairing,
-    pairingState,
+    cancelPairing as cancelTeleportPairing,
+    pairingState as teleportPairingState,
     sendPairRequest,
 } from "../device/teleport.js";
 import { onJobChanged, onLiveReady } from "../liveEvents.js";
 import { useKeyboardShortcuts } from "../composables/useKeyboardShortcuts.js";
-import { notesShortcutHelpItems } from "../shortcutCatalog.js";
-import { useAdminAction } from "../composables/useAdminAction.js";
+import {
+    combineShortcutHelpItems,
+    createOptionsShortcutDefinitions,
+} from "./optionsShortcuts.js";
+import { formatBytes } from "../format.js";
+import { useJobStats } from "../composables/useJobStats.js";
+import { useDevicePairing } from "../composables/useDevicePairing.js";
+import { useOptionsAdmin } from "../composables/useOptionsAdmin.js";
 
 const props = defineProps({
     token: String,
@@ -1258,6 +1264,7 @@ const props = defineProps({
     wsLatency: Number,
     wsLatencyDetail: Object,
 });
+const tokenRef = computed(() => props.token);
 
 const wsIndicatorTitle = computed(() => {
     if (!props.wsConnected) return "Disconnected";
@@ -1270,136 +1277,97 @@ const wsIndicatorTitle = computed(() => {
 });
 const emit = defineEmits(["logout", "back"]);
 
-// Printer / AI status: busy/err via useAdminAction, payload kept locally.
-const printerAction = useAdminAction({ fallbackError: "Failed to check printer status" });
-const printerStatus = ref(null);
-const aiAction = useAdminAction({ fallbackError: "Failed to check AI status" });
-const aiStatus = ref(null);
+const {
+    printerAction,
+    printerStatus,
+    checkPrinter,
+    aiAction,
+    aiStatus,
+    checkAI,
+    passkeyAction,
+    regPasskeyOk,
+    registerPasskey,
+    backupAction,
+    triggerBackup,
+    reindexNotesAction,
+    reindexNotes,
+    reindexOCRAction,
+    reindexOCR,
+    reindexAllOCRAction,
+    reindexAllOCR,
+    reindexSTTAction,
+    reindexSTT,
+    reindexAllSTTAction,
+    reindexAllSTT,
+    autoTagsAction,
+    refreshAllAutoTags,
+    recipeCategoriesAction,
+    recalculateRecipeCategories,
+    searchLeftoversAction,
+    deleteSearchLeftovers,
+    unknownS3Action,
+    deleteUnknownS3Result,
+    deleteUnknownS3,
+    serverStatsAction,
+    serverStats,
+    fetchStats,
+} = useOptionsAdmin({
+    token: tokenRef,
+    api: {
+        beginPasskeyRegistration,
+        fetchPrinterStatus,
+        fetchAIStatus,
+        fetchServerStats,
+        triggerBackup: apiTriggerBackup,
+        reindexNotes: apiReindexNotes,
+        reindexOCR: apiReindexOCR,
+        reindexAllOCR: apiReindexAllOCR,
+        reindexSTT: apiReindexSTT,
+        reindexAllSTT: apiReindexAllSTT,
+        refreshAllAutoTags: apiRefreshAllAutoTags,
+        recalculateRecipeCategories: apiRecalculateRecipeCategories,
+        deleteUnknownS3Files: apiDeleteUnknownS3,
+        deleteSearchLeftovers: apiDeleteSearchLeftovers,
+    },
+    confirmAction: (message) => confirm(message),
+});
 
-// Passkey
-const passkeyAction = useAdminAction({ fallbackError: "Registration failed" });
-const regPasskeyOk = ref(false);
-
-// Backup
-const backupAction = useAdminAction({ fallbackError: "Backup failed" });
-
-// Reindex
-const reindexNotesAction = useAdminAction({ fallbackError: "Re-index failed" });
-const reindexOCRAction = useAdminAction({ fallbackError: "Re-index OCR failed" });
-const reindexAllOCRAction = useAdminAction({ fallbackError: "Re-index all OCR failed" });
-const reindexSTTAction = useAdminAction({ fallbackError: "Re-index STT failed" });
-const reindexAllSTTAction = useAdminAction({ fallbackError: "Re-index all STT failed" });
-const autoTagsAction = useAdminAction({ fallbackError: "Auto-tag refresh failed" });
-const recipeCategoriesAction = useAdminAction({ fallbackError: "Ingredient category recalculation failed" });
-
-// Delete search leftovers
-const searchLeftoversAction = useAdminAction({ fallbackError: "Search leftover cleanup failed" });
-
-// Delete unknown S3 files
-const unknownS3Action = useAdminAction({ fallbackError: "S3 cleanup failed" });
-const deleteUnknownS3Result = ref(null);
-
-// Server stats
-const serverStatsAction = useAdminAction({ fallbackError: "Failed to load server stats" });
-const serverStats = ref(null);
-
-	// Devices & Teleport
-	const myDeviceId = ref("");
-	const myName = ref("");
-	const myDeviceMsg = ref("");
-	const showQR = ref(false);
-	const qrDataUrl = ref("");
-	const pairCode = ref("");
-	const pairing = ref(false);
-	const scanning = ref(false);
-	const pairOk = ref("");
-	const pairErr = ref("");
-	const scanCanvas = ref(null);
-	const scanVideo = ref(null);
-
-	function shortFingerprint(id) {
-		if (!id) return "";
-		return id.slice(0, 8) + "…" + id.slice(-8);
-	}
-
-	function saveMyName() {
-		setMyName(myName.value);
-		myDeviceMsg.value = "Device name saved.";
-	}
-
-	async function toggleQR() {
-		myDeviceMsg.value = "";
-		if (showQR.value) {
-			showQR.value = false;
-			return;
-		}
-		try {
-			qrDataUrl.value = await renderQR(await sharePayloadText());
-			showQR.value = true;
-		} catch (e) {
-			pairErr.value = e.message || "QR render failed";
-		}
-	}
-
-	async function copyShareCode() {
-		pairErr.value = "";
-		myDeviceMsg.value = "";
-		try {
-			const text = await sharePayloadText();
-			await navigator.clipboard.writeText(text);
-			myDeviceMsg.value = "Pairing code copied to clipboard.";
-		} catch (e) {
-			myDeviceMsg.value = "";
-			pairErr.value = e.message || "Clipboard copy failed";
-		}
-	}
-
-	async function startPairingWith(payload) {
-		await sendPairRequest(payload);
-		pairOk.value = "";
-		pairErr.value = "";
-	}
-
-	async function pairWithCode() {
-		pairErr.value = "";
-		pairOk.value = "";
-		pairing.value = true;
-		try {
-			const payload = await parseSharePayload(pairCode.value.trim());
-			await startPairingWith(payload);
-			pairCode.value = "";
-		} catch (e) {
-			pairErr.value = e.message || "Pairing failed";
-		} finally {
-			pairing.value = false;
-		}
-	}
-
-	async function scanQR() {
-		pairErr.value = "";
-		pairOk.value = "";
-		scanning.value = true;
-		try {
-			const text = await scanQRFromCamera(
-				scanCanvas.value,
-				scanVideo.value,
-			);
-			if (text) {
-				const payload = await parseSharePayload(text);
-				await startPairingWith(payload);
-			} else {
-				pairErr.value = "No QR code found.";
-			}
-		} catch (e) {
-			pairErr.value = e.message || "Camera scan failed";
-		} finally {
-			scanning.value = false;
-		}
-	}
-
-	const pairingPending = computed(
-		() => pairingState.value?.state === "pending",
-	);
+const {
+    myDeviceId,
+    myName,
+    myDeviceMsg,
+    showQR,
+    qrDataUrl,
+    pairCode,
+    pairing,
+    scanning,
+    pairOk,
+    pairErr,
+    scanCanvas,
+    scanVideo,
+    pairingState,
+    pairingPending,
+    shortFingerprint,
+    saveMyName,
+    toggleQR,
+    copyShareCode,
+    pairWithCode,
+    scanQR,
+    cancelPairing,
+    initializeDevice,
+} = useDevicePairing({
+    getOrCreateDevice,
+    getMyName,
+    setMyName,
+    parseSharePayload,
+    renderQR,
+    scanQRFromCamera,
+    sharePayloadText,
+    sendPairRequest,
+    cancelPairing: cancelTeleportPairing,
+    pairingState: teleportPairingState,
+    writeClipboardText: (text) => navigator.clipboard.writeText(text),
+});
 
 function goBack() {
     if (showHotkeys.value) {
@@ -1413,119 +1381,39 @@ function toggleHotkeysHelp() {
     showHotkeys.value = !showHotkeys.value;
 }
 
-const shortcutDefinitions = computed(() => [
-    {
-        id: "show-shortcuts",
-        description: "Toggle keyboard shortcuts help",
-        hintKey: "K",
-        keys: ["Shift+?"],
-        allowInInput: true,
-        handler: () => toggleHotkeysHelp(),
-    },
-    {
-        id: "back-to-notes",
-        description: "Back to notes",
-        hintKey: "H",
-        keys: ["Escape", "Mod+,"],
-        allowInInput: true,
-        handler: () => goBack(),
-    },
-    {
-        id: "check-printer",
-        description: "Check printer connection",
-        hintKey: "P",
-        allowInInput: true,
-        enabled: () => !printerAction.busy,
-        handler: () => checkPrinter(),
-    },
-    {
-        id: "check-ai",
-        description: "Test AI connection",
-        hintKey: "A",
-        allowInInput: true,
-        enabled: () => !aiAction.busy,
-        handler: () => checkAI(),
-    },
-    {
-        id: "trigger-backup",
-        description: "Create a backup now",
-        hintKey: "B",
-        allowInInput: true,
-        enabled: () => !backupAction.busy,
-        handler: () => triggerBackup(),
-    },
-    {
-        id: "register-passkey",
-        description: "Register a passkey",
-        hintKey: "R",
-        allowInInput: true,
-        enabled: () => !passkeyAction.busy,
-        handler: () => registerPasskey(),
-    },
-    {
-        id: "reindex-notes",
-        description: "Re-index all notes",
-        hintKey: "N",
-        allowInInput: true,
-        enabled: () => !reindexNotesAction.busy,
-        handler: () => reindexNotes(),
-    },
-    {
-        id: "reindex-ocr",
-        description: "Re-index OCR files",
-        hintKey: "O",
-        allowInInput: true,
-        enabled: () => !reindexOCRAction.busy,
-        handler: () => reindexOCR(),
-    },
-    {
-        id: "reindex-stt",
-        description: "Re-index STT files",
-        hintKey: "T",
-        allowInInput: true,
-        enabled: () => !reindexSTTAction.busy,
-        handler: () => reindexSTT(),
-    },
-    {
-        id: "refresh-auto-tags",
-        description: "Refresh all auto tags",
-        hintKey: "U",
-        allowInInput: true,
-        enabled: () => !autoTagsAction.busy,
-        handler: () => refreshAllAutoTags(),
-    },
-    {
-        id: "recalculate-recipe-categories",
-        description: "Recalculate all recipe ingredient categories",
-        hintKey: "G",
-        allowInInput: true,
-        enabled: () => !recipeCategoriesAction.busy,
-        handler: () => recalculateRecipeCategories(),
-    },
-    {
-        id: "delete-unknown-s3",
-        description: "Delete unknown S3 files",
-        hintKey: "D",
-        allowInInput: true,
-        enabled: () => !unknownS3Action.busy,
-        handler: () => deleteUnknownS3(),
-    },
-    {
-        id: "delete-search-leftovers",
-        description: "Delete orphaned search embeddings and chunks",
-        hintKey: "X",
-        allowInInput: true,
-        enabled: () => !searchLeftoversAction.busy,
-        handler: () => deleteSearchLeftovers(),
-    },
-    {
-        id: "logout",
-        description: "Log out",
-        hintKey: "L",
-        allowInInput: true,
-        handler: () => doLogout(),
-    },
-]);
+const shortcutDefinitions = computed(() =>
+    createOptionsShortcutDefinitions({
+        actions: {
+            printerAction,
+            aiAction,
+            backupAction,
+            passkeyAction,
+            reindexNotesAction,
+            reindexOCRAction,
+            reindexSTTAction,
+            autoTagsAction,
+            recipeCategoriesAction,
+            unknownS3Action,
+            searchLeftoversAction,
+        },
+        handlers: {
+            toggleHotkeysHelp,
+            goBack,
+            checkPrinter,
+            checkAI,
+            triggerBackup,
+            registerPasskey,
+            reindexNotes,
+            reindexOCR,
+            reindexSTT,
+            refreshAllAutoTags,
+            recalculateRecipeCategories,
+            deleteUnknownS3,
+            deleteSearchLeftovers,
+            doLogout,
+        },
+    }),
+);
 
 const {
     showHelp: showHotkeys,
@@ -1539,123 +1427,9 @@ const {
 // The help modal on this page shows BOTH shortcut sets: the notes view's
 // (static, from the shared catalog) and this page's own live bindings —
 // the modal is reachable here via the settings button and Shift+?.
-const settingsShortcutItems = computed(() => [
-    ...notesShortcutHelpItems({ excludeIds: ["show-shortcuts"] }),
-    ...hotkeys.value.map((item) => ({
-        ...item,
-        group: "Options Page",
-    })),
-]);
-
-async function registerPasskey() {
-    regPasskeyOk.value = false;
-    const done = await passkeyAction.run(
-        () => beginPasskeyRegistration(props.token).then(() => true),
-        {
-            mapError: (e) =>
-                e.name === "NotAllowedError" || e.message?.includes("NotAllowed")
-                    ? "Cancelled."
-                    : e.message || "Registration failed",
-        },
-    );
-    regPasskeyOk.value = done === true;
-}
-
-async function checkPrinter() {
-    printerStatus.value = await printerAction.run(() => fetchPrinterStatus(props.token));
-}
-
-async function checkAI() {
-    aiStatus.value = await aiAction.run(() => fetchAIStatus(props.token));
-}
-
-async function triggerBackup() {
-    await backupAction.run(
-        async () => {
-            const res = await apiTriggerBackup(props.token);
-            return `Backup queued (run #${res.run_id}). Check the job queue for progress.`;
-        },
-        { okTtlMs: 10000 },
-    );
-}
-
-async function reindexNotes() {
-    await reindexNotesAction.run(
-        async () => (await apiReindexNotes(props.token)).message,
-        { okTtlMs: 10000 },
-    );
-}
-
-async function reindexOCR() {
-    await reindexOCRAction.run(
-        async () => (await apiReindexOCR(props.token)).message,
-        { okTtlMs: 10000 },
-    );
-}
-
-async function reindexSTT() {
-    await reindexSTTAction.run(
-        async () => (await apiReindexSTT(props.token)).message,
-        { okTtlMs: 10000 },
-    );
-}
-
-async function reindexAllOCR() {
-    if (!confirm("⚠️ This will re-index ALL OCR files, even those already indexed. This may take a long time and consume API resources. Continue?")) {
-        return;
-    }
-    await reindexAllOCRAction.run(
-        async () => (await apiReindexAllOCR(props.token)).message,
-        { okTtlMs: 10000 },
-    );
-}
-
-async function reindexAllSTT() {
-    if (!confirm("⚠️ This will re-index ALL STT files, even those already indexed. This may take a long time and consume API resources. Continue?")) {
-        return;
-    }
-    await reindexAllSTTAction.run(
-        async () => (await apiReindexAllSTT(props.token)).message,
-        { okTtlMs: 10000 },
-    );
-}
-
-async function refreshAllAutoTags() {
-    await autoTagsAction.run(
-        async () => {
-            const res = await apiRefreshAllAutoTags(props.token);
-            return (
-                res.message ||
-                `Auto-tag refresh queued (run #${res.run_id}). Check the job queue for progress.`
-            );
-        },
-        { okTtlMs: 10000 },
-    );
-}
-
-async function recalculateRecipeCategories() {
-    await recipeCategoriesAction.run(
-        async () => (await apiRecalculateRecipeCategories(props.token)).message,
-        { okTtlMs: 10000 },
-    );
-}
-
-async function deleteUnknownS3() {
-    deleteUnknownS3Result.value = await unknownS3Action.run(() => apiDeleteUnknownS3(props.token));
-}
-
-async function deleteSearchLeftovers() {
-    await searchLeftoversAction.run(async () => {
-        const res = await apiDeleteSearchLeftovers(props.token);
-        const parts = [];
-        for (const [key, count] of Object.entries(res)) {
-            if (count > 0) parts.push(`${key}: ${count}`);
-        }
-        return parts.length > 0
-            ? "Removed: " + parts.join(", ")
-            : "No orphans found — everything is clean.";
-    });
-}
+const settingsShortcutItems = computed(() =>
+    combineShortcutHelpItems(hotkeys.value),
+);
 
 async function doLogout() {
     try {
@@ -1665,597 +1439,24 @@ async function doLogout() {
     }
 }
 
-function formatBytes(bytes) {
-    if (bytes == null || bytes < 0) return "N/A";
-    if (bytes === 0) return "0 B";
-    const units = ["B", "KB", "MB", "GB", "TB"];
-    const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-    const val = bytes / Math.pow(1024, i);
-    return val.toFixed(val < 10 ? 1 : 0) + " " + units[i];
-}
-
-async function fetchStats() {
-    serverStats.value = await serverStatsAction.run(() => fetchServerStats(props.token));
-}
-
-// --- Job system stats ---
-const jobStats = ref(null);
-let jobStatsTimer = null;
-const liveOffs = [];
-
-async function loadJobStats() {
-    try {
-        jobStats.value = await fetchJobStats(props.token);
-    } catch {
-        // Job stats are best-effort; the queue still shows below.
-    }
-}
-
-// Event-driven job-stats refresh: lifecycle events and connection
-// (re)establish trigger the debounced reload — no polling, the bus
-// guarantees delivery.
-function scheduleJobStats() {
-    if (jobStatsTimer) return;
-    jobStatsTimer = window.setTimeout(() => {
-        jobStatsTimer = null;
-        loadJobStats();
-    }, 500);
-}
+const { jobStats, start: startJobStats, stop: stopJobStats } = useJobStats({
+    token: tokenRef,
+    fetchJobStats,
+    onJobChanged,
+    onLiveReady,
+    setTimeoutFn: (fn, ms) => window.setTimeout(fn, ms),
+    clearTimeoutFn: (id) => window.clearTimeout(id),
+});
 
 onMounted(async () => {
-    loadJobStats();
-    liveOffs.push(onJobChanged(scheduleJobStats));
-    liveOffs.push(onLiveReady(scheduleJobStats));
+    startJobStats();
     fetchStats();
-    try {
-        const me = await getOrCreateDevice();
-        myDeviceId.value = me.id;
-        myName.value = getMyName();
-    } catch {
-        // Device identity unavailable (no WebCrypto); pairing stays disabled.
-    }
+    await initializeDevice();
 });
 
 onUnmounted(() => {
-    while (liveOffs.length) {
-        liveOffs.pop()();
-    }
-    if (jobStatsTimer) {
-        window.clearTimeout(jobStatsTimer);
-        jobStatsTimer = null;
-    }
+    stopJobStats();
 });
 </script>
 
-<style scoped>
-.shortcut-anchor {
-    position: relative;
-}
-
-.options-wrap {
-    min-height: 100vh;
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding: 2rem 1rem;
-}
-
-.options-card {
-    background: var(--panel-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    padding: 2rem;
-    width: 100%;
-    max-width: 700px;
-}
-
-.options-header {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    margin-bottom: 2rem;
-    padding-bottom: 1rem;
-    border-bottom: 1px solid var(--border-color);
-}
-
-.options-header-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-}
-
-.options-title {
-    font-size: 1.5rem;
-    font-weight: 700;
-    color: var(--header-title-color);
-    letter-spacing: 0.03em;
-    margin: 0;
-}
-
-.back-btn {
-    font-size: 0.85rem;
-}
-
-/* Sections */
-.options-section {
-    margin-bottom: 2rem;
-    padding-bottom: 1.5rem;
-    border-bottom: 1px solid var(--border-color);
-}
-
-.options-section:last-of-type {
-    border-bottom: none;
-    margin-bottom: 1rem;
-}
-
-.section-title {
-    font-size: 1rem;
-    font-weight: 600;
-    color: var(--font-color);
-    margin-bottom: 0.35rem;
-}
-
-.section-desc {
-    font-size: 0.8rem;
-    color: var(--font-color-secondary);
-    margin-bottom: 0.75rem;
-    line-height: 1.5;
-}
-
-/* Status block (used by Printer & AI API sections) */
-.status-block {
-    margin-top: 0.75rem;
-    background: var(--raised-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    padding: 0.75rem 1rem;
-}
-
-.status-row {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.4rem 0;
-    border-bottom: 1px solid var(--border-color);
-}
-
-.status-row:last-child {
-	border-bottom: none;
-}
-
-.stats-total {
-	border-top: 2px solid var(--border-color);
-	margin-top: 0.3rem;
-	padding-top: 0.6rem;
-}
-
-.stats-total .status-label {
-	font-weight: 600;
-	color: var(--font-color);
-}
-
-.status-label {
-    font-size: 0.8rem;
-    font-weight: 500;
-    color: var(--font-color-secondary);
-    flex-shrink: 0;
-    min-width: 100px;
-}
-
-.status-value {
-    font-size: 0.8rem;
-    color: var(--font-color);
-    text-align: right;
-    word-break: break-all;
-}
-
-.status-badge {
-    display: inline-block;
-    font-size: 0.75rem;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 4px;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-}
-
-.status-ok {
-    background: rgba(74, 222, 128, 0.12);
-    color: var(--accent-teal);
-}
-
-.status-err {
-    background: rgba(248, 113, 113, 0.12);
-    color: var(--heading-color);
-}
-
-.status-msg {
-    font-size: 0.78rem;
-    text-align: right;
-    word-break: break-all;
-    line-height: 1.5;
-}
-
-.status-err-msg {
-    color: var(--heading-color);
-}
-
-/* Messages */
-.msg-info {
-    color: var(--font-color-secondary);
-    font-size: 0.8rem;
-    margin: 0;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-}
-
-/* QR scanner camera preview (Devices & Teleport): visible only while a
-   scan is running; frames come from getUserMedia. Sized so the layout
-   does not jump when the stream attaches. */
-.scan-video {
-    display: block;
-    width: 100%;
-    max-width: 360px;
-    aspect-ratio: 4 / 3;
-    object-fit: cover;
-    background: var(--raised-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    margin-top: 0.6rem;
-}
-
-.scan-hint {
-    margin-top: 0.4rem;
-}
-
-.msg-error {
-    color: var(--heading-color);
-    font-size: 0.8rem;
-    margin: 0;
-}
-
-.msg-ok {
-    color: var(--accent-teal);
-    font-size: 0.8rem;
-    margin: 0;
-}
-
-/* Job queue embedded in card */
-.job-stats {
-    margin-bottom: 14px;
-}
-
-.job-stats-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 10px;
-}
-
-.stat-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px 8px;
-    font-size: 11px;
-    border: 1px solid var(--border-color);
-    border-radius: 2px;
-    background: var(--raised-bg);
-    color: var(--font-color-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-}
-
-.job-defs-wrap {
-    overflow-x: auto;
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    background: var(--panel-bg);
-}
-
-.job-defs {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12px;
-}
-
-.job-defs th {
-    text-align: left;
-    padding: 6px 10px;
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--font-color-secondary);
-    border-bottom: 1px solid var(--border-color);
-    white-space: nowrap;
-}
-
-.job-defs td {
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border-color);
-    color: var(--font-color);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 260px;
-}
-
-.job-defs tr:last-child td {
-    border-bottom: none;
-}
-
-.job-defs .num {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-    color: var(--font-color-secondary);
-}
-
-.job-defs th.num {
-    text-align: right;
-}
-
-.job-def-id {
-    color: var(--font-color-secondary);
-    margin-right: 4px;
-}
-
-.job-def-sched {
-    color: var(--font-color-secondary);
-}
-
-.job-def-last {
-    max-width: 280px;
-}
-
-.last-done {
-    color: var(--accent-teal);
-}
-
-.last-errored {
-    color: var(--heading-color);
-}
-
-.last-cancelled {
-    color: var(--font-color-secondary);
-}
-
-.job-queue-embed {
-    margin-top: 0.5rem;
-}
-
-/* Error list */
-.error-list {
-    margin: 0;
-    padding-left: 1.25rem;
-    font-size: 0.8rem;
-}
-
-.error-list li {
-    margin: 0;
-}
-
-/* Reindex grid */
-.reindex-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    margin-top: 0.75rem;
-}
-
-.reindex-card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-    background: var(--raised-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    padding: 0.75rem 1rem;
-}
-
-.reindex-card-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    width: 100%;
-}
-
-.reindex-card-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-shrink: 0;
-}
-
-.reindex-card-header {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    flex: 1;
-    min-width: 0;
-}
-
-.reindex-icon {
-    font-size: 1.4rem;
-    flex-shrink: 0;
-}
-
-.reindex-card h3 {
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--font-color);
-    margin: 0 0 2px;
-}
-
-.reindex-card-desc {
-    font-size: 0.75rem;
-    color: var(--font-color-secondary);
-    margin: 0;
-    line-height: 1.4;
-}
-
-.reindex-card-status {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    padding-left: 2rem;
-}
-
-/* Devices & Teleport */
-.device-card {
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    padding: 0.75rem 0.9rem;
-    margin-bottom: 0.9rem;
-}
-
-.device-card-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.6rem;
-    margin-bottom: 0.5rem;
-}
-
-.device-card-title {
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--font-color);
-}
-
-.device-name-input {
-    flex: 1;
-    max-width: 220px;
-    background: var(--raised-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--font-color);
-    font-size: 0.8rem;
-    padding: 0.3rem 0.5rem;
-}
-
-.device-fp {
-    word-break: break-all;
-}
-
-.device-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem;
-    margin-top: 0.5rem;
-}
-
-.device-qr {
-    display: block;
-    width: 256px;
-    height: 256px;
-    margin-top: 0.6rem;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-}
-
-.pair-code-input {
-    width: 100%;
-    box-sizing: border-box;
-    background: var(--raised-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: var(--font-color);
-    font-size: 0.8rem;
-    padding: 0.4rem 0.5rem;
-    resize: vertical;
-}
-
-/* Logout */
-.options-section-logout {
-    text-align: center;
-    border-bottom: none;
-}
-
-.logout-btn {
-    padding: 0.6rem 2rem;
-    font-size: 0.95rem;
-}
-
-.ws-indicator {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    font-size: 0.75rem;
-    color: var(--font-color-secondary);
-}
-
-.ws-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    display: inline-block;
-    flex-shrink: 0;
-    transition: background 0.3s;
-}
-
-.ws-indicator.connected .ws-dot {
-    background: #22c55e;
-    box-shadow: 0 0 4px #22c55e;
-}
-
-.ws-indicator.disconnected .ws-dot {
-    background: #ef4444;
-    box-shadow: 0 0 4px #ef4444;
-}
-
-.ws-latency {
-    font-variant-numeric: tabular-nums;
-}
-
-@media (max-width: 600px) {
-    /* Phone tap-target floor (matches the notes-view mobile block):
-       non-compact buttons and form controls get at least 2.5rem. */
-    .options-wrap button:not(.btn-sm) {
-        min-height: 2.5rem;
-    }
-    .options-wrap input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
-    .options-wrap select,
-    .options-wrap textarea {
-        min-height: 2.5rem;
-    }
-
-    .options-card {
-        padding: 1.25rem;
-    }
-
-    .reindex-card-top {
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 0.5rem;
-    }
-
-    .reindex-card button {
-        align-self: flex-end;
-    }
-
-    .reindex-card-status {
-        padding-left: 0;
-    }
-
-    .options-wrap {
-        padding: 1rem;
-    }
-    .status-row {
-        flex-direction: column;
-        align-items: stretch;
-    }
-    .status-label {
-        min-width: 0;
-    }
-    .status-value,
-    .status-msg {
-        text-align: left;
-    }
-}
-</style>
+<style scoped src="./styles/optionsview.css"></style>

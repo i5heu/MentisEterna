@@ -653,7 +653,7 @@ frontend/src/
 │   └── theme-overrides.css              #   terminal aesthetic overrides
 ├── views/notesViewSearch.js             # pure search helpers + streamed search runner
 ├── views/noteMarkdown.js                # shared markdown renderer + media-tag post-processing
-├── format.js                            # fmtDate / fmtDateFull
+├── format.js                            # fmtDate / fmtDateFull / formatBytes
 ├── styles/chat.css                      # GLOBAL chat/message/composer/markdown styles shared by
 │                                        #   the main pane and ThreadSidebar.vue (imported in main.js)
 ├── components/ThreadSidebar.vue         # right thread pane (state via props from the shell)
@@ -686,6 +686,16 @@ constrained by cycles. New composables get Jest tests in
 `src/__tests__` (node env, no DOM). `scripts/audit-vue-bindings.mjs` checks
 that every template identifier resolves against script setup — run it after
 template surgery: `node scripts/audit-vue-bindings.mjs src/views/*.vue`.
+
+### Options view decomposition
+
+`views/OptionsView.vue` keeps the settings template and top-level wiring.
+Its responsibilities live in `composables/useOptionsAdmin.js` (admin actions),
+`composables/useDevicePairing.js` (device identity, QR, clipboard, and camera
+pairing), `composables/useJobStats.js` (event-driven job stats), and
+`views/optionsShortcuts.js` (static shortcut metadata + help items). Scoped
+styles live in `views/styles/optionsview.css`; the composables and shortcut
+module have Jest tests in `src/__tests__`.
 
 ### Frontend lint bar
 
@@ -925,7 +935,7 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
   (dense list rows); audit warnings for it in OptionsView are expected.
   The floor itself lives in the `@media (max-width: 767px)` block of
   `views/styles/notesview/panels.css` (+ a ≤600px block in
-  OptionsView.vue) and covers every button class family, inputs,
+  `views/styles/optionsview.css`) and covers every button class family, inputs,
   selects and textareas — not just `.btn`.
 
 **This suite earns its keep**: its first full runs found three real,
