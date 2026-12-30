@@ -481,6 +481,11 @@ func (s *Server) initialize(ctx context.Context) error {
 			MaxParallel: 2,
 			Timeout:     30 * time.Minute,
 			Task:        s.recalculateRecipeIngredientCategoriesTask,
+		}, {
+			Name:        "classify_recipe_ingredients",
+			MaxParallel: 2,
+			Timeout:     30 * time.Minute,
+			Task:        s.classifyRecipeIngredientsTask,
 		}}
 		if s.db.VSSAvailable() {
 			systemJobs = append(systemJobs,

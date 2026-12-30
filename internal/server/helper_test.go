@@ -15,7 +15,15 @@ func newTestServer(t *testing.T) *Server {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	return New(d, ":0", nil, nil, nil, nil, nil, nil)
+	s := New(d, ":0", nil, nil, nil, nil, nil, nil)
+	// M-5/M-6: existing device-channel tests use hardcoded device ids that
+	// are not key fingerprints. Bypass PoP for these tests; tests specific
+	// to PoP verification must set s.liveHub.testDisableDeviceHelloPoP = false.
+	// liveHub is nil when New() returned early on a config error.
+	if s.liveHub != nil {
+		s.liveHub.testDisableDeviceHelloPoP = true
+	}
+	return s
 }
 
 func mustServerConfig(t *testing.T, addr string) serverConfig {

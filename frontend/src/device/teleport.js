@@ -17,6 +17,7 @@ import { ref } from "vue";
 import {
     onDeviceMsg,
     onDeviceStatus,
+    sendDeviceHello,
     sendLiveMessage,
 } from "../liveEvents.js";
 import {
@@ -123,12 +124,9 @@ function notifyPeersChanged() {
 // current registry to the announcer — so one re-hello converges presence in
 // both directions right after the new peer was added (device.online
 // broadcasts alone would have been filtered before the peer existed).
+// Uses the shared sendDeviceHello which includes the PoP signature (M-5/M-6).
 function reannounceDevice() {
-    getOrCreateDevice()
-        .then((me) =>
-            sendLiveMessage({ type: "device.hello", device_id: me.id }),
-        )
-        .catch(() => {});
+    sendDeviceHello();
 }
 
 function sweepStaleTransfers() {

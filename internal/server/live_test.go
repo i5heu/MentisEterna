@@ -29,6 +29,11 @@ func (g stubTitleGenerator) GenerateTitle(_ string) (string, error) {
 
 func newLiveTestHTTPServer(t *testing.T, s *Server) (*httptest.Server, string) {
 	t.Helper()
+	// M-5/M-6: bypass device.hello PoP for existing tests that use
+	// hardcoded non-fingerprint device ids. PoP-specific tests must opt out.
+	if s.liveHub != nil {
+		s.liveHub.testDisableDeviceHelloPoP = true
+	}
 	mux := http.NewServeMux()
 	protected := func(h http.HandlerFunc) http.Handler {
 		return s.requireAuth(h)

@@ -160,7 +160,8 @@ func TestValidateSessionInvalid(t *testing.T) {
 func TestValidateSessionExpired(t *testing.T) {
 	d := openTestDB(t)
 	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES ('exp-tok', 'admin', ?)`, past); err != nil {
+	// L-4: only SHA-256 digests are stored — INSERT the hash, not the raw token.
+	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES (?, 'admin', ?)`, hashSessionToken("exp-tok"), past); err != nil {
 		t.Fatalf("insert expired session: %v", err)
 	}
 	_, err := d.ValidateSession("exp-tok")
@@ -172,13 +173,14 @@ func TestValidateSessionExpired(t *testing.T) {
 func TestValidateSessionExpiredCleansUp(t *testing.T) {
 	d := openTestDB(t)
 	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES ('cleanup-tok', 'admin', ?)`, past); err != nil {
+	tokenHash := hashSessionToken("cleanup-tok")
+	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES (?, 'admin', ?)`, tokenHash, past); err != nil {
 		t.Fatalf("insert expired session: %v", err)
 	}
 	_, _ = d.ValidateSession("cleanup-tok")
 
 	var count int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM sessions WHERE token = 'cleanup-tok'`).Scan(&count); err != nil {
+	if err := d.QueryRow(`SELECT COUNT(*) FROM sessions WHERE token = ?`, tokenHash).Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if count != 0 {
@@ -186,7 +188,11 @@ func TestValidateSessionExpiredCleansUp(t *testing.T) {
 	}
 }
 
-func TestCheckPasswordUpgradesLegacySHA512Hash(t *testing.T) {
+// TestCheckPasswordRejectsLegacySHA512Hash pins L-5/L-16: legacy unsalted
+// SHA-512 hashes are no longer accepted at login. The previous in-place
+// upgrade path meant a stolen DB remained exploitable until the owner
+// happened to log in; boot now refuses while a legacy hash exists.
+func TestCheckPasswordRejectsLegacySHA512Hash(t *testing.T) {
 	d := openTestDB(t)
 	legacySum := sha512.Sum512([]byte("legacy-pass"))
 	legacyHash := fmt.Sprintf("%x", legacySum)
@@ -195,19 +201,20 @@ func TestCheckPasswordUpgradesLegacySHA512Hash(t *testing.T) {
 	}
 
 	ok, err := d.CheckPassword("admin", "legacy-pass")
-	if err != nil {
-		t.Fatalf("CheckPassword: %v", err)
+	if err == nil {
+		t.Fatal("expected error for legacy SHA-512 hash")
 	}
-	if !ok {
-		t.Fatal("expected legacy password to validate")
+	if ok {
+		t.Fatal("legacy password must not validate")
 	}
 
+	// The stored hash must be unchanged — no silent upgrade path exists.
 	var stored string
 	if err := d.QueryRow(`SELECT password_hash FROM auth WHERE username = 'admin'`).Scan(&stored); err != nil {
-		t.Fatalf("read upgraded hash: %v", err)
+		t.Fatalf("read stored hash: %v", err)
 	}
-	if !strings.HasPrefix(stored, "$argon2id$") {
-		t.Fatalf("expected legacy hash to be upgraded, got %q", stored)
+	if stored != legacyHash {
+		t.Fatalf("expected legacy hash to be unchanged, got %q", stored)
 	}
 }
 

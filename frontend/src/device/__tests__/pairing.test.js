@@ -35,8 +35,11 @@ import { sendLiveMessage } from "../../liveEvents.js";
 // teleport.js subscribes to inbound frames through the bus at module load;
 // the mock keeps those subscriptions inert (no real connection exists in
 // the jest env) while capturing every outbound envelope.
+import { sendDeviceHello } from "../../liveEvents.js";
+
 jest.mock("../../liveEvents.js", () => ({
     sendLiveMessage: jest.fn(),
+    sendDeviceHello: jest.fn(),
     onDeviceMsg: jest.fn(() => () => {}),
     onDeviceStatus: jest.fn(() => () => {}),
 }));
@@ -129,11 +132,10 @@ describe("device pairing handshake", () => {
             request_id: requestId,
             accepted: true,
         });
-        expect(
-            sentMessages().some(
-                (m) => m.type === "device.hello" && m.device_id === requester.id,
-            ),
-        ).toBe(true);
+        // M-5/M-6: re-announce now goes through sendDeviceHello (which
+        // includes the PoP signature), not a raw device.hello via
+        // sendLiveMessage.
+        expect(sendDeviceHello).toHaveBeenCalled();
         // The emitted accept is self-consistent (id = fingerprint(pub), sig
         // verifies against its own pub).
         expect(localResponse.id).toBe(

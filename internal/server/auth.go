@@ -1,21 +1,18 @@
 package server
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
-	"math/big"
 	"net"
 	"net/http"
+	"os"
 	stdpath "path"
 	"strings"
 	"time"
 
 	"github.com/i5heu/MentisEterna/internal/db"
 )
-
-const pwChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 // authCookieName is the name of the cookie used for browser-based auth
 // (so that embedded resource requests like <img> can be authenticated).
@@ -55,10 +52,16 @@ func (s *Server) clearAuthCookie(w http.ResponseWriter) {
 }
 
 func initAdminPassword(d *db.DB) error {
-	if legacy, err := d.HasLegacyPasswordHash(); err == nil && legacy {
-		log.Printf("SECURITY WARNING: the database contains a legacy unsalted SHA-512 password hash " +
-			"(trivially crackable offline if the DB file leaks). Log in once to upgrade it in place, " +
-			"or replace the hash with a modern argon2id one.")
+	// L-5/L-16: legacy unsalted SHA-512 hashes are no longer accepted at
+	// login. Refuse to boot while one exists rather than letting the owner
+	// discover the lockout at first login — the fix is a deliberate password
+	// reset, not a silent surprise.
+	if legacy, err := d.HasLegacyPasswordHash(); err != nil {
+		return fmt.Errorf("auth: check legacy password hash: %w", err)
+	} else if legacy {
+		return fmt.Errorf("security: database contains a legacy unsalted SHA-512 password hash, " +
+			"which is no longer accepted (trivially crackable offline); " +
+			"set MENTIS_INITIAL_PASSWORD to reset the admin password and boot")
 	}
 	has, err := d.HasAdminPassword()
 	if err != nil {
@@ -68,30 +71,24 @@ func initAdminPassword(d *db.DB) error {
 		return nil
 	}
 
-	pw, err := generatePassword(100)
-	if err != nil {
-		return fmt.Errorf("auth: generate password: %w", err)
+	// §3.15: the initial admin password is never printed to stdout (container
+	// logs, journald, and log shippers are routinely broader-read than the
+	// host). The operator supplies it via MENTIS_INITIAL_PASSWORD; if unset,
+	// boot refuses with a clear instruction instead of minting a secret that
+	// lands in logs and cannot be rotated through the API.
+	pw := strings.TrimSpace(os.Getenv("MENTIS_INITIAL_PASSWORD"))
+	if pw == "" {
+		return fmt.Errorf("security: no admin password is set and MENTIS_INITIAL_PASSWORD is unset; " +
+			"set MENTIS_INITIAL_PASSWORD to choose the initial admin password (only read on first boot)")
+	}
+	if len(pw) < 12 {
+		return fmt.Errorf("security: MENTIS_INITIAL_PASSWORD must be at least 12 characters")
 	}
 	if err := d.SetAdminPassword(pw); err != nil {
 		return fmt.Errorf("auth: set admin password: %w", err)
 	}
-
-	fmt.Printf("\n*** Admin password (shown only once): %s ***\n\n", pw)
+	log.Printf("auth: initial admin password set from MENTIS_INITIAL_PASSWORD")
 	return nil
-}
-
-func generatePassword(n int) (string, error) {
-	alphabet := []byte(pwChars)
-	b := make([]byte, n)
-	max := big.NewInt(int64(len(alphabet)))
-	for i := range b {
-		idx, err := rand.Int(rand.Reader, max)
-		if err != nil {
-			return "", err
-		}
-		b[i] = alphabet[idx.Int64()]
-	}
-	return string(b), nil
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

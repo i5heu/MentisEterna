@@ -173,8 +173,14 @@ is the complete requirements document for it. The client side lives in
   ~115 s — so a flooding or wedged backend can never wedge the client.
 - The proxy relays agent requests as `req` frames; the client rebuilds them
   and runs them through the **regular `handleMCP` handler** — auth, body
-  limits, and tool dispatch are identical to the LAN endpoint. The proxy
-  must never learn `MCP_TOKEN`.
+  limits, and tool dispatch are identical to the LAN endpoint. **Trust boundary
+  (M-22):** the proxy relays the agent's `Authorization` header verbatim, so
+  it necessarily observes `MCP_TOKEN` (or a session token) in transit on every
+  relayed request. The proxy is a trusted boundary for credential
+  confidentiality — operate it yourself or with a trusted party, always use
+  TLS, and rotate `MCP_TOKEN` if proxy compromise is suspected. The tunnel
+  token itself is never derived from `MCP_TOKEN`, so a proxy compromise does
+  not yield tunnel access.
 - Tunnel state is reported in `/system/stats` under `mcp_tunnel`.
 - Frame/wire reference and proxy acceptance checklist: `docs/MCPProxy.md`.
 

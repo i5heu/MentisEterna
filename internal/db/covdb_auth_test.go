@@ -38,28 +38,39 @@ func TestCovDBCheckPasswordMalformedStoredHash(t *testing.T) {
 	}
 }
 
-func TestCovDBCheckPasswordLegacyWrongPasswordStaysLegacy(t *testing.T) {
+// TestCovDBCheckPasswordLegacyRejected pins L-5/L-16: legacy SHA-512 hashes
+// are rejected outright — there is no in-place upgrade path anymore.
+func TestCovDBCheckPasswordLegacyRejected(t *testing.T) {
 	d := openTestDB(t)
 	legacyHash := fmt.Sprintf("%x", sha512.Sum512([]byte("right")))
 	if _, err := d.Exec(`INSERT INTO auth (username, password_hash) VALUES ('legacy2', ?)`, legacyHash); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
 
-	ok, err := d.CheckPassword("legacy2", "wrong")
-	if err != nil {
-		t.Fatalf("CheckPassword: %v", err)
+	// Both correct and wrong passwords are rejected with an error.
+	ok, err := d.CheckPassword("legacy2", "right")
+	if err == nil {
+		t.Error("expected error for legacy hash with correct password")
 	}
 	if ok {
-		t.Error("expected wrong legacy password to be rejected")
+		t.Error("legacy hash must not validate with correct password")
 	}
 
-	// A failed legacy login must NOT trigger the in-place upgrade.
+	ok, err = d.CheckPassword("legacy2", "wrong")
+	if err == nil {
+		t.Error("expected error for legacy hash with wrong password")
+	}
+	if ok {
+		t.Error("legacy hash must not validate with wrong password")
+	}
+
+	// The stored hash must be unchanged.
 	var stored string
 	if err := d.QueryRow(`SELECT password_hash FROM auth WHERE username = 'legacy2'`).Scan(&stored); err != nil {
 		t.Fatalf("read stored hash: %v", err)
 	}
 	if stored != legacyHash {
-		t.Error("legacy hash was modified after a failed login")
+		t.Error("legacy hash was modified")
 	}
 }
 
@@ -70,7 +81,8 @@ func TestCovDBCheckPasswordLegacyWrongPasswordStaysLegacy(t *testing.T) {
 // parse error.
 func TestCovDBValidateSessionGarbageExpiry(t *testing.T) {
 	d := openTestDB(t)
-	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES ('bad-ts', 'admin', 'not-a-timestamp')`); err != nil {
+	tokenHash := hashSessionToken("bad-ts")
+	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES (?, 'admin', 'not-a-timestamp')`, tokenHash); err != nil {
 		t.Fatalf("insert session: %v", err)
 	}
 	username, err := d.ValidateSession("bad-ts")
@@ -79,7 +91,7 @@ func TestCovDBValidateSessionGarbageExpiry(t *testing.T) {
 	}
 	// The garbage row is cleaned up like any expired session.
 	var count int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM sessions WHERE token = 'bad-ts'`).Scan(&count); err != nil {
+	if err := d.QueryRow(`SELECT COUNT(*) FROM sessions WHERE token = ?`, tokenHash).Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if count != 0 {
@@ -98,7 +110,7 @@ func TestCovDBSessionExpiryBoundary(t *testing.T) {
 	d := openTestDB(t)
 	// A session expiring exactly now is already expired.
 	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES ('edge', 'admin', ?)`, now); err != nil {
+	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES (?, 'admin', ?)`, hashSessionToken("edge"), now); err != nil {
 		t.Fatalf("insert session: %v", err)
 	}
 	if _, err := d.ValidateSession("edge"); !errors.Is(err, ErrNotFound) {
@@ -107,7 +119,7 @@ func TestCovDBSessionExpiryBoundary(t *testing.T) {
 
 	// A session expiring in the future validates.
 	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
-	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES ('future', 'admin', ?)`, future); err != nil {
+	if _, err := d.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES (?, 'admin', ?)`, hashSessionToken("future"), future); err != nil {
 		t.Fatalf("insert session: %v", err)
 	}
 	username, err := d.ValidateSession("future")

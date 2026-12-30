@@ -18,8 +18,9 @@ func TestCovauthInitAdminPasswordReturnsErrors(t *testing.T) {
 			t.Fatalf("close db: %v", err)
 		}
 		err = initAdminPassword(d)
-		if err == nil || !strings.Contains(err.Error(), "auth: check admin password") {
-			t.Fatalf("initAdminPassword error = %v, want admin-password check error", err)
+		// HasLegacyPasswordHash runs first on a closed DB.
+		if err == nil || !strings.Contains(err.Error(), "auth: check legacy password hash") {
+			t.Fatalf("initAdminPassword error = %v, want legacy-hash check error", err)
 		}
 	})
 
@@ -29,6 +30,7 @@ func TestCovauthInitAdminPasswordReturnsErrors(t *testing.T) {
 			t.Fatalf("open db: %v", err)
 		}
 		defer func() { _ = d.Close() }()
+		t.Setenv("MENTIS_INITIAL_PASSWORD", "test-initial-password-123")
 		if _, err := d.Exec(`CREATE TRIGGER covauth_fail_auth BEFORE INSERT ON auth
 			BEGIN SELECT RAISE(ABORT, 'covauth: auth insert refused'); END`); err != nil {
 			t.Fatalf("create trigger: %v", err)

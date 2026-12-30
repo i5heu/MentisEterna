@@ -18,13 +18,14 @@ func TestCovauthInitAdminPasswordGeneratesOnce(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
+	t.Setenv("MENTIS_INITIAL_PASSWORD", "test-initial-password-123")
 
 	has, err := d.HasAdminPassword()
 	if err != nil || has {
 		t.Fatalf("fresh db must have no admin password: has=%v err=%v", has, err)
 	}
 
-	// First call generates + stores a password.
+	// First call stores the password from MENTIS_INITIAL_PASSWORD (§3.15).
 	if err := initAdminPassword(d); err != nil {
 		t.Fatalf("initAdminPassword: %v", err)
 	}

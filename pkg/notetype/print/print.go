@@ -244,7 +244,7 @@ func (p *PrintPlugin) printTarget(ctx context.Context, db *sql.DB, params json.R
 	}
 
 	// Build the receipt buffer based on note type.
-	buf, preview, err := formatNote(db, noteType, pr.TargetNoteID, title)
+	buf, preview, err := formatNote(ctx, db, noteType, pr.TargetNoteID, title)
 	if err != nil {
 		return nil, fmt.Errorf("print: format %s note %d: %w", noteType, pr.TargetNoteID, err)
 	}
@@ -270,22 +270,22 @@ func (p *PrintPlugin) printTarget(ctx context.Context, db *sql.DB, params json.R
 
 // formatNote builds an ESC/POS buffer for the given note type.
 // Returns the buffer, a plain-text preview, and any error.
-func formatNote(db *sql.DB, noteType string, noteID int64, title string) (*printer.Buf, string, error) {
+func formatNote(ctx context.Context, db *sql.DB, noteType string, noteID int64, title string) (*printer.Buf, string, error) {
 	switch noteType {
 	case "recipe":
-		return formatRecipeForPrint(db, noteID, title)
+		return formatRecipeForPrint(ctx, db, noteID, title)
 	default:
 		// Fetch latest body for generic note types.
 		var body string
-		_ = db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
-		return formatGenericForPrint(db, title, body)
+		_ = db.QueryRowContext(ctx, `SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
+		return formatGenericForPrint(ctx, db, title, body)
 	}
 }
 
 // formatRecipeForPrint loads a recipe's config and formats it.
-func formatRecipeForPrint(db *sql.DB, noteID int64, title string) (*printer.Buf, string, error) {
+func formatRecipeForPrint(ctx context.Context, db *sql.DB, noteID int64, title string) (*printer.Buf, string, error) {
 	plugin := &recipe.RecipePlugin{}
-	config, err := plugin.LoadConfig(context.Background(), db, 0, noteID)
+	config, err := plugin.LoadConfig(ctx, db, 0, noteID)
 	if err != nil {
 		return nil, "", fmt.Errorf("load recipe config: %w", err)
 	}
@@ -299,10 +299,10 @@ func formatRecipeForPrint(db *sql.DB, noteID int64, title string) (*printer.Buf,
 
 	// Fetch latest body.
 	var body string
-	_ = db.QueryRow(`SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
+	_ = db.QueryRowContext(ctx, `SELECT body FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT 1`, noteID).Scan(&body)
 
 	buf := recipe.FormatRecipeReceiptWithImages(payload, title, body, func(b *printer.Buf, fileID int64) error {
-		return recipe.PrintNoteImage(context.Background(), b, db, fileID)
+		return recipe.PrintNoteImage(ctx, b, db, fileID)
 	})
 	preview := recipe.RecipeTextPrint(payload, title, body)
 	return buf, preview, nil
@@ -310,7 +310,7 @@ func formatRecipeForPrint(db *sql.DB, noteID int64, title string) (*printer.Buf,
 
 // formatGenericForPrint formats a simple fallback receipt for note types
 // without dedicated formatters.
-func formatGenericForPrint(db *sql.DB, title string, body string) (*printer.Buf, string, error) {
+func formatGenericForPrint(ctx context.Context, db *sql.DB, title string, body string) (*printer.Buf, string, error) {
 	w := 48
 	b := new(printer.Buf)
 	b.Init()
@@ -322,7 +322,7 @@ func formatGenericForPrint(db *sql.DB, title string, body string) (*printer.Buf,
 	b.HLine(w)
 	if strings.TrimSpace(body) != "" {
 		recipe.WriteMarkdownToReceipt(b, body, w-2, func(buf *printer.Buf, fileID int64) error {
-			return recipe.PrintNoteImage(context.Background(), buf, db, fileID)
+			return recipe.PrintNoteImage(ctx, buf, db, fileID)
 		})
 	} else {
 		b.Text("  (no content)\n")

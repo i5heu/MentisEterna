@@ -39,15 +39,24 @@ external agents and multiplexes their requests over that connection.
 | **Agent** | An external MCP client (e.g. Mistral Vibe) hitting the proxy's public MCP endpoint. |
 | **Frame** | One JSON text message on the tunnel WebSocket. |
 | **Tunnel token** | Secret authenticating the tunnel (`MCP_TUNNEL_TOKEN`, MentisEterna → proxy). Also configured on the binding. |
-| **MCP token** | Secret authenticating agents (`MCP_TOKEN`). Known **only** to agents and MentisEterna — never configured on the proxy. |
+| **MCP token** | Secret authenticating agents (`MCP_TOKEN`). Not configured on the proxy, but **observed by the proxy in transit** — see the trust boundary note below (M-22). |
 
 ## Security model
 
 1. **Two separated secrets.** The tunnel token proves MentisEterna's identity to
    the proxy. The MCP token proves an agent's identity to MentisEterna. The proxy
-   relays the `Authorization` header but MUST NOT need to know, store, or
-   validate the MCP token. Compromising the proxy must not grant app-level MCP
-   access (worst case: denial of the public endpoint).
+   relays the `Authorization` header but MUST NOT need to store or validate the
+   MCP token.
+   **Trust boundary (M-22):** because the proxy relays the `Authorization`
+   header verbatim (P2 below), it necessarily **observes** `MCP_TOKEN` (or a
+   session token) in transit on every relayed request. The proxy is therefore a
+   **trusted boundary for credential confidentiality**: a compromised proxy
+   yields the MCP token and thus authenticated task-note CRUD until the token
+   is rotated. Mitigations: operate the proxy yourself or with a trusted party,
+   always use TLS (section 3), and rotate `MCP_TOKEN` on any proxy suspicion.
+   The tunnel token is never derived from `MCP_TOKEN`, so proxy compromise does
+   not yield tunnel access — the two-secret separation still holds for the
+   tunnel credential itself.
 2. **Authoritative auth stays in MentisEterna.** Relayed requests are processed
    by the exact same handler that serves the LAN `/mcp` endpoint, including its
    `Authorization: Bearer` / cookie checks. Edge checks on the proxy are
@@ -107,7 +116,7 @@ that behaves like the streamable-http subset MentisEterna serves on the LAN:
 | # | Requirement |
 |---|---|
 | P1 | `POST {public_path}`: validate edge limits (P4–P6), then relay to the bound tunnel as a `req` frame (see below), wait for the matching `res` frame, and answer the agent with that status/Content-Type/body. |
-| P2 | Relayed request MUST carry the agent's `Authorization` header unchanged (and MAY carry `Content-Type`); MentisEterna does the real auth. The proxy itself MUST NOT require knowledge of the MCP token. |
+| P2 | Relayed request MUST carry the agent's `Authorization` header unchanged (and MAY carry `Content-Type`); MentisEterna does the real auth. The proxy itself MUST NOT require knowledge of the MCP token for validation. **Note (M-22):** relaying the header verbatim means the proxy observes the token value in transit — see the trust boundary note in the Security model above. |
 | P3 | `GET` / `DELETE` (and any other method) on `{public_path}` MUST be answered locally with `405` + `Allow: POST`. They are never relayed — MentisEterna's local endpoint answers 405 for them anyway. |
 | P4 | Request bodies larger than the binding's `max_body_bytes` (SHOULD default 1 MiB, matching MentisEterna's `max_json_body_bytes`) MUST be rejected with `413` before relaying. Hard cap 4 MiB regardless of configuration (frame limit, T8). |
 | P5 | The proxy MUST wait at most `request_timeout` for the `res` frame; default SHOULD be 120 s (MCP tool calls can trigger LLM/embedding work, and MentisEterna's own request budget is ~115 s, slightly below, so agents normally get the client's definitive 504 rather than a proxy-side timeout). On timeout, answer the agent with `502` (with a short JSON error body) and abandon the pending request id. A late `res` for an abandoned or unknown id MUST be discarded (log only). Client-sent `503` (overloaded) and `504` (backend timeout) statuses MUST pass through to the agent unchanged. |

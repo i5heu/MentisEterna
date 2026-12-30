@@ -2,6 +2,7 @@ package db
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -83,46 +84,38 @@ func (d *DB) NonAdminAccounts() ([]string, error) {
 }
 
 // CheckPassword returns true if plaintext matches the stored password hash for username.
-// Legacy SHA-512 hashes are upgraded in-place after a successful login.
-// Unknown usernames verify against a dummy hash so the timing side channel
-// does not enumerate valid usernames.
+// Legacy SHA-512 hashes are rejected (L-5/L-16) — the admin password must be
+// reset via SetAdminPassword. Unknown usernames verify against a dummy hash so
+// the timing side channel does not enumerate valid usernames.
 func (d *DB) CheckPassword(username, plaintext string) (bool, error) {
 	var stored string
 	err := d.QueryRow(`SELECT password_hash FROM auth WHERE username = ?`, username).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		if h := dummyPasswordHash(); h != "" {
-			_, _, _ = verifyPasswordHash(h, plaintext)
+			_, _ = verifyPasswordHash(h, plaintext)
 		}
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	ok, legacy, err := verifyPasswordHash(stored, plaintext)
-	if err != nil {
-		return false, err
-	}
-	if ok && legacy {
-		if err := d.rehashPassword(username, plaintext); err != nil {
-			return false, err
-		}
-	}
-	return ok, nil
+	return verifyPasswordHash(stored, plaintext)
 }
 
-func (d *DB) rehashPassword(username, plaintext string) error {
-	hash, err := hashPassword(plaintext)
-	if err != nil {
-		return fmt.Errorf("rehash password: %w", err)
-	}
-	_, err = d.Exec(`UPDATE auth SET password_hash = ? WHERE username = ?`, hash, username)
-	return err
+// hashSessionToken returns the SHA-256 digest of a session token, hex-encoded.
+// Only the digest is stored in the sessions table (L-4): a database leak then
+// does not yield replayable bearer tokens — an attacker would need the
+// original token, which is never persisted.
+func hashSessionToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 // CreateSession generates a secure random token, persists a new session for the
 // user, and returns it with its expiry. Multiple concurrent sessions per user
 // are allowed (same user may be signed in on several devices at once); each
 // session is independent until it expires or is explicitly deleted.
+// Only the SHA-256 digest of the token is stored (L-4).
 func (d *DB) CreateSession(username string) (token string, expiresAt time.Time, err error) {
 	raw := make([]byte, 32)
 	if _, err = rand.Read(raw); err != nil {
@@ -133,7 +126,7 @@ func (d *DB) CreateSession(username string) (token string, expiresAt time.Time, 
 
 	if _, err = d.Exec(
 		`INSERT INTO sessions (token, username, expires_at) VALUES (?, ?, ?)`,
-		token, username, expiresAt.Format(time.RFC3339),
+		hashSessionToken(token), username, expiresAt.Format(time.RFC3339),
 	); err != nil {
 		return "", time.Time{}, fmt.Errorf("insert session: %w", err)
 	}
@@ -141,7 +134,7 @@ func (d *DB) CreateSession(username string) (token string, expiresAt time.Time, 
 }
 
 func (d *DB) DeleteSession(token string) error {
-	res, err := d.Exec(`DELETE FROM sessions WHERE token = ?`, token)
+	res, err := d.Exec(`DELETE FROM sessions WHERE token = ?`, hashSessionToken(token))
 	if err != nil {
 		return fmt.Errorf("delete session: %w", err)
 	}
@@ -176,10 +169,12 @@ func (d *DB) GetUsernameByID(id int64) (string, error) {
 }
 
 // ValidateSession looks up the token and returns the username if it is valid and not expired.
+// The token is hashed (SHA-256) before lookup — only digests are stored (L-4).
 func (d *DB) ValidateSession(token string) (username string, err error) {
+	tokenHash := hashSessionToken(token)
 	var expiresAt string
 	err = d.QueryRow(
-		`SELECT username, expires_at FROM sessions WHERE token = ?`, token,
+		`SELECT username, expires_at FROM sessions WHERE token = ?`, tokenHash,
 	).Scan(&username, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
@@ -194,7 +189,7 @@ func (d *DB) ValidateSession(token string) (username string, err error) {
 	}
 	if time.Now().UTC().After(exp) {
 		// Clean up expired token opportunistically.
-		_, _ = d.Exec(`DELETE FROM sessions WHERE token = ?`, token)
+		_, _ = d.Exec(`DELETE FROM sessions WHERE token = ?`, tokenHash)
 		return "", ErrNotFound
 	}
 	return username, nil

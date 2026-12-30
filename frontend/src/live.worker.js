@@ -127,7 +127,9 @@ function openLiveSocket() {
                     }),
                 );
             }
-            post("ready", { seq, synced });
+            // M-5/M-6: forward the device.hello PoP nonce to the page.
+            const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
+            post("ready", { seq, synced, nonce });
             return;
         }
         if (payload.type === "live.resync") {

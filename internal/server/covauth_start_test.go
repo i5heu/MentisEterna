@@ -83,6 +83,11 @@ func covauthAwaitListener(t *testing.T, addr string) {
 // runs the probe, then cancels and asserts a clean shutdown.
 func covauthRunServer(t *testing.T, s *Server, addr string, probe func(baseURL string)) {
 	t.Helper()
+	// §3.15: Start calls initAdminPassword, which requires
+	// MENTIS_INITIAL_PASSWORD when no password is set. Tests that set a
+	// password via SetAdminPassword before Start are unaffected (the env var
+	// is only read when no password exists).
+	t.Setenv("MENTIS_INITIAL_PASSWORD", "covauth-test-password-123")
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() { errCh <- s.Start(ctx) }()

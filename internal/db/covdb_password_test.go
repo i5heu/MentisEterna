@@ -27,13 +27,13 @@ func TestCovDBHashPasswordFormatAndUniqueness(t *testing.T) {
 		t.Error("expected distinct salts for identical plaintexts")
 	}
 
-	ok, legacy, err := verifyPasswordHash(h1, "secret")
-	if err != nil || !ok || legacy {
-		t.Errorf("verifyPasswordHash(correct) = (%v, %v, %v), want (true, false, nil)", ok, legacy, err)
+	ok, err := verifyPasswordHash(h1, "secret")
+	if err != nil || !ok {
+		t.Errorf("verifyPasswordHash(correct) = (%v, %v), want (true, nil)", ok, err)
 	}
-	ok, legacy, err = verifyPasswordHash(h1, "wrong")
-	if err != nil || ok || legacy {
-		t.Errorf("verifyPasswordHash(wrong) = (%v, %v, %v), want (false, false, nil)", ok, legacy, err)
+	ok, err = verifyPasswordHash(h1, "wrong")
+	if err != nil || ok {
+		t.Errorf("verifyPasswordHash(wrong) = (%v, %v), want (false, nil)", ok, err)
 	}
 }
 
@@ -53,13 +53,13 @@ func covdbCraftArgon2Hash(t *testing.T, plaintext string, memory, iterations uin
 func TestCovDBVerifyPasswordHashCustomParams(t *testing.T) {
 	stored := covdbCraftArgon2Hash(t, "pw", 8, 1, 1)
 
-	ok, legacy, err := verifyPasswordHash(stored, "pw")
-	if err != nil || !ok || legacy {
-		t.Errorf("verify = (%v, %v, %v), want (true, false, nil)", ok, legacy, err)
+	ok, err := verifyPasswordHash(stored, "pw")
+	if err != nil || !ok {
+		t.Errorf("verify = (%v, %v), want (true, nil)", ok, err)
 	}
-	ok, legacy, err = verifyPasswordHash(stored, "nope")
-	if err != nil || ok || legacy {
-		t.Errorf("verify wrong = (%v, %v, %v), want (false, false, nil)", ok, legacy, err)
+	ok, err = verifyPasswordHash(stored, "nope")
+	if err != nil || ok {
+		t.Errorf("verify wrong = (%v, %v), want (false, nil)", ok, err)
 	}
 
 	// Tampering with the encoded hash must fail verification, not error.
@@ -70,7 +70,7 @@ func TestCovDBVerifyPasswordHashCustomParams(t *testing.T) {
 	}
 	raw[0] ^= 0xFF
 	parts[5] = base64.RawStdEncoding.EncodeToString(raw)
-	ok, _, err = verifyPasswordHash(strings.Join(parts, "$"), "pw")
+	ok, err = verifyPasswordHash(strings.Join(parts, "$"), "pw")
 	if err != nil {
 		t.Fatalf("verify tampered: %v", err)
 	}
@@ -103,27 +103,38 @@ func TestCovDBVerifyPasswordHashMalformed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ok, legacy, err := verifyPasswordHash(tc.stored, "pw")
+			ok, err := verifyPasswordHash(tc.stored, "pw")
 			if err == nil {
 				t.Errorf("expected error for %q", tc.stored)
 			}
-			if ok || legacy {
-				t.Errorf("ok=%v legacy=%v, want both false on error", ok, legacy)
+			if ok {
+				t.Errorf("ok=%v, want false on error", ok)
 			}
 		})
 	}
 }
 
-func TestCovDBVerifyPasswordHashLegacy(t *testing.T) {
+// TestCovDBVerifyPasswordHashLegacyRejected pins L-5/L-16: legacy unsalted
+// SHA-512 hashes are no longer accepted — they are trivially crackable
+// offline, and the previous in-place-upgrade path meant a stolen DB remained
+// exploitable until the owner happened to log in.
+func TestCovDBVerifyPasswordHashLegacyRejected(t *testing.T) {
 	stored := fmt.Sprintf("%x", sha512.Sum512([]byte("legacy-pw")))
 
-	ok, legacy, err := verifyPasswordHash(stored, "legacy-pw")
-	if err != nil || !ok || !legacy {
-		t.Errorf("legacy correct = (%v, %v, %v), want (true, true, nil)", ok, legacy, err)
+	ok, err := verifyPasswordHash(stored, "legacy-pw")
+	if err == nil {
+		t.Error("legacy SHA-512 hash must be rejected with an error")
 	}
-	ok, legacy, err = verifyPasswordHash(stored, "other")
-	if err != nil || ok || !legacy {
-		t.Errorf("legacy wrong = (%v, %v, %v), want (false, true, nil)", ok, legacy, err)
+	if ok {
+		t.Error("legacy SHA-512 hash must not verify, even with the correct password")
+	}
+
+	ok, err = verifyPasswordHash(stored, "other")
+	if err == nil {
+		t.Error("legacy SHA-512 hash must be rejected with an error (wrong password)")
+	}
+	if ok {
+		t.Error("legacy SHA-512 hash must not verify with wrong password")
 	}
 }
 

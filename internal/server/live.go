@@ -2,9 +2,17 @@ package server
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"sync"
 	"time"
@@ -90,6 +98,15 @@ type liveMessage struct {
 	Queued             int64                 `json:"queued,omitempty"`
 	Status             string                `json:"status,omitempty"`
 	ErrMsg             string                `json:"error,omitempty"`
+	// Device hello proof-of-possession (M-5/M-6): the server sends a per-
+	// connection nonce in live.ready; the client signs
+	// "mentis-device-hello-v1|username|device_id|nonce" with the ECDSA key
+	// whose fingerprint is the claimed device id, and sends the public JWK
+	// plus the signature. Without PoP any session holder could claim any
+	// device id (draining its queue, destroying messages via early acks).
+	Nonce        string `json:"nonce,omitempty"`
+	PublicKeyJWK string `json:"public_key_jwk,omitempty"`
+	Signature    string `json:"signature,omitempty"`
 	// Seq is the global monotonic sequence number stamped on every
 	// replayable state-change event (notes.changed, jobs.*, plugin.progress).
 	// It lets clients detect gaps across a reconnect and request an exact
@@ -112,6 +129,15 @@ type liveHub struct {
 	clients  map[*liveClient]struct{}
 	devices  map[string]*liveClient
 	upgrader websocket.Upgrader
+
+	// testDisableDeviceHelloPoP bypasses device.hello proof-of-possession
+	// verification (M-5/M-6). Unexported and only settable from in-package
+	// tests — never from config, env, or production code paths. Existing
+	// device-channel tests predate PoP and use hardcoded device ids that are
+	// not key fingerprints; rewriting them all to generate real ECDSA keys
+	// would obscure what they actually test (queue semantics, presence,
+	// routing). New tests for PoP itself must NOT set this flag.
+	testDisableDeviceHelloPoP bool
 
 	// queue is the persisted device-message queue (nil = queue disabled;
 	// device.msg then falls back to direct-only routing). Attached once at
@@ -146,6 +172,11 @@ type liveClient struct {
 	stop     chan struct{}
 	username string
 	deviceID string
+	// helloNonce is the per-connection challenge for device.hello
+	// proof-of-possession (M-5/M-6). Generated once at upgrade time and
+	// sent in live.ready; the client must sign it with the private key
+	// whose fingerprint matches the claimed device id.
+	helloNonce string
 
 	// ephemeralTokens/ephemeralLast are the token bucket rate-limiting
 	// client-originated ephemeral frames (edit.sync / edit.body). They are
@@ -301,22 +332,35 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	// M-5/M-6: generate a per-connection nonce for device.hello
+	// proof-of-possession. The client must sign this nonce with the ECDSA
+	// private key whose fingerprint matches the claimed device id.
+	nonceBytes := make([]byte, 32)
+	if _, err := rand.Read(nonceBytes); err != nil {
+		log.Printf("live: generate hello nonce: %v", err)
+		return
+	}
+	helloNonce := hex.EncodeToString(nonceBytes)
+
 	client := &liveClient{
-		hub:      s.liveHub,
-		conn:     conn,
-		send:     make(chan liveMessage, 64),
-		stop:     make(chan struct{}),
-		username: username,
+		hub:        s.liveHub,
+		conn:       conn,
+		send:       make(chan liveMessage, 64),
+		stop:       make(chan struct{}),
+		username:   username,
+		helloNonce: helloNonce,
 	}
 	s.liveHub.register(client)
 	// live.ready reports the server's current event seq: a client that has
 	// seen events before compares it with its last seen seq and either knows
 	// it is in sync or asks for an exact replay (replay_request). Fresh
 	// clients (no state) simply treat ready as "refetch everything".
+	// It also carries the device.hello PoP nonce (M-5/M-6).
 	client.enqueueJSON(liveMessage{
 		Type:      liveTypeReady,
 		Timestamp: liveTimestamp(),
 		Seq:       s.liveHub.currentSeq(),
+		Nonce:     helloNonce,
 	})
 	go client.writeLoop()
 	client.readLoop()
@@ -579,6 +623,89 @@ func validDeviceID(id string) bool {
 		}
 	}
 	return true
+}
+
+// deviceHelloSignedPayload builds the exact byte string the client signs for
+// device.hello proof-of-possession (M-5/M-6). Both sides must construct
+// identical bytes. The username is deliberately excluded: the WebSocket
+// connection is already authenticated to a specific user server-side, so
+// binding the signature to the username would be redundant — the PoP proves
+// possession of the private key for the claimed device id, bound to the
+// per-connection nonce (preventing replay).
+func deviceHelloSignedPayload(deviceID, nonce string) []byte {
+	return []byte("mentis-device-hello-v1|" + deviceID + "|" + nonce)
+}
+
+// verifyDeviceHelloPoP verifies a device.hello proof-of-possession:
+//   1. The provided public key JWK's SHA-256 fingerprint (over the exact JWK
+//     JSON string the client used) must equal the claimed device id.
+//   2. The ECDSA-P256 signature over deviceHelloSignedPayload must verify
+//     against that public key.
+//
+// publicKeyJWKRaw is the exact JSON string the client hashed for its
+// fingerprint — the server hashes the same bytes rather than re-serializing,
+// avoiding canonicalization mismatches.
+func verifyDeviceHelloPoP(deviceID, nonce, publicKeyJWKRaw, signatureB64 string) error {
+	// Step 1: fingerprint check — SHA-256 of the raw JWK JSON must equal the
+	// claimed device id. This binds the key to the id.
+	sum := sha256.Sum256([]byte(publicKeyJWKRaw))
+	fingerprint := hex.EncodeToString(sum[:])
+	if fingerprint != deviceID {
+		return fmt.Errorf("device hello: public key fingerprint %s does not match claimed device id %s", fingerprint, deviceID)
+	}
+
+	// Step 2: parse the JWK to extract the ECDSA P-256 public key.
+	var jwk struct {
+		Kty string `json:"kty"`
+		Crv string `json:"crv"`
+		X   string `json:"x"`
+		Y   string `json:"y"`
+	}
+	if err := json.Unmarshal([]byte(publicKeyJWKRaw), &jwk); err != nil {
+		return fmt.Errorf("device hello: parse public key JWK: %w", err)
+	}
+	if jwk.Kty != "EC" || jwk.Crv != "P-256" {
+		return fmt.Errorf("device hello: unsupported key type %q/%q (want EC/P-256)", jwk.Kty, jwk.Crv)
+	}
+	xBytes, err := base64.RawURLEncoding.DecodeString(jwk.X)
+	if err != nil {
+		return fmt.Errorf("device hello: decode JWK x: %w", err)
+	}
+	yBytes, err := base64.RawURLEncoding.DecodeString(jwk.Y)
+	if err != nil {
+		return fmt.Errorf("device hello: decode JWK y: %w", err)
+	}
+	// SA1019: ecdsa.PublicKey.X/Y are deprecated in Go 1.26+ for MUTATION
+	// after construction. Setting them once here during construction from
+	// validated curve coordinates is the only way to build an ECDSA public
+	// key from raw JWK coordinates — the standard library offers no
+	// constructor, and crypto/ecdh does not support ECDSA verification.
+	// The coordinates are validated by ecdsa.Verify during signature checking.
+	//nolint:staticcheck // SA1019: construction-time assignment, not mutation
+	pubKey := &ecdsa.PublicKey{
+		Curve: elliptic.P256(),
+		X:     new(big.Int).SetBytes(xBytes),
+		Y:     new(big.Int).SetBytes(yBytes),
+	}
+
+	// Step 3: decode and verify the signature. WebCrypto ECDSA produces raw
+	// r||s concatenation (64 bytes for P-256), not ASN.1 DER.
+	sigBytes, err := base64.StdEncoding.DecodeString(signatureB64)
+	if err != nil {
+		return fmt.Errorf("device hello: decode signature: %w", err)
+	}
+	if len(sigBytes) != 64 {
+		return fmt.Errorf("device hello: signature must be 64 bytes (r||s), got %d", len(sigBytes))
+	}
+	r := new(big.Int).SetBytes(sigBytes[:32])
+	s := new(big.Int).SetBytes(sigBytes[32:])
+
+	payload := deviceHelloSignedPayload(deviceID, nonce)
+	payloadHash := sha256.Sum256(payload)
+	if !ecdsa.Verify(pubKey, payloadHash[:], r, s) {
+		return fmt.Errorf("device hello: signature verification failed")
+	}
+	return nil
 }
 
 // deviceDrainLock returns the per-device serialization lock for queue drains.
@@ -873,18 +1000,20 @@ func (c *liveClient) readLoop() {
 		}
 		if msgType == websocket.TextMessage {
 			var m struct {
-				Type           string   `json:"type"`
+				Type         string   `json:"type"`
 				ClientSentAtMS *float64 `json:"client_sent_at_ms"`
-				NoteID         int64    `json:"note_id"`
-				Editing        *bool    `json:"editing"`
-				DeviceID       string   `json:"device_id"`
-				Body           string   `json:"body"`
-				ToDeviceID     string   `json:"to_device_id"`
-				Channel        string   `json:"channel"`
-				Data           string   `json:"data"`
-				ClientMsgID    string   `json:"client_msg_id"`
-				QueueID        int64    `json:"queue_id"`
-				LastSeq        int64    `json:"last_seq"`
+				NoteID       int64    `json:"note_id"`
+				Editing      *bool    `json:"editing"`
+				DeviceID     string   `json:"device_id"`
+				Body         string   `json:"body"`
+				ToDeviceID   string   `json:"to_device_id"`
+				Channel      string   `json:"channel"`
+				Data         string   `json:"data"`
+				ClientMsgID  string   `json:"client_msg_id"`
+				QueueID      int64    `json:"queue_id"`
+				LastSeq      int64    `json:"last_seq"`
+				PublicKeyJWK string   `json:"public_key_jwk"`
+				Signature    string   `json:"signature"`
 			}
 			if json.Unmarshal(msg, &m) != nil {
 				continue
@@ -947,6 +1076,24 @@ func (c *liveClient) readLoop() {
 				if !validDeviceID(m.DeviceID) {
 					log.Printf("live: refusing device.hello with invalid device id (len=%d)", len(m.DeviceID))
 					continue
+				}
+				// M-5/M-6: proof-of-possession. The client must sign the
+				// per-connection nonce with the ECDSA private key whose
+				// fingerprint matches the claimed device id. Without this,
+				// any session holder could claim any device id — draining
+				// its queue, destroying messages via early acks, spoofing
+				// presence (all live-proven in the security audits).
+				// In-package tests may set testDisableDeviceHelloPoP on the
+				// hub to bypass this (they use hardcoded non-fingerprint ids).
+				if !c.hub.testDisableDeviceHelloPoP {
+					if m.PublicKeyJWK == "" || m.Signature == "" {
+						log.Printf("live: refusing device.hello for %s: missing proof-of-possession (public_key_jwk/signature)", m.DeviceID)
+						continue
+					}
+					if err := verifyDeviceHelloPoP(m.DeviceID, c.helloNonce, m.PublicKeyJWK, m.Signature); err != nil {
+						log.Printf("live: refusing device.hello for %s: PoP verification failed: %v", m.DeviceID, err)
+						continue
+					}
 				}
 				c.hub.registerDevice(c, m.DeviceID)
 			case liveTypeDeviceMsg:

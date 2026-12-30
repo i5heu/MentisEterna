@@ -18,14 +18,14 @@ func TestCovmediaBuildEndpointsValidationErrors(t *testing.T) {
 	}{
 		{
 			name:    "empty id",
-			defs:    []config.MediaEndpointConfig{{ID: "", Bucket: "b", Endpoint: "e"}},
+			defs:    []config.MediaEndpointConfig{{ID: "", Bucket: "b", Endpoint: "https://e.example.com"}},
 			wantErr: "id is required",
 		},
 		{
 			name: "duplicate id",
 			defs: []config.MediaEndpointConfig{
-				{ID: "dup", Bucket: "b", Endpoint: "e"},
-				{ID: "dup", Bucket: "b2", Endpoint: "e2"},
+				{ID: "dup", Bucket: "b", Endpoint: "https://e.example.com"},
+				{ID: "dup", Bucket: "b2", Endpoint: "https://e2.example.com"},
 			},
 			env: map[string]string{
 				"MEDIA_S3_DUP_ACCESS_KEY_ID":     "ak",
@@ -35,7 +35,7 @@ func TestCovmediaBuildEndpointsValidationErrors(t *testing.T) {
 		},
 		{
 			name:    "missing bucket",
-			defs:    []config.MediaEndpointConfig{{ID: "ep", Bucket: "", Endpoint: "e"}},
+			defs:    []config.MediaEndpointConfig{{ID: "ep", Bucket: "", Endpoint: "https://e.example.com"}},
 			wantErr: "bucket is required",
 		},
 		{
@@ -45,16 +45,34 @@ func TestCovmediaBuildEndpointsValidationErrors(t *testing.T) {
 		},
 		{
 			name:    "missing access key env",
-			defs:    []config.MediaEndpointConfig{{ID: "ep", Bucket: "b", Endpoint: "e"}},
+			defs:    []config.MediaEndpointConfig{{ID: "ep", Bucket: "b", Endpoint: "https://e.example.com"}},
 			wantErr: "MEDIA_S3_EP_ACCESS_KEY_ID is required",
 		},
 		{
 			name: "missing secret env",
-			defs: []config.MediaEndpointConfig{{ID: "ep", Bucket: "b", Endpoint: "e"}},
+			defs: []config.MediaEndpointConfig{{ID: "ep", Bucket: "b", Endpoint: "https://e.example.com"}},
 			env: map[string]string{
 				"MEDIA_S3_EP_ACCESS_KEY_ID": "ak",
 			},
 			wantErr: "MEDIA_S3_EP_SECRET_ACCESS_KEY is required",
+		},
+		{
+			name:    "plaintext http non-loopback (L-19)",
+			defs:    []config.MediaEndpointConfig{{ID: "ep", Bucket: "b", Endpoint: "http://s3.example.com"}},
+			env: map[string]string{
+				"MEDIA_S3_EP_ACCESS_KEY_ID":     "ak",
+				"MEDIA_S3_EP_SECRET_ACCESS_KEY": "sk",
+			},
+			wantErr: "plaintext http",
+		},
+		{
+			name:    "loopback http allowed (L-19 opt-out)",
+			defs:    []config.MediaEndpointConfig{{ID: "ep", Bucket: "b", Endpoint: "http://127.0.0.1:9000"}},
+			env: map[string]string{
+				"MEDIA_S3_EP_ACCESS_KEY_ID":     "ak",
+				"MEDIA_S3_EP_SECRET_ACCESS_KEY": "sk",
+			},
+			wantErr: "", // must NOT error
 		},
 	}
 	for _, tt := range tests {
@@ -66,6 +84,12 @@ func TestCovmediaBuildEndpointsValidationErrors(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			_, err := BuildEndpoints()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Errorf("err = %v, want no error", err)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("err = %v, want containing %q", err, tt.wantErr)
 			}

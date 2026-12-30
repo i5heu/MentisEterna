@@ -12,45 +12,6 @@ import (
 	"github.com/i5heu/MentisEterna/internal/db"
 )
 
-func TestGeneratePasswordLength(t *testing.T) {
-	for _, n := range []int{1, 10, 100} {
-		pw, err := generatePassword(n)
-		if err != nil {
-			t.Fatalf("generatePassword(%d): %v", n, err)
-		}
-		if len(pw) != n {
-			t.Errorf("generatePassword(%d) returned %d chars", n, len(pw))
-		}
-	}
-}
-
-func TestGeneratePasswordChars(t *testing.T) {
-	pw, err := generatePassword(200)
-	if err != nil {
-		t.Fatalf("generatePassword: %v", err)
-	}
-	alphabet := pwChars
-	for _, c := range pw {
-		if !strings.ContainsRune(alphabet, c) {
-			t.Errorf("invalid char %q in generated password", c)
-		}
-	}
-}
-
-func TestGeneratePasswordUnique(t *testing.T) {
-	p1, err := generatePassword(32)
-	if err != nil {
-		t.Fatalf("generatePassword 1: %v", err)
-	}
-	p2, err := generatePassword(32)
-	if err != nil {
-		t.Fatalf("generatePassword 2: %v", err)
-	}
-	if p1 == p2 {
-		t.Error("expected different passwords on consecutive calls")
-	}
-}
-
 func TestIsAPIPath(t *testing.T) {
 	cases := []struct {
 		path string

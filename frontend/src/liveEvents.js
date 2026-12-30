@@ -23,6 +23,44 @@
 
 import { ref } from "vue";
 import { getOrCreateDevice } from "./device/store.js";
+import { signDeviceHello } from "./device/crypto.js";
+
+// ---------------------------------------------------------------------------
+// Device hello proof-of-possession (M-5/M-6)
+// ---------------------------------------------------------------------------
+
+// The server sends a per-connection nonce in live.ready. The device.hello
+// must be sent AFTER the nonce arrives (not on socket connect) so it can
+// carry a valid proof-of-possession signature.
+let currentHelloNonce = "";
+
+/**
+ * Send device.hello with proof-of-possession (M-5/M-6). Signs the server's
+ * per-connection nonce with this device's ECDSA private key and includes the
+ * public key JWK + signature. The server verifies that the public key's
+ * SHA-256 fingerprint matches the claimed device id and that the signature
+ * is valid — preventing any session holder from claiming another device's id.
+ */
+export async function sendDeviceHello() {
+    if (!currentHelloNonce) return; // nonce not yet received; will retry on live.ready
+    try {
+        const me = await getOrCreateDevice();
+        const pop = await signDeviceHello(
+            me.privateKeyJwk,
+            me.publicKeyJwk,
+            me.id,
+            currentHelloNonce,
+        );
+        sendLiveMessage({
+            type: "device.hello",
+            device_id: me.id,
+            public_key_jwk: pop.publicKeyJwk,
+            signature: pop.signature,
+        });
+    } catch {
+        // Best-effort: presence/queue-drain will retry on next connect.
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Connection status (module-level refs so every view shares one truth)
@@ -217,23 +255,23 @@ function processInbound(payload) {
 
 function processReady(detail) {
     const seq = typeof detail?.seq === "number" ? detail.seq : 0;
+    // M-5/M-6: store the PoP nonce and send device.hello with a valid
+    // signature. The hello must wait for live.ready (which carries the
+    // nonce) — sending it on socket connect would lack the challenge.
+    if (typeof detail?.nonce === "string" && detail.nonce) {
+        currentHelloNonce = detail.nonce;
+        sendDeviceHello();
+    }
     emit("live.ready", { type: "live.ready", seq, synced: !!detail?.synced });
 }
 
 function setStatus(connected, connecting) {
     liveConnected.value = connected;
     liveConnecting.value = connecting;
-    if (connected) {
-        // Keep the server's per-user device registry fresh on every
-        // (re)connect — presence and the offline queue drain depend on it.
-        getOrCreateDevice()
-            .then((me) =>
-                sendLiveMessage({ type: "device.hello", device_id: me.id }),
-            )
-            .catch(() => {});
-    } else {
+    if (!connected) {
         liveLatency.value = null;
         liveLatencyDetail.value = null;
+        currentHelloNonce = ""; // nonce is per-connection; clear on disconnect
     }
 }
 
@@ -399,7 +437,9 @@ function openLiveSocket() {
                     }),
                 );
             }
-            processReady({ seq, synced });
+            // M-5/M-6: forward the device.hello PoP nonce.
+            const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
+            processReady({ seq, synced, nonce });
             return;
         }
         if (payload.type === "live.resync") {

@@ -2,7 +2,6 @@ package db
 
 import (
 	"crypto/rand"
-	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
@@ -36,35 +35,38 @@ func hashPassword(plaintext string) (string, error) {
 	), nil
 }
 
-func verifyPasswordHash(stored, plaintext string) (bool, bool, error) {
+// verifyPasswordHash verifies a plaintext password against a stored argon2id
+// hash. Legacy unsalted SHA-512 hashes are no longer accepted (L-5/L-16): they
+// are trivially crackable offline, and the in-place upgrade path meant a
+// stolen DB remained exploitable until the owner happened to log in. Databases
+// still carrying a legacy hash must have the password reset via SetAdminPassword.
+func verifyPasswordHash(stored, plaintext string) (bool, error) {
 	if isLegacySHA512Hash(stored) {
-		sum := sha512.Sum512([]byte(plaintext))
-		legacy := fmt.Sprintf("%x", sum)
-		return subtle.ConstantTimeCompare([]byte(legacy), []byte(stored)) == 1, true, nil
+		return false, fmt.Errorf("legacy SHA-512 password hashes are no longer accepted; reset the admin password")
 	}
 	parts := strings.Split(stored, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
-		return false, false, fmt.Errorf("unsupported password hash format")
+		return false, fmt.Errorf("unsupported password hash format")
 	}
 	if parts[2] != "v=19" {
-		return false, false, fmt.Errorf("unsupported argon2 version %q", parts[2])
+		return false, fmt.Errorf("unsupported argon2 version %q", parts[2])
 	}
 
 	params, err := parseArgon2Params(parts[3])
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
 	if err != nil {
-		return false, false, fmt.Errorf("decode argon2 salt: %w", err)
+		return false, fmt.Errorf("decode argon2 salt: %w", err)
 	}
 	expected, err := base64.RawStdEncoding.DecodeString(parts[5])
 	if err != nil {
-		return false, false, fmt.Errorf("decode argon2 hash: %w", err)
+		return false, fmt.Errorf("decode argon2 hash: %w", err)
 	}
 	actual := argon2.IDKey([]byte(plaintext), salt, params.iterations, params.memory, params.parallelism, uint32(len(expected)))
-	return subtle.ConstantTimeCompare(expected, actual) == 1, false, nil
+	return subtle.ConstantTimeCompare(expected, actual) == 1, nil
 }
 
 type argon2Params struct {

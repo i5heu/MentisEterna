@@ -83,6 +83,21 @@ const noteSelectSQL = `
 	)
 `
 
+// noteListSelectSQL is the list-endpoint variant of noteSelectSQL: it omits
+// the note body entirely. GET /notes previously materialized every note's
+// full body on every list call (measured 1.8 MB for two 900 KB notes) — the
+// sidebar only needs id/title/type/pinned/high_private/timestamps. Single-note
+// fetches (detail, search results, related) still use noteSelectSQL.
+const noteListSelectSQL = `
+	SELECT n.id, n.title, n.parent_id, n.type, n.pinned, n.high_private, n.created_at,
+	       '' AS body,
+	       COALESCE(u.created_at, n.created_at) AS updated_at
+	FROM notes n
+	LEFT JOIN updates u ON u.id = (
+		SELECT id FROM updates WHERE note_id = n.id ORDER BY id DESC LIMIT 1
+	)
+`
+
 func scanSummary(row interface{ Scan(...any) error }) (NoteSummary, error) {
 	var n NoteSummary
 	err := row.Scan(&n.ID, &n.Title, &n.ParentID, &n.Type, &n.Pinned, &n.HighPrivate, &n.CreatedAt, &n.Body, &n.UpdatedAt)
@@ -170,7 +185,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listNotes(w http.ResponseWriter, _ *http.Request) {
-	rows, err := s.db.Query(noteSelectSQL + ` ORDER BY n.pinned DESC, updated_at DESC`)
+	rows, err := s.db.Query(noteListSelectSQL + ` ORDER BY n.pinned DESC, updated_at DESC`)
 	if err != nil {
 		writeErr(w, err)
 		return

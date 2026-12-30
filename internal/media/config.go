@@ -2,6 +2,7 @@ package media
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -70,6 +71,16 @@ func BuildEndpointsFromConfig(mediaConfig config.MediaConfig) ([]EndpointConfig,
 			return nil, fmt.Errorf("media.endpoints[%d] %q: MEDIA_S3_%s_SECRET_ACCESS_KEY is required", i, def.ID, envKey)
 		}
 
+		// L-19: require https:// for S3 endpoints — plaintext http:// exposes
+		// the SigV4 Authorization header and AEAD ciphertext to network
+		// attackers (MITM can replay captured requests and swap valid
+		// objects). Loopback/localhost endpoints are exempt for local
+		// development and testing (MinIO, moto, etc.). This check runs after
+		// the credential checks so existing error messages take priority.
+		if err := validateEndpointScheme(def.Endpoint); err != nil {
+			return nil, fmt.Errorf("media.endpoints[%d] %q: %w", i, def.ID, err)
+		}
+
 		endpoints = append(endpoints, EndpointConfig{
 			ID:              def.ID,
 			Bucket:          def.Bucket,
@@ -81,6 +92,29 @@ func BuildEndpointsFromConfig(mediaConfig config.MediaConfig) ([]EndpointConfig,
 		})
 	}
 	return endpoints, nil
+}
+
+// validateEndpointScheme enforces https:// on S3 endpoint URLs (L-19), with a
+// loopback opt-out for local development (MinIO/moto on 127.0.0.1 or
+// localhost). Plaintext http:// on a non-loopback host exposes the SigV4
+// Authorization header and the AEAD ciphertext to network attackers.
+func validateEndpointScheme(endpoint string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("parse endpoint URL: %w", err)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return nil // local development opt-out
+		}
+		return fmt.Errorf("endpoint %q uses plaintext http:// — use https:// (loopback http:// is allowed for local development)", endpoint)
+	default:
+		return fmt.Errorf("endpoint %q has unsupported scheme %q — use https://", endpoint, u.Scheme)
+	}
 }
 
 // LoadConfigFromEnv reads media configuration: the cache directory and endpoint

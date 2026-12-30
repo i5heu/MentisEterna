@@ -16,6 +16,7 @@ import (
 func TestInitializeRefusesNonAdminAccounts(t *testing.T) {
 	config.Reset()
 	t.Cleanup(config.Reset)
+	t.Setenv("MENTIS_INITIAL_PASSWORD", "test-password-123")
 
 	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

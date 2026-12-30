@@ -1,96 +1,129 @@
 package server
 
 import (
-	"crypto/rand"
-	"errors"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/i5heu/MentisEterna/internal/db"
 )
 
-// Reachability note (Go 1.24+): crypto/rand.Read never returns an error — it
-// crashes the process irrecoverably on failure (runtime.fatal). That makes
-// the error branches after rand.Read in generateWebAuthnToken,
-// generateTokenHex, handleWebAuthnLoginBegin (via protocol.CreateChallenge)
-// and resolveMCPTunnelToken (via generateTokenHex) unreachable dead code;
-// no test can execute them. generatePassword is different: it calls
-// rand.Int(rand.Reader, max), and rand.Int reads the passed reader directly
-// and DOES return its error — so its error branch (and initAdminPassword's
-// "auth: generate password" error return) is reachable by overriding
-// crypto/rand.Reader.
-//
-// The override happens in a re-execed helper process so the package global
-// is never disturbed for other tests in the main binary (coverage merges
-// via GOCOVERDIR under `go test -coverprofile`).
-
-// covauthFailReader fails every read.
-type covauthFailReader struct{}
-
-func (covauthFailReader) Read([]byte) (int, error) { return 0, errors.New("covauth: rand failure") }
-
-// TestCovauthRandFailureHelper is the child-process entry point. It runs
-// only when COVAUTH_RAND_SCENARIO is set.
-func TestCovauthRandFailureHelper(t *testing.T) {
-	scenario := os.Getenv("COVAUTH_RAND_SCENARIO")
-	if scenario == "" {
-		t.Skip("helper process entry point; driven by the covauth rand-failure tests")
-	}
-
-	var d *db.DB
-	if scenario == "init-admin-generate" {
-		var err error
-		d, err = db.Open(filepath.Join(t.TempDir(), "test.db"))
-		if err != nil {
-			t.Fatalf("open db: %v", err)
-		}
-		defer func() { _ = d.Close() }()
-	}
-
-	// Break the entropy source. rand.Int (used by generatePassword) reads
-	// this reader directly and propagates its error.
-	rand.Reader = covauthFailReader{}
-
-	switch scenario {
-	case "password":
-		if _, err := generatePassword(16); err == nil {
-			t.Fatal("generatePassword with failing rand must error")
-		}
-	case "init-admin-generate":
-		err := initAdminPassword(d)
-		if err == nil || !strings.Contains(err.Error(), "auth: generate password") {
-			t.Fatalf("initAdminPassword error = %v, want password generation error", err)
-		}
-	default:
-		t.Fatalf("unknown scenario %q", scenario)
-	}
-}
-
-// covauthRunRandScenario re-execs the test binary for one scenario and
-// returns the combined output plus the exit error (nil when exit code 0).
-func covauthRunRandScenario(t *testing.T, scenario string) (string, error) {
-	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run", "^TestCovauthRandFailureHelper$")
-	cmd.Env = append(os.Environ(), "COVAUTH_RAND_SCENARIO="+scenario)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-func TestCovauthGeneratePasswordRandFailure(t *testing.T) {
-	out, err := covauthRunRandScenario(t, "password")
+// TestInitAdminPasswordRequiresEnvVar pins §3.15: the initial admin password
+// is never generated and printed to stdout. The operator supplies it via
+// MENTIS_INITIAL_PASSWORD; without it, boot refuses with a clear instruction.
+func TestInitAdminPasswordRequiresEnvVar(t *testing.T) {
+	d, err := db.OpenInMemory()
 	if err != nil {
-		t.Fatalf("helper scenario failed: %v\n%s", err, out)
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	// Ensure the env var is unset.
+	if err := os.Unsetenv("MENTIS_INITIAL_PASSWORD"); err != nil {
+		t.Fatalf("unset env: %v", err)
+	}
+
+	err = initAdminPassword(d)
+	if err == nil {
+		t.Fatal("expected error when MENTIS_INITIAL_PASSWORD is unset")
+	}
+	if !strings.Contains(err.Error(), "MENTIS_INITIAL_PASSWORD") {
+		t.Fatalf("error should mention MENTIS_INITIAL_PASSWORD, got: %v", err)
 	}
 }
 
-// TestCovauthInitAdminPasswordGenerateReturnsError pins entropy-failure
-// propagation without terminating the test process.
-func TestCovauthInitAdminPasswordGenerateReturnsError(t *testing.T) {
-	out, err := covauthRunRandScenario(t, "init-admin-generate")
+// TestInitAdminPasswordFromEnvVar verifies the password is set from the env
+// var on first boot.
+func TestInitAdminPasswordFromEnvVar(t *testing.T) {
+	d, err := db.OpenInMemory()
 	if err != nil {
-		t.Fatalf("helper scenario failed: %v\n%s", err, out)
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	t.Setenv("MENTIS_INITIAL_PASSWORD", "my-secure-password-123")
+
+	if err := initAdminPassword(d); err != nil {
+		t.Fatalf("initAdminPassword: %v", err)
+	}
+
+	// The password must work for login.
+	ok, err := d.CheckPassword("admin", "my-secure-password-123")
+	if err != nil {
+		t.Fatalf("CheckPassword: %v", err)
+	}
+	if !ok {
+		t.Fatal("password from MENTIS_INITIAL_PASSWORD must validate")
+	}
+}
+
+// TestInitAdminPasswordEnvVarTooShort verifies the minimum length enforcement.
+func TestInitAdminPasswordEnvVarTooShort(t *testing.T) {
+	d, err := db.OpenInMemory()
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	t.Setenv("MENTIS_INITIAL_PASSWORD", "short")
+
+	err = initAdminPassword(d)
+	if err == nil {
+		t.Fatal("expected error for short password")
+	}
+	if !strings.Contains(err.Error(), "12") {
+		t.Fatalf("error should mention minimum length, got: %v", err)
+	}
+}
+
+// TestInitAdminPasswordDoesNotOverwrite verifies an existing password is
+// never overwritten by the env var.
+func TestInitAdminPasswordDoesNotOverwrite(t *testing.T) {
+	d, err := db.OpenInMemory()
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if err := d.SetAdminPassword("existing-password"); err != nil {
+		t.Fatalf("SetAdminPassword: %v", err)
+	}
+
+	t.Setenv("MENTIS_INITIAL_PASSWORD", "new-password-should-not-apply")
+
+	if err := initAdminPassword(d); err != nil {
+		t.Fatalf("initAdminPassword: %v", err)
+	}
+
+	// The original password must still work.
+	ok, err := d.CheckPassword("admin", "existing-password")
+	if err != nil || !ok {
+		t.Fatal("existing password must be preserved")
+	}
+}
+
+// TestInitAdminPasswordRejectsLegacyHash pins L-5/L-16: boot refuses while a
+// legacy SHA-512 hash exists.
+func TestInitAdminPasswordRejectsLegacyHash(t *testing.T) {
+	d, err := db.OpenInMemory()
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	// Insert a legacy SHA-512 hash directly.
+	legacyHash := "ab" + strings.Repeat("cd", 63) // 128 hex chars
+	if _, err := d.Exec(`INSERT INTO auth (username, password_hash) VALUES ('admin', ?)`, legacyHash); err != nil {
+		t.Fatalf("insert legacy hash: %v", err)
+	}
+
+	t.Setenv("MENTIS_INITIAL_PASSWORD", "some-password-123")
+
+	err = initAdminPassword(d)
+	if err == nil {
+		t.Fatal("expected error for legacy SHA-512 hash")
+	}
+	if !strings.Contains(err.Error(), "legacy") {
+		t.Fatalf("error should mention legacy hash, got: %v", err)
 	}
 }

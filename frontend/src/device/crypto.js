@@ -164,6 +164,38 @@ export async function signPayload(privateKeyJwk, payload) {
 }
 
 /**
+ * Sign a device.hello proof-of-possession payload (M-5/M-6). The server sends
+ * a per-connection nonce in live.ready; the client signs
+ * "mentis-device-hello-v1|device_id|nonce" with its ECDSA private key.
+ * The server verifies the signature against the public key whose SHA-256
+ * fingerprint matches the claimed device id — without this, any session
+ * holder could claim any device id.
+ *
+ * @returns {{ publicKeyJwk: string, signature: string }} — publicKeyJwk is
+ * the exact JSON string whose SHA-256 fingerprint is the device id (the
+ * server hashes these same bytes), signature is base64(r||s).
+ */
+export async function signDeviceHello(privateKeyJwk, publicKeyJwk, deviceId, nonce) {
+    const payload = `mentis-device-hello-v1|${deviceId}|${nonce}`;
+    const key = await crypto.subtle.importKey(
+        "jwk",
+        withoutKeyOps(privateKeyJwk),
+        ECDSA_PARAMS,
+        false,
+        ["sign"],
+    );
+    const sig = await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        key,
+        new TextEncoder().encode(payload),
+    );
+    return {
+        publicKeyJwk: JSON.stringify(publicKeyJwk),
+        signature: bufToB64(new Uint8Array(sig)),
+    };
+}
+
+/**
  * Verify an ECDSA-SHA-256 signature over a pairing payload against the
  * advertised public key. Returns false for any failure (bad signature format,
  * unparseable key, wrong key) — inbound pairing traffic is untrusted.

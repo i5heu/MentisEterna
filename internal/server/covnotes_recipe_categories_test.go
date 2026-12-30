@@ -18,7 +18,10 @@ import (
 // these pin the server-side wiring, guards, and job plumbing.
 
 // covnotesRecipeServer builds a server with the recipe plugin schema, a
-// mock embedder, and one recipe note with one ingredient.
+// mock embedder, and one recipe note with one ingredient. It also registers
+// the classify_recipe_ingredients job and starts the job manager, since
+// classification now runs through the job system (M-15) rather than a
+// fire-and-forget goroutine.
 func covnotesRecipeServer(t *testing.T) (*Server, int64, int64) {
 	t.Helper()
 	s := newTestServer(t)
@@ -26,6 +29,20 @@ func covnotesRecipeServer(t *testing.T) (*Server, int64, int64) {
 	if err := notetype.Registry["recipe"].InitSchema(s.db.DB); err != nil {
 		t.Fatalf("recipe schema: %v", err)
 	}
+	// M-15: classification runs through the job system now. Register the job
+	// and start the manager so enqueued classification actually executes.
+	if err := s.jobManager.RegisterAdHoc("_system", []jobs.CronJob{{
+		Name:        "classify_recipe_ingredients",
+		MaxParallel: 2,
+		Timeout:     30 * time.Minute,
+		Task:        s.classifyRecipeIngredientsTask,
+	}}); err != nil {
+		t.Fatalf("register classify job: %v", err)
+	}
+	if err := s.jobManager.Start(); err != nil {
+		t.Fatalf("start job manager: %v", err)
+	}
+	t.Cleanup(func() { s.jobManager.Stop() })
 	res, err := s.db.Exec(`INSERT INTO notes (title, type) VALUES ('Soup', 'recipe')`)
 	if err != nil {
 		t.Fatalf("insert recipe note: %v", err)

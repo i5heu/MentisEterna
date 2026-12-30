@@ -285,7 +285,7 @@ func TestCovprintFormatNote(t *testing.T) {
 		targetID := covprintInsertNote(t, d, "Pancakes", "recipe")
 		covprintSeedRecipe(t, d, targetID)
 
-		buf, preview, err := formatNote(d.DB, "recipe", targetID, "Pancakes")
+		buf, preview, err := formatNote(context.Background(), d.DB, "recipe", targetID, "Pancakes")
 		if err != nil {
 			t.Fatalf("formatNote: %v", err)
 		}
@@ -304,7 +304,7 @@ func TestCovprintFormatNote(t *testing.T) {
 		covprintSetBody(t, d, targetID, "first revision")
 		covprintSetBody(t, d, targetID, "latest revision")
 
-		buf, preview, err := formatNote(d.DB, "standard", targetID, "Plain")
+		buf, preview, err := formatNote(context.Background(), d.DB, "standard", targetID, "Plain")
 		if err != nil {
 			t.Fatalf("formatNote: %v", err)
 		}
@@ -324,7 +324,7 @@ func TestCovprintFormatNote(t *testing.T) {
 		d, _ := covprintNewDB(t)
 		targetID := covprintInsertNote(t, d, "Plain", "standard")
 
-		_, preview, err := formatNote(d.DB, "standard", targetID, "Plain")
+		_, preview, err := formatNote(context.Background(), d.DB, "standard", targetID, "Plain")
 		if err != nil {
 			t.Fatalf("formatNote: %v", err)
 		}
@@ -356,7 +356,7 @@ func TestCovprintFormatGenericForPrint(t *testing.T) {
 			t.Parallel()
 
 			d, _ := covprintNewDB(t)
-			buf, preview, err := formatGenericForPrint(d.DB, "My title", tc.body)
+			buf, preview, err := formatGenericForPrint(context.Background(), d.DB, "My title", tc.body)
 			if err != nil {
 				t.Fatalf("formatGenericForPrint: %v", err)
 			}
@@ -387,7 +387,7 @@ func TestCovprintFormatRecipeForPrint(t *testing.T) {
 		covprintSeedRecipe(t, d, targetID)
 		covprintSetBody(t, d, targetID, "Mix everything.")
 
-		buf, preview, err := formatRecipeForPrint(d.DB, targetID, "Pancakes")
+		buf, preview, err := formatRecipeForPrint(context.Background(), d.DB, targetID, "Pancakes")
 		if err != nil {
 			t.Fatalf("formatRecipeForPrint: %v", err)
 		}
@@ -406,7 +406,7 @@ func TestCovprintFormatRecipeForPrint(t *testing.T) {
 		d, _ := covprintNewDB(t)
 		targetID := covprintInsertNote(t, d, "Empty recipe", "recipe")
 
-		_, preview, err := formatRecipeForPrint(d.DB, targetID, "Empty recipe")
+		_, preview, err := formatRecipeForPrint(context.Background(), d.DB, targetID, "Empty recipe")
 		if err != nil {
 			t.Fatalf("formatRecipeForPrint: %v", err)
 		}
@@ -422,7 +422,7 @@ func TestCovprintFormatRecipeForPrint(t *testing.T) {
 		if _, err := d.Exec(`DROP TABLE ct_recipe_ingredients`); err != nil {
 			t.Fatalf("drop table: %v", err)
 		}
-		_, _, err := formatRecipeForPrint(d.DB, targetID, "Pancakes")
+		_, _, err := formatRecipeForPrint(context.Background(), d.DB, targetID, "Pancakes")
 		if err == nil {
 			t.Fatal("formatRecipeForPrint with dropped table = nil, want error")
 		}

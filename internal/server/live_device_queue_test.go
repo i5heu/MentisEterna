@@ -180,7 +180,11 @@ func newDeviceQueueTestServer(t *testing.T) *Server {
 		t.Fatalf("open in-memory db: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	return New(d, ":0", nil, nil, nil, nil, nil, nil)
+	s := New(d, ":0", nil, nil, nil, nil, nil, nil)
+	if s.liveHub != nil {
+		s.liveHub.testDisableDeviceHelloPoP = true
+	}
+	return s
 }
 
 // setupQueuePair wires a test server with alice sessions for devices devA and

@@ -21,25 +21,50 @@ func (s *Server) recipeCategoryWorkerCount() int {
 	return s.configOrDefault().Recipe.CategoryWorkers
 }
 
+// classifyRecipeIngredientsForNotes enqueues a job to classify recipe
+// ingredients for the given notes. Previously this spawned a fire-and-forget
+// goroutine with context.Background() (M-15): the work was invisible to the
+// job system, uncancellable via POST /jobs/:id/cancel, and exempt from the
+// watchdog timeout — a hanging provider pinned goroutines forever.
 func (s *Server) classifyRecipeIngredientsForNotes(noteIDs ...int64) {
-	if s == nil || s.db == nil || s.llm == nil || len(noteIDs) == 0 {
+	if s == nil || s.db == nil || s.llm == nil || s.jobManager == nil || len(noteIDs) == 0 {
 		return
 	}
 
 	ids := append([]int64(nil), noteIDs...)
-	dbConn := s.db.DB
-	embedder := s.llm
-	workers := s.recipeCategoryWorkerCount()
+	payload, err := json.Marshal(map[string]any{"note_ids": ids})
+	if err != nil {
+		log.Printf("recipe: marshal classify payload: %v", err)
+		return
+	}
+	if _, err := s.jobManager.Enqueue("_system", "classify_recipe_ingredients", payload); err != nil {
+		log.Printf("recipe: enqueue classify_recipe_ingredients for notes %v: %v", ids, err)
+	}
+}
 
-	go func() {
-		release := llm.BeginBackendUse(embedder)
-		defer release()
-		if err := recipeplugin.CategorizeIngredientsForNotesWithWorkers(context.Background(), dbConn, embedder, ids, workers); err != nil {
-			log.Printf("recipe: categorize ingredients for notes %v: %v", ids, err)
-			return
-		}
-		s.notifyNotesChanged("recipe_categories_updated", ids...)
-	}()
+// classifyRecipeIngredientsTask is the job task for per-note recipe
+// ingredient classification (enqueued after recipe import actions).
+func (s *Server) classifyRecipeIngredientsTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
+	if s.llm == nil {
+		return "", fmt.Errorf("classify_recipe_ingredients: no embedding client configured")
+	}
+	var p struct {
+		NoteIDs []int64 `json:"note_ids"`
+	}
+	if err := json.Unmarshal(rt.Payload, &p); err != nil {
+		return "", fmt.Errorf("classify_recipe_ingredients: invalid payload: %w", err)
+	}
+	if len(p.NoteIDs) == 0 {
+		return "", fmt.Errorf("classify_recipe_ingredients: no note_ids in payload")
+	}
+
+	release := llm.BeginBackendUse(s.llm)
+	defer release()
+	if err := recipeplugin.CategorizeIngredientsForNotesWithWorkers(ctx, rt.DB, s.llm, p.NoteIDs, s.recipeCategoryWorkerCount()); err != nil {
+		return "", fmt.Errorf("classify_recipe_ingredients: %w", err)
+	}
+	s.notifyNotesChanged("recipe_categories_updated", p.NoteIDs...)
+	return fmt.Sprintf("Classified ingredients for %d recipe notes", len(p.NoteIDs)), nil
 }
 
 func (s *Server) maybePostProcessRecipeAction(noteType string, actionID string, noteID int64, result any) {
@@ -137,13 +162,13 @@ func (s *Server) recipeNoteIDs(ctx context.Context, dbConn *sql.DB) ([]int64, er
 	return noteIDs, nil
 }
 
-func (s *Server) recalculateRecipeIngredientCategoriesTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) recalculateRecipeIngredientCategoriesTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	dbConn := rt.DB
-	noteIDs, err := s.recipeNoteIDs(context.Background(), dbConn)
+	noteIDs, err := s.recipeNoteIDs(ctx, dbConn)
 	if err != nil {
 		return "", err
 	}
-	recipeCount, ingredientCount, err := s.classifyAllRecipeIngredients(context.Background(), dbConn)
+	recipeCount, ingredientCount, err := s.classifyAllRecipeIngredients(ctx, dbConn)
 	if err != nil {
 		return "", err
 	}
