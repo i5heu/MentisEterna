@@ -1,6 +1,7 @@
 package searchindex
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -52,9 +53,16 @@ func SearchPathText(segments []string) string {
 }
 
 func LoadDocument(db *sql.DB, noteID int64) (Document, error) {
+	return LoadDocumentContext(context.Background(), db, noteID)
+}
+
+// LoadDocumentContext is the ctx-aware variant of LoadDocument: every read
+// honors ctx, so a canceled job run stops loading instead of continuing
+// with stale work.
+func LoadDocumentContext(ctx context.Context, db *sql.DB, noteID int64) (Document, error) {
 	var doc Document
 	doc.NoteID = noteID
-	if err := db.QueryRow(`
+	if err := db.QueryRowContext(ctx, `
 		SELECT n.title, COALESCE(u.body, '') AS body
 		FROM notes n
 		LEFT JOIN updates u ON u.id = (
@@ -65,13 +73,13 @@ func LoadDocument(db *sql.DB, noteID int64) (Document, error) {
 		return Document{}, err
 	}
 
-	segments, err := LoadPathSegments(db, noteID)
+	segments, err := loadPathSegmentsContext(ctx, db, noteID)
 	if err != nil {
 		return Document{}, err
 	}
 	doc.PathSegments = segments
 
-	tags, err := loadTags(db, noteID)
+	tags, err := loadTagsContext(ctx, db, noteID)
 	if err != nil {
 		return Document{}, err
 	}
@@ -81,6 +89,10 @@ func LoadDocument(db *sql.DB, noteID int64) (Document, error) {
 }
 
 func LoadPathSegments(db *sql.DB, noteID int64) ([]string, error) {
+	return loadPathSegmentsContext(context.Background(), db, noteID)
+}
+
+func loadPathSegmentsContext(ctx context.Context, db *sql.DB, noteID int64) ([]string, error) {
 	var chain []string
 	cur := noteID
 	seen := make(map[int64]bool)
@@ -91,7 +103,7 @@ func LoadPathSegments(db *sql.DB, noteID int64) ([]string, error) {
 		seen[cur] = true
 		var title string
 		var parentID sql.NullInt64
-		if err := db.QueryRow(`SELECT title, parent_id FROM notes WHERE id = ?`, cur).Scan(&title, &parentID); err != nil {
+		if err := db.QueryRowContext(ctx, `SELECT title, parent_id FROM notes WHERE id = ?`, cur).Scan(&title, &parentID); err != nil {
 			return nil, err
 		}
 		title = strings.TrimSpace(title)
@@ -139,6 +151,20 @@ func BuildChunks(doc Document) []Chunk {
 }
 
 func ReplaceNoteIndex(db *sql.DB, embedder llm.Embedder, doc Document) (int, error) {
+	return ReplaceNoteIndexContext(context.Background(), db, embedder, doc)
+}
+
+// ReplaceNoteIndexContext is the ctx-aware variant of ReplaceNoteIndex.
+// Embeddings go through llm.GenerateEmbeddingContext, which uses the
+// embedder's context-aware method when it implements llm.ContextEmbedder
+// (the production clients do: canceling ctx aborts the in-flight HTTP
+// request) and falls back to the plain Embedder method otherwise. ctx is
+// additionally checked before and after each embedding call and before the
+// write transaction opens, so a run that is canceled or times out
+// mid-indexing stops embedding further chunks and never writes a partial
+// index — the previous index (if any) stays untouched because the
+// delete+insert only happens inside the final transaction.
+func ReplaceNoteIndexContext(ctx context.Context, db *sql.DB, embedder llm.Embedder, doc Document) (int, error) {
 	release := llm.BeginBackendUse(embedder)
 	defer release()
 
@@ -153,9 +179,15 @@ func ReplaceNoteIndex(db *sql.DB, embedder llm.Embedder, doc Document) (int, err
 		if text == "" {
 			continue
 		}
-		vec, err := embedder.GenerateEmbedding(text)
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		vec, err := llm.GenerateEmbeddingContext(ctx, embedder, text)
 		if err != nil {
 			return 0, fmt.Errorf("embed %s chunk %d: %w", chunk.Field, chunk.Ordinal, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
 		indexed = append(indexed, struct {
 			Chunk
@@ -166,18 +198,21 @@ func ReplaceNoteIndex(db *sql.DB, embedder llm.Embedder, doc Document) (int, err
 		})
 	}
 
-	tx, err := db.Begin()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := deleteNoteIndexTx(tx, doc.NoteID); err != nil {
+	if err := deleteNoteIndexTx(ctx, tx, doc.NoteID); err != nil {
 		return 0, err
 	}
 
 	for _, item := range indexed {
-		res, err := tx.Exec(
+		res, err := tx.ExecContext(ctx,
 			`INSERT INTO `+ChunkTableName+`(note_id, field, ordinal, content) VALUES (?, ?, ?, ?)`,
 			doc.NoteID,
 			item.Field,
@@ -191,7 +226,7 @@ func ReplaceNoteIndex(db *sql.DB, embedder llm.Embedder, doc Document) (int, err
 		if err != nil {
 			return 0, fmt.Errorf("resolve chunk id: %w", err)
 		}
-		if _, err := tx.Exec(
+		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO `+VecTableName+`(rowid, `+VecColumnName+`) VALUES (?, ?)`,
 			chunkID,
 			item.VecJSON,
@@ -212,27 +247,31 @@ func DeleteNoteIndex(db *sql.DB, noteID int64) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := deleteNoteIndexTx(tx, noteID); err != nil {
+	if err := deleteNoteIndexTx(context.Background(), tx, noteID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func deleteNoteIndexTx(tx *sql.Tx, noteID int64) error {
-	if _, err := tx.Exec(
+func deleteNoteIndexTx(ctx context.Context, tx *sql.Tx, noteID int64) error {
+	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM `+VecTableName+` WHERE rowid IN (SELECT id FROM `+ChunkTableName+` WHERE note_id = ?)`,
 		noteID,
 	); err != nil {
 		return fmt.Errorf("delete vectors: %w", err)
 	}
-	if _, err := tx.Exec(`DELETE FROM `+ChunkTableName+` WHERE note_id = ?`, noteID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+ChunkTableName+` WHERE note_id = ?`, noteID); err != nil {
 		return fmt.Errorf("delete chunks: %w", err)
 	}
 	return nil
 }
 
 func loadTags(db *sql.DB, noteID int64) ([]string, error) {
-	rows, err := db.Query(`
+	return loadTagsContext(context.Background(), db, noteID)
+}
+
+func loadTagsContext(ctx context.Context, db *sql.DB, noteID int64) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT tag_name
 		FROM (
 			SELECT DISTINCT t.name AS tag_name

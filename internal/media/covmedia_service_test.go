@@ -367,8 +367,8 @@ func TestCovmediaDeleteReplicaTaskPartialFailure(t *testing.T) {
 	out, err := svc.DeleteReplicaTask(ctx, &jobs.RunContext{
 		DB: svc.DB.DB, Payload: []byte(fmt.Sprintf(`{"file_id":%d}`, rec.ID)),
 	})
-	if err != nil {
-		t.Fatalf("DeleteReplicaTask: %v", err)
+	if err == nil {
+		t.Fatal("DeleteReplicaTask must report a partial failure so the job can retry")
 	}
 	want := fmt.Sprintf("Deleted file %d: 1 replicas removed, 1 failed", rec.ID)
 	if out != want {

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -32,10 +33,11 @@ const covrsTestKeyHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1
 // covrsFakeStore is an in-memory media.ReplicaStore.
 type covrsFakeStore struct {
 	// getErrors maps endpoint ID → error (missing entry = success).
-	getErrors map[string]error
-	getData   []byte
-	gets      []string
-	puts      []string
+	getErrors         map[string]error
+	getData           []byte
+	getDataByEndpoint map[string][]byte
+	gets              []string
+	puts              []string
 }
 
 func (s *covrsFakeStore) Get(ctx context.Context, ep media.EndpointConfig, key string) (io.ReadCloser, error) {
@@ -43,7 +45,11 @@ func (s *covrsFakeStore) Get(ctx context.Context, ep media.EndpointConfig, key s
 	if err, ok := s.getErrors[ep.ID]; ok {
 		return nil, err
 	}
-	return io.NopCloser(bytes.NewReader(s.getData)), nil
+	data := s.getData
+	if endpointData, ok := s.getDataByEndpoint[ep.ID]; ok {
+		data = endpointData
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
 func (s *covrsFakeStore) Put(ctx context.Context, ep media.EndpointConfig, key string, src io.Reader, size int64) (string, error) {
@@ -130,6 +136,31 @@ func covrsKey(t *testing.T) []byte {
 		t.Fatalf("KeyFromHex: %v", err)
 	}
 	return key
+}
+
+func covrsDBBytes(t *testing.T) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "payload.db")
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatalf("open payload db: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)`); err != nil {
+		_ = db.Close()
+		t.Fatalf("create payload table: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO notes (id, title) VALUES (1, 'restore fixture')`); err != nil {
+		_ = db.Close()
+		t.Fatalf("insert payload row: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close payload db: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read payload db: %v", err)
+	}
+	return data
 }
 
 // covrsEncrypt legacy-seals plaintext with the test key (the one-shot
@@ -379,7 +410,7 @@ func TestCovrsAllEndpointsFail(t *testing.T) {
 
 func TestCovrsRestoreLegacyBackup(t *testing.T) {
 	env := covrsNewEnv(t)
-	plaintext := []byte("SQLite format 3\x00covrs-fake-database-bytes")
+	plaintext := covrsDBBytes(t)
 	env.store.getData = covrsEncrypt(t, plaintext)
 
 	outputPath := filepath.Join(t.TempDir(), "restored.db")
@@ -412,7 +443,7 @@ func TestCovrsRestoreLegacyBackup(t *testing.T) {
 
 func TestCovrsRestoreBundleBackup(t *testing.T) {
 	env := covrsNewEnv(t)
-	dbBytes := []byte("covrs-bundled-database-payload")
+	dbBytes := covrsDBBytes(t)
 	env.store.getData = covrsBuildBundle(t, dbBytes)
 
 	outputPath := filepath.Join(t.TempDir(), "restored.db")
@@ -436,7 +467,7 @@ func TestCovrsRestoreBundleBackup(t *testing.T) {
 func TestCovrsEndpointFailover(t *testing.T) {
 	env := covrsNewEnv(t)
 	env.store.getErrors["ep1"] = errors.New("covrs ep1 down")
-	plaintext := []byte("covrs-failover-payload")
+	plaintext := covrsDBBytes(t)
 	env.store.getData = covrsEncrypt(t, plaintext)
 
 	outputPath := filepath.Join(t.TempDir(), "restored.db")
@@ -451,6 +482,35 @@ func TestCovrsEndpointFailover(t *testing.T) {
 	}
 	if !strings.Contains(env.stdout.String(), "Successfully restored legacy-db") {
 		t.Fatalf("missing success line: %q", env.stdout.String())
+	}
+}
+
+func TestCovrsDecryptFailureFailover(t *testing.T) {
+	env := covrsNewEnv(t)
+	plaintext := covrsDBBytes(t)
+	otherKey := bytes.Repeat([]byte{0x42}, 32)
+	corrupt, err := backup.Encrypt(plaintext, otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.store.getDataByEndpoint = map[string][]byte{
+		"ep1": corrupt,
+		"ep2": covrsEncrypt(t, plaintext),
+	}
+
+	outputPath := filepath.Join(t.TempDir(), "restored.db")
+	if code := runRestore([]string{"remote-key", outputPath}, env.deps); code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %q)", code, env.stderr.String())
+	}
+	if len(env.store.gets) != 2 || env.store.gets[0] != "ep1" || env.store.gets[1] != "ep2" {
+		t.Fatalf("expected corrupt ep1 then healthy ep2, got %v", env.store.gets)
+	}
+	got, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("read restored output: %v", err)
+	}
+	if !bytes.Equal(got, plaintext) {
+		t.Fatal("failover restore content mismatch")
 	}
 }
 

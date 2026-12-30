@@ -75,7 +75,7 @@ func TestDecryptToPathRejectsTamperedStream(t *testing.T) {
 		t.Fatalf("EncryptToWriterStream: %v", err)
 	}
 	tampered := append([]byte{}, enc.Bytes()...)
-	tampered[len(tampered)-3] ^= 0xFF // flip a bit in the last chunk's ciphertext
+	tampered[len(tampered)-3] ^= 0xFF // flip a bit in the authenticated final marker
 
 	out := filepath.Join(t.TempDir(), "tampered.bin")
 	if err := DecryptToPath(context.Background(), bytes.NewReader(tampered), key, out); err == nil {

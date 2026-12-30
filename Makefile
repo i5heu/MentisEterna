@@ -11,7 +11,7 @@ NPM     ?= npm
 FRONTEND = frontend
 EXTENSION = browser-extension
 
-.PHONY: help check build test test-standard test-standard-warmup test-full test-go test-fe test-ext test-scripts check-ext check-e2e-imports build-ext e2e-ext lint lint-fe vet build-go build-fe
+.PHONY: help check build test test-standard test-standard-warmup test-full test-go test-race test-fe test-ext test-scripts check-ext check-e2e-imports build-ext e2e-ext lint lint-fe vet build-go build-fe
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s %s\n", $$1, $$2}'
@@ -29,6 +29,9 @@ lint: ## Run golangci-lint (config: .golangci.yml — zero findings expected)
 
 test-go: ## Run all Go tests
 	$(GO) test ./... -count=1
+
+test-race: ## Run the race detector over concurrent and stateful Go packages
+	$(GO) test -race -count=1 ./internal/server/... ./internal/jobs/... ./internal/db/... ./internal/media/... ./internal/backup/... ./internal/llm/... ./internal/searchindex/... ./cmd/backfill/... ./cmd/restore/...
 
 ## Frontend --------------------------------------------------------------------
 

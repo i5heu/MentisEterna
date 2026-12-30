@@ -22,10 +22,14 @@ import (
 type openAPIDocument struct {
 	Paths      map[string]openAPIPathItem `json:"paths"`
 	Components openAPIComponents          `json:"components"`
+	// Security is the document-wide security requirement array (nil when
+	// absent). Operations without their own security inherit it.
+	Security json.RawMessage `json:"security"`
 }
 
 type openAPIComponents struct {
-	Schemas map[string]openAPISchema `json:"schemas"`
+	Schemas         map[string]openAPISchema   `json:"schemas"`
+	SecuritySchemes map[string]json.RawMessage `json:"securitySchemes"`
 }
 
 type openAPISchema struct {
@@ -48,6 +52,10 @@ type openAPIOperation struct {
 	OperationID string                     `json:"operationId"`
 	Parameters  []openAPIParameter         `json:"parameters"`
 	Responses   map[string]json.RawMessage `json:"responses"`
+	// Security is nil when the operation inherits the document-wide
+	// security and the raw JSON array when it overrides it (an explicit
+	// "security": [] marks a operation that needs no credentials).
+	Security json.RawMessage `json:"security"`
 }
 
 type openAPIParameter struct {
@@ -68,6 +76,49 @@ type specRequestPlan struct {
 	wantStatus  int
 	public      bool
 	withMedia   bool
+	// bearer, when set, is sent as the Authorization token instead of the
+	// session token (used by the ingest-token plans). It takes precedence
+	// over public: a plan setting both sends the bearer token.
+	bearer string
+	// bodyContains / bodyNotContains assert discriminating substrings of the
+	// response body, using the handlers' real response text. They distinguish
+	// status-colliding routes (e.g. a 400 from query validation vs. one from
+	// id parsing) and catch an SPA HTML 200 masquerading as an API response.
+	bodyContains    string
+	bodyNotContains string
+	// validate, when set, runs an additional assertion on the response
+	// (e.g. JSON array-vs-object shape).
+	validate func(t *testing.T, w *httptest.ResponseRecorder)
+}
+
+// wantJSONArray asserts the response body is a JSON array (list shapes),
+// distinguishing them from detail objects and from an SPA HTML page.
+func wantJSONArray(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	body := strings.TrimSpace(w.Body.String())
+	if !strings.HasPrefix(body, "[") {
+		t.Errorf("body is not a JSON array: %.120s", body)
+		return
+	}
+	var arr []json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &arr); err != nil {
+		t.Errorf("body is not a valid JSON array: %v", err)
+	}
+}
+
+// wantJSONObject asserts the response body is a JSON object (detail shapes),
+// distinguishing them from list arrays and from an SPA HTML page.
+func wantJSONObject(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	body := strings.TrimSpace(w.Body.String())
+	if !strings.HasPrefix(body, "{") {
+		t.Errorf("body is not a JSON object: %.120s", body)
+		return
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &obj); err != nil {
+		t.Errorf("body is not a valid JSON object: %v", err)
+	}
 }
 
 func loadOpenAPIDocument(t *testing.T) openAPIDocument {
@@ -379,6 +430,17 @@ func TestOpenAPISpecOperationCoverage(t *testing.T) {
 	token := createTestSession(t, s)
 	s.mediaService = nil
 	s.backupService = nil
+	// Deterministic ingest credential. The /ingest/* plans below send it as
+	// bearer and probe the authenticated boundary; the 401 boundary (no or
+	// wrong token) is probed in TestRouteAuthBoundaries. /ingest/token
+	// returns it to a session.
+	s.ingestToken = "contract-ingest-token"
+	// delete-search-leftovers answers 200 when the vec0 extension is loaded
+	// and 503 without it; both statuses are documented.
+	leftoversStatus := http.StatusServiceUnavailable
+	if s.db.VSSAvailable() {
+		leftoversStatus = http.StatusOK
+	}
 
 	webauthn, err := newWebAuthn(serverConfig{
 		WebAuthnRPID:    "localhost",
@@ -408,14 +470,14 @@ func TestOpenAPISpecOperationCoverage(t *testing.T) {
 	}
 
 	handler := s.handler()
-	doRequest := func(method, path, body string, authenticated bool) *httptest.ResponseRecorder {
+	doRequest := func(method, path, body, authToken string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		if authenticated {
-			req.Header.Set("Authorization", "Bearer "+token)
+		if authToken != "" {
+			req.Header.Set("Authorization", "Bearer "+authToken)
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
@@ -423,7 +485,7 @@ func TestOpenAPISpecOperationCoverage(t *testing.T) {
 	}
 	createNote := func(title string) NoteDetail {
 		t.Helper()
-		w := doRequest(http.MethodPost, "/notes", fmt.Sprintf(`{"title":%q,"body":"contract body"}`, title), true)
+		w := doRequest(http.MethodPost, "/notes", fmt.Sprintf(`{"title":%q,"body":"contract body"}`, title), token)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("create setup note %q: status %d: %s", title, w.Code, w.Body.String())
 		}
@@ -438,46 +500,139 @@ func TestOpenAPISpecOperationCoverage(t *testing.T) {
 	deleted := createNote("Contract deleted")
 	notePath := fmt.Sprintf("/notes/%d", standard.ID)
 
+	// A child note so getNoteChildren returns a non-empty ChildNote array:
+	// child_count is a ChildNote-only field, which distinguishes the children
+	// shape from a NoteDetail object.
+	w := doRequest(http.MethodPost, "/notes", fmt.Sprintf(`{"title":"Contract child","body":"child body","parent_id":%d}`, standard.ID), token)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create child note: %d: %s", w.Code, w.Body.String())
+	}
+	// A task note (a type with an ActionHandler) so the plugin-action plans
+	// can tell the V2 path-actionID dispatch apart from the legacy
+	// body-action dispatch: the task plugin answers unknown actions with
+	// "unknown action: <actionID>", echoing which actionID was dispatched.
+	res, err := s.db.Exec(`INSERT INTO notes (title, type, high_private) VALUES ('Contract task', 'task', 0)`)
+	if err != nil {
+		t.Fatalf("insert task note: %v", err)
+	}
+	taskID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("task note id: %v", err)
+	}
+	taskPath := fmt.Sprintf("/notes/%d", taskID)
+
 	plans := []specRequestPlan{
-		{operationID: "health", method: http.MethodGet, specPath: "/health", requestPath: "/health", wantStatus: http.StatusOK, public: true},
-		{operationID: "login", method: http.MethodPost, specPath: "/login", requestPath: "/login", body: `{"username":"admin","password":"testpass"}`, wantStatus: http.StatusOK, public: true},
+		{operationID: "health", method: http.MethodGet, specPath: "/health", requestPath: "/health", wantStatus: http.StatusOK, public: true, bodyContains: `"status":"ok"`},
+		{operationID: "login", method: http.MethodPost, specPath: "/login", requestPath: "/login", body: `{"username":"admin","password":"testpass"}`, wantStatus: http.StatusOK, public: true, bodyContains: `"token"`},
 		{operationID: "webauthnRegisterBegin", method: http.MethodGet, specPath: "/webauthn/register/begin", requestPath: "/webauthn/register/begin", wantStatus: http.StatusOK},
 		{operationID: "webauthnRegisterFinish", method: http.MethodPost, specPath: "/webauthn/register/finish", requestPath: "/webauthn/register/finish", body: `{}`, wantStatus: http.StatusBadRequest},
 		{operationID: "webauthnLoginBegin", method: http.MethodGet, specPath: "/webauthn/login/begin", requestPath: "/webauthn/login/begin", wantStatus: http.StatusOK, public: true},
 		{operationID: "webauthnLoginFinish", method: http.MethodPost, specPath: "/webauthn/login/finish", requestPath: "/webauthn/login/finish", body: `{}`, wantStatus: http.StatusBadRequest, public: true},
-		{operationID: "listNoteTypes", method: http.MethodGet, specPath: "/note-types", requestPath: "/note-types", wantStatus: http.StatusOK},
-		{operationID: "listNotes", method: http.MethodGet, specPath: "/notes", requestPath: "/notes", wantStatus: http.StatusOK},
-		{operationID: "createNote", method: http.MethodPost, specPath: "/notes", requestPath: "/notes", body: `{"title":"Spec created","body":"created by spec"}`, wantStatus: http.StatusCreated},
-		{operationID: "searchNotes", method: http.MethodGet, specPath: "/notes/search", requestPath: "/notes/search", wantStatus: http.StatusBadRequest},
-		{operationID: "getNote", method: http.MethodGet, specPath: "/notes/{id}", requestPath: notePath, wantStatus: http.StatusOK},
-		{operationID: "updateNote", method: http.MethodPut, specPath: "/notes/{id}", requestPath: notePath, body: `{"title":"Contract updated","body":"updated body"}`, wantStatus: http.StatusOK},
-		{operationID: "updateNoteContent", method: http.MethodPatch, specPath: "/notes/{id}", requestPath: notePath, body: `{"title":"Contract patched","body":"patched body"}`, wantStatus: http.StatusOK},
+		{operationID: "listNoteTypes", method: http.MethodGet, specPath: "/note-types", requestPath: "/note-types", wantStatus: http.StatusOK, validate: wantJSONArray, bodyContains: `"standard"`},
+		{operationID: "listNotes", method: http.MethodGet, specPath: "/notes", requestPath: "/notes", wantStatus: http.StatusOK, validate: wantJSONArray},
+		{operationID: "createNote", method: http.MethodPost, specPath: "/notes", requestPath: "/notes", body: `{"title":"Spec created","body":"created by spec"}`, wantStatus: http.StatusCreated, validate: wantJSONObject, bodyContains: `"title":"Spec created"`},
+		// the 400 must be query validation, not an id-parse error.
+		{operationID: "searchNotes", method: http.MethodGet, specPath: "/notes/search", requestPath: "/notes/search", wantStatus: http.StatusBadRequest, bodyContains: "query parameter 'q' is required", bodyNotContains: "invalid id"},
+		{operationID: "getNote", method: http.MethodGet, specPath: "/notes/{id}", requestPath: notePath, wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"title":"Contract standard"`},
+		{operationID: "updateNote", method: http.MethodPut, specPath: "/notes/{id}", requestPath: notePath, body: `{"title":"Contract updated","body":"updated body"}`, wantStatus: http.StatusOK, validate: wantJSONObject},
+		{operationID: "updateNoteContent", method: http.MethodPatch, specPath: "/notes/{id}", requestPath: notePath, body: `{"title":"Contract patched","body":"patched body"}`, wantStatus: http.StatusOK, validate: wantJSONObject},
 		{operationID: "deleteNote", method: http.MethodDelete, specPath: "/notes/{id}", requestPath: fmt.Sprintf("/notes/%d", deleted.ID), wantStatus: http.StatusNoContent},
-		{operationID: "getNoteHistory", method: http.MethodGet, specPath: "/notes/{id}/history", requestPath: notePath + "/history", wantStatus: http.StatusOK},
-		{operationID: "getNoteChildren", method: http.MethodGet, specPath: "/notes/{id}/children", requestPath: notePath + "/children", wantStatus: http.StatusOK},
-		{operationID: "getNoteAncestors", method: http.MethodGet, specPath: "/notes/{id}/ancestors", requestPath: notePath + "/ancestors", wantStatus: http.StatusOK},
-		{operationID: "getNoteRelated", method: http.MethodGet, specPath: "/notes/{id}/related", requestPath: notePath + "/related", wantStatus: http.StatusOK},
-		{operationID: "setNotePin", method: http.MethodPost, specPath: "/notes/{id}/pin", requestPath: notePath + "/pin", body: `{"pinned":true}`, wantStatus: http.StatusOK},
-		{operationID: "setNotePrivacy", method: http.MethodPost, specPath: "/notes/{id}/privacy", requestPath: notePath + "/privacy", body: `{"high_private":true}`, wantStatus: http.StatusOK},
-		{operationID: "archiveChat", method: http.MethodPost, specPath: "/notes/chat", requestPath: "/notes/chat", body: `{}`, wantStatus: http.StatusBadRequest},
-		{operationID: "pluginAction", method: http.MethodPost, specPath: "/notes/{id}/action", requestPath: notePath + "/action", body: `{"action":"missing"}`, wantStatus: http.StatusNotFound},
-		{operationID: "pluginActionV2", method: http.MethodPost, specPath: "/notes/{id}/actions/{actionID}", requestPath: notePath + "/actions/missing", body: `{}`, wantStatus: http.StatusNotFound},
-		{operationID: "uploadAttachment", method: http.MethodPost, specPath: "/notes/{id}/files", requestPath: notePath + "/files", wantStatus: http.StatusServiceUnavailable},
-		{operationID: "uploadInlineFile", method: http.MethodPost, specPath: "/notes/{id}/files/inline", requestPath: notePath + "/files/inline", wantStatus: http.StatusServiceUnavailable},
-		{operationID: "deleteAttachment", method: http.MethodDelete, specPath: "/notes/{id}/files/{fileID}", requestPath: notePath + "/files/99999", wantStatus: http.StatusServiceUnavailable},
-		{operationID: "serveFile", method: http.MethodGet, specPath: "/file/{noteID}/{fileID}", requestPath: fmt.Sprintf("/file/%d/99999", standard.ID), wantStatus: http.StatusServiceUnavailable},
-		{operationID: "headFile", method: http.MethodHead, specPath: "/file/{noteID}/{fileID}", requestPath: fmt.Sprintf("/file/%d/99999", standard.ID), wantStatus: http.StatusServiceUnavailable},
-		{operationID: "getFileOCR", method: http.MethodGet, specPath: "/files/{fileID}/ocr", requestPath: "/files/99999/ocr", wantStatus: http.StatusNotFound, withMedia: true},
-		{operationID: "triggerFileOCR", method: http.MethodPost, specPath: "/files/{fileID}/ocr", requestPath: "/files/99999/ocr", wantStatus: http.StatusServiceUnavailable},
-		{operationID: "getFileSTT", method: http.MethodGet, specPath: "/files/{fileID}/stt", requestPath: "/files/99999/stt", wantStatus: http.StatusNotFound, withMedia: true},
-		{operationID: "triggerFileSTT", method: http.MethodPost, specPath: "/files/{fileID}/stt", requestPath: "/files/99999/stt", wantStatus: http.StatusServiceUnavailable},
-		{operationID: "listTags", method: http.MethodGet, specPath: "/tags", requestPath: "/tags", wantStatus: http.StatusOK},
-		{operationID: "listJobs", method: http.MethodGet, specPath: "/jobs", requestPath: "/jobs", wantStatus: http.StatusOK},
-		{operationID: "retryJob", method: http.MethodPost, specPath: "/jobs/{runID}/retry", requestPath: fmt.Sprintf("/jobs/%d/retry", retryRunID), wantStatus: http.StatusOK},
-		{operationID: "cancelJob", method: http.MethodPost, specPath: "/jobs/{runID}/cancel", requestPath: fmt.Sprintf("/jobs/%d/cancel", cancelRunID), wantStatus: http.StatusOK},
-		{operationID: "triggerBackup", method: http.MethodPost, specPath: "/backup/trigger", requestPath: "/backup/trigger", wantStatus: http.StatusServiceUnavailable},
-		{operationID: "triggerPurge", method: http.MethodPost, specPath: "/backup/purge", requestPath: "/backup/purge", wantStatus: http.StatusServiceUnavailable},
-		{operationID: "listDevices", method: http.MethodGet, specPath: "/devices", requestPath: "/devices", wantStatus: http.StatusOK},
+		// history/children/ancestors return JSON arrays (NoteUpdate/ChildNote/
+		// NoteSummary), not a NoteDetail object; note_id and child_count are
+		// fields only those shapes carry.
+		{operationID: "getNoteHistory", method: http.MethodGet, specPath: "/notes/{id}/history", requestPath: notePath + "/history", wantStatus: http.StatusOK, validate: wantJSONArray, bodyContains: `"note_id"`},
+		{operationID: "getNoteChildren", method: http.MethodGet, specPath: "/notes/{id}/children", requestPath: notePath + "/children", wantStatus: http.StatusOK, validate: wantJSONArray, bodyContains: `"child_count"`},
+		{operationID: "getNoteAncestors", method: http.MethodGet, specPath: "/notes/{id}/ancestors", requestPath: notePath + "/ancestors", wantStatus: http.StatusOK, validate: wantJSONArray},
+		{operationID: "getNoteRelated", method: http.MethodGet, specPath: "/notes/{id}/related", requestPath: notePath + "/related", wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"available"`},
+		{operationID: "setNotePin", method: http.MethodPost, specPath: "/notes/{id}/pin", requestPath: notePath + "/pin", body: `{"pinned":true}`, wantStatus: http.StatusOK, validate: wantJSONObject},
+		{operationID: "setNotePrivacy", method: http.MethodPost, specPath: "/notes/{id}/privacy", requestPath: notePath + "/privacy", body: `{"high_private":true}`, wantStatus: http.StatusOK, validate: wantJSONObject},
+		{operationID: "archiveChat", method: http.MethodPost, specPath: "/notes/chat", requestPath: "/notes/chat", body: `{}`, wantStatus: http.StatusBadRequest, bodyContains: "query is required"},
+		// Legacy action dispatches the BODY action; V2 dispatches the PATH
+		// actionID and ignores the body action. The task plugin echoes the
+		// dispatched actionID, so the two routes are distinguishable.
+		{operationID: "pluginAction", method: http.MethodPost, specPath: "/notes/{id}/action", requestPath: taskPath + "/action", body: `{"action":"legacyaction"}`, wantStatus: http.StatusNotFound, bodyContains: "unknown action: legacyaction"},
+		{operationID: "pluginActionV2", method: http.MethodPost, specPath: "/notes/{id}/actions/{actionID}", requestPath: taskPath + "/actions/v2action", body: `{"action":"legacyaction"}`, wantStatus: http.StatusNotFound, bodyContains: "unknown action: v2action", bodyNotContains: "legacyaction"},
+		{operationID: "uploadAttachment", method: http.MethodPost, specPath: "/notes/{id}/files", requestPath: notePath + "/files", wantStatus: http.StatusServiceUnavailable, bodyContains: "media not configured"},
+		{operationID: "uploadInlineFile", method: http.MethodPost, specPath: "/notes/{id}/files/inline", requestPath: notePath + "/files/inline", wantStatus: http.StatusServiceUnavailable, bodyContains: "media not configured"},
+		{operationID: "deleteAttachment", method: http.MethodDelete, specPath: "/notes/{id}/files/{fileID}", requestPath: notePath + "/files/99999", wantStatus: http.StatusServiceUnavailable, bodyContains: "media not configured"},
+		{operationID: "serveFile", method: http.MethodGet, specPath: "/file/{noteID}/{fileID}", requestPath: fmt.Sprintf("/file/%d/99999", standard.ID), wantStatus: http.StatusServiceUnavailable, bodyContains: "media not configured"},
+		{operationID: "headFile", method: http.MethodHead, specPath: "/file/{noteID}/{fileID}", requestPath: fmt.Sprintf("/file/%d/99999", standard.ID), wantStatus: http.StatusServiceUnavailable, bodyContains: "media not configured"},
+		// OCR/STT read vs trigger are distinguishable by their real error
+		// text: the read handler reports the missing file, the trigger
+		// handler reports the unconfigured service.
+		{operationID: "getFileOCR", method: http.MethodGet, specPath: "/files/{fileID}/ocr", requestPath: "/files/99999/ocr", wantStatus: http.StatusNotFound, withMedia: true, bodyContains: "file not found", bodyNotContains: "media service not configured"},
+		{operationID: "triggerFileOCR", method: http.MethodPost, specPath: "/files/{fileID}/ocr", requestPath: "/files/99999/ocr", wantStatus: http.StatusServiceUnavailable, bodyContains: "media service not configured"},
+		{operationID: "getFileSTT", method: http.MethodGet, specPath: "/files/{fileID}/stt", requestPath: "/files/99999/stt", wantStatus: http.StatusNotFound, withMedia: true, bodyContains: "file not found", bodyNotContains: "STT service not configured"},
+		{operationID: "triggerFileSTT", method: http.MethodPost, specPath: "/files/{fileID}/stt", requestPath: "/files/99999/stt", wantStatus: http.StatusServiceUnavailable, bodyContains: "STT service not configured"},
+		{operationID: "listTags", method: http.MethodGet, specPath: "/tags", requestPath: "/tags", wantStatus: http.StatusOK, validate: wantJSONArray},
+		{operationID: "listJobs", method: http.MethodGet, specPath: "/jobs", requestPath: "/jobs", wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"pending_count"`},
+		{operationID: "retryJob", method: http.MethodPost, specPath: "/jobs/{runID}/retry", requestPath: fmt.Sprintf("/jobs/%d/retry", retryRunID), wantStatus: http.StatusOK, bodyContains: `"retried":true`},
+		{operationID: "cancelJob", method: http.MethodPost, specPath: "/jobs/{runID}/cancel", requestPath: fmt.Sprintf("/jobs/%d/cancel", cancelRunID), wantStatus: http.StatusOK, bodyContains: `"cancelled":true`},
+		{operationID: "triggerBackup", method: http.MethodPost, specPath: "/backup/trigger", requestPath: "/backup/trigger", wantStatus: http.StatusServiceUnavailable, bodyContains: "Backups are not enabled"},
+		{operationID: "triggerPurge", method: http.MethodPost, specPath: "/backup/purge", requestPath: "/backup/purge", wantStatus: http.StatusServiceUnavailable, bodyContains: "Backups are not enabled"},
+		{operationID: "listDevices", method: http.MethodGet, specPath: "/devices", requestPath: "/devices", wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"devices"`},
+		// public: no Authorization header, so the session used by the other
+		// plans is not deleted.
+		{operationID: "logout", method: http.MethodPost, specPath: "/logout", requestPath: "/logout", wantStatus: http.StatusNoContent, public: true},
+		{operationID: "getSession", method: http.MethodGet, specPath: "/session", requestPath: "/session", wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"authenticated":true`},
+		// tools/list proves the JSON-RPC method actually dispatched.
+		{operationID: "mcpRequest", method: http.MethodPost, specPath: "/mcp", requestPath: "/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"list_todos"`},
+		// no code/state: the callback renders its HTML error page.
+		{operationID: "mastodonOAuthCallback", method: http.MethodGet, specPath: "/oauth/mastodon/callback", requestPath: "/oauth/mastodon/callback", wantStatus: http.StatusBadRequest, bodyContains: "Mastodon login failed"},
+		{operationID: "jobStats", method: http.MethodGet, specPath: "/jobs/stats", requestPath: "/jobs/stats", wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"workers"`},
+		// no autoTagger on the test server.
+		{operationID: "generateAutoTags", method: http.MethodPost, specPath: "/notes/{id}/auto-tags", requestPath: notePath + "/auto-tags", wantStatus: http.StatusServiceUnavailable, bodyContains: "auto tag generation is not configured"},
+		// chunked uploads: mediaService is nil, so start/chunk/finish answer
+		// 503; status answers 200 with status "not_found" for an unknown
+		// upload; cancel answers 404 for an unknown upload; pending lists
+		// the (empty) unfinished sessions.
+		{operationID: "chunkedUploadStart", method: http.MethodPost, specPath: "/notes/{id}/chunked/start", requestPath: notePath + "/chunked/start", body: `{}`, wantStatus: http.StatusServiceUnavailable, bodyContains: "media not configured"},
+		{operationID: "chunkedUploadPending", method: http.MethodGet, specPath: "/notes/{id}/chunked/pending", requestPath: notePath + "/chunked/pending", wantStatus: http.StatusOK, validate: wantJSONArray},
+		{operationID: "chunkedUploadStatus", method: http.MethodGet, specPath: "/notes/{id}/chunked/{uploadID}", requestPath: notePath + "/chunked/contract-missing", wantStatus: http.StatusOK, bodyContains: `"status":"not_found"`},
+		{operationID: "chunkedUploadChunk", method: http.MethodPost, specPath: "/notes/{id}/chunked/{uploadID}/chunk", requestPath: notePath + "/chunked/contract-missing/chunk", wantStatus: http.StatusServiceUnavailable, bodyContains: "media not configured"},
+		{operationID: "chunkedUploadFinish", method: http.MethodPost, specPath: "/notes/{id}/chunked/{uploadID}/finish", requestPath: notePath + "/chunked/contract-missing/finish", wantStatus: http.StatusServiceUnavailable, bodyContains: "media not configured"},
+		{operationID: "chunkedUploadCancel", method: http.MethodPost, specPath: "/notes/{id}/chunked/{uploadID}/cancel", requestPath: notePath + "/chunked/contract-missing/cancel", wantStatus: http.StatusNotFound, bodyContains: "upload session not found"},
+		// maintenance endpoints: the test server has no LLM/media/backup
+		// backends, so all but delete-search-leftovers answer 503 with their
+		// specific error text.
+		{operationID: "reindexNotes", method: http.MethodPost, specPath: "/maintenance/reindex", requestPath: "/maintenance/reindex", wantStatus: http.StatusServiceUnavailable, bodyContains: "VSS or embedding client not available"},
+		{operationID: "reindexOCR", method: http.MethodPost, specPath: "/maintenance/reindex-ocr", requestPath: "/maintenance/reindex-ocr", wantStatus: http.StatusServiceUnavailable, bodyContains: "OCR service not configured"},
+		{operationID: "reindexAllOCR", method: http.MethodPost, specPath: "/maintenance/reindex-ocr-all", requestPath: "/maintenance/reindex-ocr-all", wantStatus: http.StatusServiceUnavailable, bodyContains: "OCR service not configured"},
+		{operationID: "reindexSTT", method: http.MethodPost, specPath: "/maintenance/reindex-stt", requestPath: "/maintenance/reindex-stt", wantStatus: http.StatusServiceUnavailable, bodyContains: "STT service not configured"},
+		{operationID: "reindexAllSTT", method: http.MethodPost, specPath: "/maintenance/reindex-stt-all", requestPath: "/maintenance/reindex-stt-all", wantStatus: http.StatusServiceUnavailable, bodyContains: "STT service not configured"},
+		{operationID: "refreshAllAutoTags", method: http.MethodPost, specPath: "/maintenance/refresh-auto-tags", requestPath: "/maintenance/refresh-auto-tags", wantStatus: http.StatusServiceUnavailable, bodyContains: "Chat model not available for auto-tag refresh"},
+		{operationID: "recalculateRecipeCategories", method: http.MethodPost, specPath: "/maintenance/recalculate-recipe-categories", requestPath: "/maintenance/recalculate-recipe-categories", wantStatus: http.StatusServiceUnavailable, bodyContains: "Embedding client not available"},
+		{operationID: "deleteUnknownS3Files", method: http.MethodPost, specPath: "/maintenance/delete-unknown-s3-files", requestPath: "/maintenance/delete-unknown-s3-files", wantStatus: http.StatusServiceUnavailable, bodyContains: "Media not enabled"},
+		{operationID: "deleteSearchLeftovers", method: http.MethodPost, specPath: "/maintenance/delete-search-leftovers", requestPath: "/maintenance/delete-search-leftovers", wantStatus: leftoversStatus, validate: func(t *testing.T, w *httptest.ResponseRecorder) {
+			// 200 (VSS loaded) reports per-table orphan counts; 503 (no
+			// VSS) reports the missing extension.
+			if w.Code == http.StatusOK && !strings.Contains(w.Body.String(), "orphaned") {
+				t.Errorf("delete-search-leftovers 200 body lacks per-table counts: %s", w.Body.String())
+			}
+			if w.Code == http.StatusServiceUnavailable && !strings.Contains(w.Body.String(), "VSS not available") {
+				t.Errorf("delete-search-leftovers 503 body: %s", w.Body.String())
+			}
+		}},
+		// system status endpoints always answer 200 and report the backend
+		// state in the body; the asserted keys are specific to each payload.
+		{operationID: "printerStatus", method: http.MethodGet, specPath: "/system/printer-status", requestPath: "/system/printer-status", wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"connected"`},
+		{operationID: "aiStatus", method: http.MethodGet, specPath: "/system/ai-status", requestPath: "/system/ai-status", wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"all_ok"`},
+		{operationID: "serverStats", method: http.MethodGet, specPath: "/system/stats", requestPath: "/system/stats", wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"total_notes"`},
+		// Ingest endpoints authenticate with the ingest token, not the
+		// session. These plans send the ingest token as bearer and probe the
+		// authenticated boundary: audio/handwritten reach the media guard
+		// (503 without media/STT/OCR backends), and web ingest runs its full
+		// hermetic success path (201; the server never fetches the source
+		// URL). The 401 boundary (no/wrong token, and a session token not
+		// being accepted) is probed in TestRouteAuthBoundaries.
+		{operationID: "ingestAudio", method: http.MethodPost, specPath: "/ingest/audio", requestPath: "/ingest/audio", wantStatus: http.StatusServiceUnavailable, bearer: s.ingestToken, bodyContains: "STT service not configured"},
+		{operationID: "ingestAudioWithParent", method: http.MethodPost, specPath: "/ingest/audio/{parent_id}", requestPath: "/ingest/audio/123", wantStatus: http.StatusServiceUnavailable, bearer: s.ingestToken, bodyContains: "STT service not configured"},
+		{operationID: "ingestAudioWithParentFlag", method: http.MethodPost, specPath: "/ingest/audio/{parent_id}/{flag}", requestPath: "/ingest/audio/123/date", wantStatus: http.StatusServiceUnavailable, bearer: s.ingestToken, bodyContains: "STT service not configured"},
+		{operationID: "ingestHandwritten", method: http.MethodPost, specPath: "/ingest/handwritten", requestPath: "/ingest/handwritten", wantStatus: http.StatusServiceUnavailable, bearer: s.ingestToken, bodyContains: "OCR service not configured"},
+		{operationID: "ingestHandwrittenWithParent", method: http.MethodPost, specPath: "/ingest/handwritten/{parent_id}", requestPath: "/ingest/handwritten/123", wantStatus: http.StatusServiceUnavailable, bearer: s.ingestToken, bodyContains: "OCR service not configured"},
+		{operationID: "ingestHandwrittenWithParentFlag", method: http.MethodPost, specPath: "/ingest/handwritten/{parent_id}/{flag}", requestPath: "/ingest/handwritten/123/date", wantStatus: http.StatusServiceUnavailable, bearer: s.ingestToken, bodyContains: "OCR service not configured"},
+		{operationID: "ingestWeb", method: http.MethodPost, specPath: "/ingest/web", requestPath: "/ingest/web", body: `{"url":"https://example.com/page","content":"clipped text","title":"Contract clip"}`, wantStatus: http.StatusCreated, bearer: s.ingestToken, validate: wantJSONObject, bodyContains: `"title":"Contract clip"`},
+		{operationID: "getIngestToken", method: http.MethodGet, specPath: "/ingest/token", requestPath: "/ingest/token", wantStatus: http.StatusOK, validate: wantJSONObject, bodyContains: `"token":"contract-ingest-token"`},
 	}
 
 	covered := make(map[openAPIOperationKey]bool, len(plans))
@@ -503,7 +658,14 @@ func TestOpenAPISpecOperationCoverage(t *testing.T) {
 			} else {
 				s.mediaService = nil
 			}
-			w := doRequest(plan.method, plan.requestPath, plan.body, !plan.public)
+			authToken := token
+			if plan.public {
+				authToken = ""
+			}
+			if plan.bearer != "" {
+				authToken = plan.bearer
+			}
+			w := doRequest(plan.method, plan.requestPath, plan.body, authToken)
 			if w.Code != plan.wantStatus {
 				t.Errorf("status = %d, want %d: %s", w.Code, plan.wantStatus, w.Body.String())
 			}
@@ -515,6 +677,18 @@ func TestOpenAPISpecOperationCoverage(t *testing.T) {
 				}
 				sort.Strings(documented)
 				t.Errorf("status %s is not documented for %s %s (documented: %s)", status, plan.method, plan.specPath, strings.Join(documented, ", "))
+			}
+			// Discriminating body assertions: the response must come from the
+			// intended handler (real response text), not a status-colliding
+			// route or an SPA HTML page.
+			if plan.bodyContains != "" && !strings.Contains(w.Body.String(), plan.bodyContains) {
+				t.Errorf("body %q does not contain %q", w.Body.String(), plan.bodyContains)
+			}
+			if plan.bodyNotContains != "" && strings.Contains(w.Body.String(), plan.bodyNotContains) {
+				t.Errorf("body %q must not contain %q", w.Body.String(), plan.bodyNotContains)
+			}
+			if plan.validate != nil {
+				plan.validate(t, w)
 			}
 		})
 	}

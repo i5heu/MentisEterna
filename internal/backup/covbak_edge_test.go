@@ -101,7 +101,7 @@ func TestCovBAKWriteTarFileBodyError(t *testing.T) {
 
 func TestCovBAKBuildBundleManifestScanError(t *testing.T) {
 	// A NULL storage_key cannot be scanned into a string.
-	snapshot := covbakDBBytes(t,
+	snapshotPath := covbakDBPath(t,
 		`CREATE TABLE files (
 			id                INTEGER PRIMARY KEY,
 			storage_key       TEXT,
@@ -110,7 +110,7 @@ func TestCovBAKBuildBundleManifestScanError(t *testing.T) {
 		)`,
 		`INSERT INTO files (id, storage_key, ciphertext_sha256) VALUES (1, NULL, 'sha')`,
 	)
-	_, err := buildBundleManifest(snapshot)
+	_, err := buildBundleManifest(context.Background(), snapshotPath)
 	if err == nil || !strings.Contains(err.Error(), "scan backup media manifest") {
 		t.Fatalf("expected scan error, got %v", err)
 	}
@@ -142,18 +142,8 @@ func TestCovBAKTmpDirFailures(t *testing.T) {
 		dir := t.TempDir()
 		t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
 		svc := NewService(d.DB, newFakeBackupStore(), endpoints, key)
-		_, err := svc.snapshot()
+		_, err := svc.snapshot(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "create temp file") {
-			t.Fatalf("expected create temp error, got %v", err)
-		}
-	})
-
-	t.Run("openSnapshotDB create temp", func(t *testing.T) {
-		dir := t.TempDir()
-		snapshot := covbakDBBytes(t, `CREATE TABLE files (id INTEGER PRIMARY KEY, storage_key TEXT, ciphertext_sha256 TEXT, deleted_at DATETIME)`)
-		t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
-		_, err := buildBundleManifest(snapshot)
-		if err == nil || !strings.Contains(err.Error(), "create snapshot temp db") {
 			t.Fatalf("expected create temp error, got %v", err)
 		}
 	})
@@ -179,8 +169,10 @@ func TestCovBAKTmpDirFailures(t *testing.T) {
 				Version: bundleVersion, DBPath: bundleDBPath,
 				Media: []bundleMediaEntry{entry},
 			})},
-			covbakTarEntry{bundleDBPath, []byte("db")},
+			// Put media first so this exercises the media spool before the DB
+			// spool shares the same intentionally invalid TMPDIR.
 			covbakTarEntry{bundleMediaPrefix + "k", body},
+			covbakTarEntry{bundleDBPath, []byte("db")},
 		)
 		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 		_, err := RestorePayload(context.Background(), bytes.NewReader(data), out, newFakeBackupStore(), endpoints)

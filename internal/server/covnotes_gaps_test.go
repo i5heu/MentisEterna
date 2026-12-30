@@ -668,8 +668,8 @@ func TestCovnotesStreamSearchNotesSemanticErrors(t *testing.T) {
 }
 
 func TestCovnotesMergeAttachmentSearchHitsErrors(t *testing.T) {
-	// Why: the merge tolerates some failures (swallowed) and propagates
-	// others; each branch is pinned with a distinct fault.
+	// Why: every merge failure propagates so search cannot silently return
+	// incomplete results; each branch is pinned with a distinct fault.
 	t.Run("exists check error propagates", func(t *testing.T) {
 		// Why: a broken database must surface, not look like "no table".
 		s := newTestServerWithEmbedder(t)
@@ -680,27 +680,25 @@ func TestCovnotesMergeAttachmentSearchHitsErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("MATCH query error is swallowed", func(t *testing.T) {
-		// Why: a corrupt vector table must not break note search — the
-		// merge degrades to no attachment hits.
+	t.Run("MATCH query error propagates", func(t *testing.T) {
+		// Why: a corrupt vector table must surface as a failed search rather
+		// than silently degrading to incomplete attachment results.
 		s := newTestServerWithEmbedder(t)
 		covnotesExec(t, s, `DROP TABLE vss_files_ocr`)
 		covnotesExec(t, s, `CREATE TABLE vss_files_ocr (rowid INTEGER PRIMARY KEY, ocr_embedding TEXT, distance REAL)`)
 		covnotesExec(t, s, `INSERT INTO vss_files_ocr (rowid, ocr_embedding, distance) VALUES (1, '[0.1]', 0.5)`)
 		scores := map[int64]*noteSearchScore{}
-		// The real table has no MATCH support: the query errors and the
-		// merge must swallow it.
-		if err := s.mergeAttachmentSearchHits(scores, "[0.1]", "vss_files_ocr", "ocr_embedding", nil); err != nil {
-			t.Fatalf("MATCH error must be swallowed, got %v", err)
+		if err := s.mergeAttachmentSearchHits(scores, "[0.1]", "vss_files_ocr", "ocr_embedding", nil); err == nil {
+			t.Fatal("MATCH error must propagate")
 		}
 		if len(scores) != 0 {
 			t.Fatalf("scores changed: %v", scores)
 		}
 	})
 
-	t.Run("ref query error is swallowed", func(t *testing.T) {
-		// Why: a broken files_refs must not break search either — the
-		// vector hit simply yields no note mapping.
+	t.Run("ref query error propagates", func(t *testing.T) {
+		// Why: a broken files_refs mapping must fail the search instead of
+		// silently dropping every attachment hit.
 		s := newTestServerWithEmbedder(t)
 		n := helperCreateNoteSync(t, s, "N", "body", nil)
 		vec, err := s.llm.GenerateEmbedding("ocr text")
@@ -712,8 +710,8 @@ func TestCovnotesMergeAttachmentSearchHitsErrors(t *testing.T) {
 		covnotesExec(t, s, fmt.Sprintf(`INSERT INTO vss_files_ocr(rowid, ocr_embedding) VALUES (%d, '%s')`, fileID, vecJSON))
 		covnotesExec(t, s, `DROP TABLE files_refs`)
 		scores := map[int64]*noteSearchScore{}
-		if err := s.mergeAttachmentSearchHits(scores, vecJSON, "vss_files_ocr", "ocr_embedding", nil); err != nil {
-			t.Fatalf("ref query error must be swallowed, got %v", err)
+		if err := s.mergeAttachmentSearchHits(scores, vecJSON, "vss_files_ocr", "ocr_embedding", nil); err == nil {
+			t.Fatal("ref query error must propagate")
 		}
 	})
 }

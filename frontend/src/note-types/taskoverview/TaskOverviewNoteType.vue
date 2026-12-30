@@ -442,6 +442,8 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { usePluginAction } from "../shared/usePluginAction.js";
 import { useTaskEventBus } from "../shared/useTaskEventBus.js";
+import { useTaskOverviewStatusActions } from "./useTaskOverviewStatusActions.js";
+import { fetchNote } from "../../api.js";
 import {
     forceReasonLabel,
     formatHistoryDate,
@@ -468,8 +470,7 @@ const { loading: loadingDaily, execute: execDailyTasks } = usePluginAction(
 const { execute: execQuickStatus } = usePluginAction(() => props.token);
 const statusLoading = ref({});
 
-const { emitStatusChange, onStatusChange, onSubtaskChange } =
-    useTaskEventBus();
+const { onStatusChange, onSubtaskChange } = useTaskEventBus();
 
 const viewData = ref({
     tasks: [],
@@ -646,15 +647,18 @@ async function generateDailyTasks() {
     }
 }
 
+const { quickSetStatus: runQuickStatus } = useTaskOverviewStatusActions({
+    overviewNoteID: () => props.note?.id,
+    token: () => props.token,
+    execQuickStatus,
+    fetchNote,
+    updateLocalTaskStatus,
+});
+
 async function quickSetStatus(taskNoteId, status) {
     statusLoading.value = { ...statusLoading.value, [taskNoteId]: true };
     try {
-        await execQuickStatus(props.note.id, "quick_set_status", {
-            task_note_id: taskNoteId,
-            status,
-        });
-        updateLocalTaskStatus(taskNoteId, status);
-        emitStatusChange(taskNoteId, status);
+        await runQuickStatus(taskNoteId, status);
     } catch {
         // Error handled silently
     } finally {

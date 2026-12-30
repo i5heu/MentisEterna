@@ -15,7 +15,7 @@ import (
 // generateSubTasksTask is the job task handler for LLM-planned task subtasks.
 // Payload: {"note_id": N}. Generated subtasks are APPENDED to any existing
 // ones; nothing existing is deleted.
-func (s *Server) generateSubTasksTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) generateSubTasksTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.subtaskGen == nil {
 		return "", fmt.Errorf("generate_subtasks: no subtask generator configured")
@@ -30,11 +30,14 @@ func (s *Server) generateSubTasksTask(_ context.Context, rt *jobs.RunContext) (s
 		return "", fmt.Errorf("generate_subtasks: missing note_id")
 	}
 
-	added, err := s.generateAndPersistSubTasks(context.Background(), db, p.NoteID)
+	added, err := s.generateAndPersistSubTasks(ctx, db, p.NoteID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Sprintf("Skipped subtask generation for missing note %d", p.NoteID), nil
 	}
 	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	s.notifyNotesChanged("subtasks_generated", p.NoteID)
@@ -46,8 +49,11 @@ func (s *Server) generateSubTasksTask(_ context.Context, rt *jobs.RunContext) (s
 // appends non-duplicate generated rows to ct_task_subtasks. Returns the
 // number of rows added.
 func (s *Server) generateAndPersistSubTasks(ctx context.Context, db *sql.DB, noteID int64) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	var title, body string
-	err := db.QueryRow(`
+	err := db.QueryRowContext(ctx, `
 		SELECT n.title, COALESCE(u.body, '') AS body
 		FROM notes n
 		LEFT JOIN updates u ON u.id = (
@@ -60,13 +66,13 @@ func (s *Server) generateAndPersistSubTasks(ctx context.Context, db *sql.DB, not
 	}
 
 	var description string
-	err = db.QueryRow(`SELECT COALESCE(description, '') FROM ct_task_config WHERE note_id = ?`, noteID).Scan(&description)
+	err = db.QueryRowContext(ctx, `SELECT COALESCE(description, '') FROM ct_task_config WHERE note_id = ?`, noteID).Scan(&description)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("generate_subtasks: load task config: %w", err)
 	}
 
 	// Existing subtask labels, normalized for duplicate detection.
-	rows, err := db.Query(`SELECT label FROM ct_task_subtasks WHERE note_id = ?`, noteID)
+	rows, err := db.QueryContext(ctx, `SELECT label FROM ct_task_subtasks WHERE note_id = ?`, noteID)
 	if err != nil {
 		return 0, fmt.Errorf("generate_subtasks: load existing subtasks: %w", err)
 	}
@@ -90,7 +96,7 @@ func (s *Server) generateAndPersistSubTasks(ctx context.Context, db *sql.DB, not
 
 	release := llm.BeginBackendUse(s.subtaskGen)
 	defer release()
-	suggestion, err := s.subtaskGen.GenerateSubTasks(llm.SubTaskGenerationInput{
+	suggestion, err := llm.GenerateSubTasksContext(ctx, s.subtaskGen, llm.SubTaskGenerationInput{
 		Title:            title,
 		Description:      description,
 		Body:             body,
@@ -99,6 +105,12 @@ func (s *Server) generateAndPersistSubTasks(ctx context.Context, db *sql.DB, not
 	})
 	if err != nil {
 		return 0, fmt.Errorf("generate_subtasks: generate: %w", err)
+	}
+	// A run canceled while the model was planning must not persist the late
+	// suggestion (plain SubTaskGenerator mocks cannot be interrupted
+	// mid-call, so this boundary check is what stops them).
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
 
 	added := 0
@@ -115,7 +127,7 @@ func (s *Server) generateAndPersistSubTasks(ctx context.Context, db *sql.DB, not
 			continue
 		}
 		existing[key] = true
-		if _, err := db.Exec(
+		if _, err := db.ExecContext(ctx,
 			`INSERT INTO ct_task_subtasks (note_id, label, checked, description) VALUES (?, ?, 0, ?)`,
 			noteID, label, strings.TrimSpace(item.Description),
 		); err != nil {

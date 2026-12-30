@@ -56,11 +56,17 @@ type Server struct {
 	mcpToken      string
 	mcpServer     *mcp.Server
 	mcpTunnel     *mcptunnel.Client
-	// chunkDoneMu serializes read-modify-write updates of
-	// upload_sessions.chunks_done (addChunkDone); without it two concurrent
-	// chunk uploads can each append to a stale snapshot and lose a chunk.
-	chunkDoneMu sync.Mutex
-	uploadLocks chunkedUploadLocks
+	uploadLocks   chunkedUploadLocks
+	// Upload resolution hooks are optional deterministic, per-server test seams.
+	beforeUploadResolutionInsert func()
+	afterUploadResolutionInsert  func()
+	// chunkedAutoFinishWG lets deterministic tests join bare auto-finish workers.
+	// Start's shutdown path (there is no separate Server.Stop method) deliberately
+	// does not Wait for them: finalization currently uses a background context and
+	// includes non-context DB/filesystem calls plus long S3 timeouts, so cancellation
+	// cannot bound a wait safely. Durable upload_sessions state is sufficient for
+	// recovery: initialize calls failInterruptedUploadFinalizations on restart.
+	chunkedAutoFinishWG sync.WaitGroup
 }
 
 func (s *Server) configOrDefault() *config.Config {

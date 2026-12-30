@@ -11,7 +11,8 @@ cmd/restore/     — one-shot tool: download + decrypt a backup from S3
 internal/backup/ — AES-256-GCM encrypted database backups to S3
 internal/db/     — SQLite wrapper + migration orchestration (db.go), domain migrations
                  (migrate_auth/jobs/notes/media/tags/fts/vector.go), auth, session management
-internal/llm/    — LocalAI embedding client (interface: Embedder)
+internal/llm/    — LocalAI embedding/chat clients; legacy interfaces plus optional
+                 context-aware cancellation helpers (context.go)
 internal/media/ — encrypted file storage lifecycle (service.go), replica repair (repair.go),
                  deletion/inline/unknown-S3 maintenance (maintenance.go), OCR/STT
 internal/mcp/    — MCP JSON-RPC protocol core (transport-agnostic)
@@ -598,7 +599,7 @@ frontend/src/note-types/
 ├── shared/
 │   ├── SchemaNoteType.vue               # Schema-driven rendering fallback
 │   ├── UnsupportedNoteType.vue          # Unknown-type fallback
-│   ├── useNoteTypeDraft.js              # Shared composable for draft sync
+│   ├── useNoteTypeSync.js               # Shared note-identity/deep-echo draft sync (unit-tested)
 │   └── usePluginAction.js               # Shared composable for RPC calls
 ├── recipe/
 │   ├── RecipeNoteType.vue               # Ingredient/details editor + hydration/print orchestration
@@ -1075,13 +1076,13 @@ Emits:
 
 ### Guard pattern for echo-back loops
 
-Components that hydrate local state from the `customData` prop AND emit `update:customData` on local edits must use a `hydrating` guard flag to break the feedback loop:
+Components that hydrate local state from the `customData` prop AND emit `update:customData` on local edits must break the feedback loop:
 
 ```
 local edit → emit → parent sets customData → prop change → hydrate → deep watcher → emit → ...
 ```
 
-The fix: hydrate on `props.note.id` change (note identity), not on every `customData` prop update. See `RecipeNoteType.vue` for the reference implementation.
+Use `note-types/shared/useNoteTypeSync.js`: it hydrates on `props.note.id`, compares canonical deep snapshots rather than object identity (the renderer creates a fresh merged object on every recompute), suppresses hydration/parent echoes, and still accepts genuine external updates. `TaskNoteType.vue`, `RecipeNoteType.vue`, and `LlmInferencerNoteType.vue` are the reference migrations; `frontend/src/__tests__/useNoteTypeSync.test.js` pins the round-trip contract. Components with several local refs can use the `sources`/`readDraft`/`applyDraft` adapters, and `serialize` must preserve the exact persisted payload shape (including write-only and UI-only field rules).
 
 ## Testing Plugins
 
@@ -1158,6 +1159,7 @@ make e2e-ext     # real-Chromium options UI + page/top-frame/iframe capture + AP
 ```bash
 make test-standard  # focused Go/Jest/extension regressions; enforced below 3 s
 make test-standard-warmup  # optional cold-cache build/test warm-up
+make test-race      # race detector for server/jobs/db/media/backup (also in CI)
 make test           # alias for test-standard
 make test-full      # make check + both real-Chromium E2E suites
 make check          # build + vet + lint + all unit/integrity tests + script self-tests + frontend/extension builds
@@ -1279,7 +1281,9 @@ refreshes, backups, media sweeps, plugin cron jobs) runs on the job system in
 
 Non-secret settings are read from a TOML config file (default `config.toml`);
 the fully-documented template is `config.default.toml` (`config.container.toml`
-holds container-appropriate defaults, baked into the Docker image). Each
+holds container-appropriate defaults, baked into the Docker image). Every active
+value in the template matches `DefaultConfig()`; optional examples are commented
+out, and `TestDefaultTemplateMatchesBuiltInDefaults` fails on drift. Each
 binary's `main` takes a `-config <path>` flag and falls back to built-in
 defaults if the file is absent.
 
@@ -1362,7 +1366,7 @@ INSERT INTO vss_notes(rowid, body_embedding) VALUES (?, ?);
 
 **Embedding dimension**: 2560. The mock embedder in tests uses 2560 — keep them in sync with whichever embedding model you use.
 
-**Auth**: Password-based (SHA-512, stored in `auth` table) + WebAuthn passkeys. Sessions last 24 hours. `initAdminPassword()` runs at server startup.
+**Auth**: Password-based (Argon2id, stored in `auth` table; legacy SHA-512 hashes verify and upgrade in-place after successful login) + WebAuthn passkeys. Sessions last 24 hours. `initAdminPassword()` runs at server startup.
 
 **Static serving**: Go server serves `FrontEndDist/` as an SPA (falls back to `index.html` for unknown paths). Must `npm run build` to reflect frontend changes in production mode.
 
@@ -1509,13 +1513,15 @@ Design notes:
 
 ## Encrypted Backups
 
-AES-256-GCM encrypted database backups to S3, with automated retention (max 3/day for 7d, 1/week for 3m, 1/month for 5y). Full documentation: [`docs/Backups.md`](docs/Backups.md).
+AES-256-GCM encrypted database backups to S3, with automated retention (max 3/day for 7d, 1/week for 3m, 1/month for 5y). New objects use the streaming `MEB1` version 2 format: bounded-memory chunks plus an authenticated final chunk-count marker that rejects strict-prefix truncation and trailing data. Nonempty version 1 chunk streams and legacy one-shot objects remain restorable; ambiguous header-only v1 payloads are rejected. Restore runs SQLite `PRAGMA integrity_check` before atomic installation. Full documentation: [`docs/Backups.md`](docs/Backups.md).
 
 Key files:
 
 ```
-internal/backup/crypto.go     — AES-256-GCM Encrypt/Decrypt, KeyFromHex, GenerateKey
+internal/backup/crypto.go     — AES-256-GCM one-shot + MEB1 v1/v2 streaming crypto
 internal/backup/backup.go     — Service orchestrator (snapshot + encrypt + upload, retention purge)
+internal/backup/bundle.go     — streaming tar bundle, restore, media hashes, atomic output
+internal/backup/stream.go     — context-aware streaming readers/writers/copies
 internal/backup/retention.go  — Retention policy classification and purge logic
 cmd/restore/main.go           — CLI tool (download + decrypt → output file)
 ```
@@ -1532,8 +1538,9 @@ cmd/restore/main.go           — CLI tool (download + decrypt → output file)
 
 - `notes`: id, title, parent_id, created_at, pinned, type, high_private — **no body/updated_at columns** (migrated out)
 - `updates`: id, note_id, body, created_at — append-only history
+- `upload_sessions.file_id`: nullable FK to `files(id)`; chunked media creation links it once in the same transaction as the file/ref, before replica I/O. Deletion/cancellation accepts this link or the legacy `finish_result.file.id` JSON. Startup recovery verifies readability and can re-encrypt `assembled` with the stored key/nonce to resume the same file after hash verification; it never creates a duplicate. An unreadable deferred row returns to `uploading` with its link/chunks preserved for client retry, while terminal rows expire normally. Inline ref reconciliation runs under `BEGIN IMMEDIATE` and uses the latest committed `updates.body` (the caller's body is only a fallback when no revision exists), so stale retries cannot overwrite newer refs.
 - `vss_notes`: rowid (= notes.id), body_embedding (JSON float array, 2560-dim)
-- `auth`: id, username, password_hash (SHA-512 hex)
+- `auth`: id, username, password_hash (Argon2id; legacy SHA-512 hex upgrades on login)
 - `sessions`: token, username, expires_at
 - `secrets`: key, value — machine-generated credentials (auto-generated MCP tunnel token lives here as `mcp_tunnel_token`)
 - DB opened with `_journal_mode=WAL&_foreign_keys=on`

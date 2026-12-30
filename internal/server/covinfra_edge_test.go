@@ -338,8 +338,7 @@ func TestCovinfraHandleServerStatsOptionalBranches(t *testing.T) {
 func TestCovinfraFinalizeChunkedUploadSessionIOErrors(t *testing.T) {
 	t.Run("assembled file cannot be created", func(t *testing.T) {
 		// Failure mode prevented: an unwritable chunk directory must fail
-		// the session loudly (status=failed) instead of persisting a
-		// truncated file.
+		// loudly without persisting a truncated file or poisoning retry.
 		s, _ := newTestServerWithMedia(t)
 		noteID := covinfraCreateNoteDirect(t, s, "fin-io-err")
 		uploadID := "covinfra-io-" + fmt.Sprintf("%d", time.Now().UnixNano())
@@ -358,11 +357,11 @@ func TestCovinfraFinalizeChunkedUploadSessionIOErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "create assembled file") {
 			t.Fatalf("err = %v, want create-assembled-file", err)
 		}
-		if got := covinfraSessionStatus(t, s, uploadID); got != "failed" {
-			t.Fatalf("status = %q, want failed", got)
+		if got := covinfraSessionStatus(t, s, uploadID); got != "uploading" {
+			t.Fatalf("status = %q, want uploading", got)
 		}
 	})
-	t.Run("media layer failure marks failed", func(t *testing.T) {
+	t.Run("media layer failure remains retryable", func(t *testing.T) {
 		s, _ := newTestServerWithMedia(t)
 		noteID := covinfraCreateNoteDirect(t, s, "fin-media-err")
 		uploadID := "covinfra-media-" + fmt.Sprintf("%d", time.Now().UnixNano())
@@ -383,15 +382,15 @@ func TestCovinfraFinalizeChunkedUploadSessionIOErrors(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected media-layer error")
 		}
-		if got := covinfraSessionStatus(t, s, uploadID); got != "failed" {
-			t.Fatalf("status = %q, want failed", got)
+		if got := covinfraSessionStatus(t, s, uploadID); got != "uploading" {
+			t.Fatalf("status = %q, want uploading", got)
 		}
 	})
 }
 
 // TestCovinfraMaybeAutoFinishFailure covers the auto-finish goroutine's
-// error-log branch: a complete session whose chunk file is missing fails
-// finalization asynchronously and marks the session failed.
+// error-log branch: a complete session whose chunk file is missing returns
+// to the resumable uploading state instead of becoming terminally failed.
 func TestCovinfraMaybeAutoFinishFailure(t *testing.T) {
 	s, _ := newTestServerWithMedia(t)
 	noteID := covinfraCreateNoteDirect(t, s, "autofinish-fail")
@@ -400,16 +399,9 @@ func TestCovinfraMaybeAutoFinishFailure(t *testing.T) {
 	// No chunk file on disk: finalize fails with "missing chunk 0".
 
 	s.maybeAutoFinishChunkedUpload(noteID, uploadID, 1, 1)
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if got := covinfraSessionStatus(t, s, uploadID); got == "failed" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("auto-finish never marked the session failed")
-		}
-		time.Sleep(5 * time.Millisecond)
+	waitForChunkedAutoFinish(t, s)
+	if got := covinfraSessionStatus(t, s, uploadID); got != "uploading" {
+		t.Fatalf("status = %q, want retryable uploading", got)
 	}
 }
 

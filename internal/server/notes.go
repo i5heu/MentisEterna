@@ -102,7 +102,11 @@ func (s *Server) enrichDetailContext(ctx context.Context, n *NoteDetail) {
 	// file URLs. This handles the case where inline uploads completed
 	// after the note was saved (or while the tab was closed).
 	if s.db != nil {
-		n.Body = s.resolveUploadPlaceholders(n.ID, n.Body)
+		resolved, err := s.resolveUploadPlaceholdersContext(ctx, n.ID, n.Body)
+		if err != nil {
+			log.Printf("chunked upload: resolve placeholders for note %d: %v", n.ID, err)
+		}
+		n.Body = resolved
 	}
 
 	// Load manual tags for all note types (including standard).
@@ -433,7 +437,7 @@ func (s *Server) getNote(w http.ResponseWriter, r *http.Request) {
 		Type: sum.Type, Pinned: sum.Pinned, HighPrivate: sum.HighPrivate,
 		Body: sum.Body, CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
 	}
-	s.enrichDetail(&n)
+	s.enrichDetailContext(r.Context(), &n)
 	n.Attachments, _ = s.loadNoteAttachments(n.ID)
 	writeJSON(w, http.StatusOK, n)
 }
@@ -475,7 +479,11 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resolvedBody := s.resolveUploadPlaceholders(id, in.Body)
+	resolvedBody, err := s.resolveUploadPlaceholdersContext(ctx, id, in.Body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		writeErr(w, err)
@@ -601,68 +609,116 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	id, ok := noteID(w, r)
 	if !ok {
 		return
 	}
 
+	// Ownership checks, index cleanup, file soft-deletion, and note removal
+	// share one transaction. Any transient lookup or cleanup failure leaves
+	// the note and every file untouched instead of silently losing ownership.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var parentRef sql.NullInt64
-	_ = s.db.QueryRow(`SELECT parent_id FROM notes WHERE id = ?`, id).Scan(&parentRef)
+	if err := tx.QueryRowContext(ctx, `SELECT parent_id FROM notes WHERE id = ?`, id).Scan(&parentRef); errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	} else if err != nil {
+		writeErr(w, err)
+		return
+	}
 
 	detachedChildIDs := make([]int64, 0)
-	rows, err := s.db.Query(`SELECT id FROM notes WHERE parent_id = ? ORDER BY id ASC`, id)
-	if err == nil {
-		for rows.Next() {
-			var childID int64
-			if scanErr := rows.Scan(&childID); scanErr != nil {
-				log.Printf("live: scan child id for note %d delete: %v", id, scanErr)
-				continue
-			}
-			detachedChildIDs = append(detachedChildIDs, childID)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM notes WHERE parent_id = ? ORDER BY id ASC`, id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	for rows.Next() {
+		var childID int64
+		if err := rows.Scan(&childID); err != nil {
+			_ = rows.Close()
+			writeErr(w, err)
+			return
 		}
-		if rowsErr := rows.Err(); rowsErr != nil {
-			log.Printf("live: list child ids for note %d delete: %v", id, rowsErr)
-		}
+		detachedChildIDs = append(detachedChildIDs, childID)
+	}
+	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-	} else {
-		log.Printf("live: query child ids for note %d delete: %v", id, err)
+		writeErr(w, err)
+		return
+	}
+	if err := rows.Close(); err != nil {
+		writeErr(w, err)
+		return
 	}
 
 	// Collect deletable file IDs BEFORE deleting the note (refs still exist).
 	var deletableFiles []int64
 	if s.mediaService != nil {
-		var err error
-		deletableFiles, err = s.mediaService.CollectDeletableFilesAfterNoteDelete(context.Background(), id)
+		deletableFiles, err = s.mediaService.CollectDeletableFilesAfterNoteDeleteTx(ctx, tx, id)
 		if err != nil {
-			log.Printf("media: collect deletable files for note %d: %v", id, err)
+			writeErr(w, fmt.Errorf("media: collect deletable files for note %d: %w", id, err))
+			return
+		}
+		// ON DELETE CASCADE on pending_inline_note_id would otherwise
+		// hard-delete even shared files that must survive this note.
+		if err := s.mediaService.DetachPendingInlineFilesTx(ctx, tx, id); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if len(deletableFiles) > 0 {
+			if err := s.mediaService.SoftDeleteFilesTx(ctx, tx, deletableFiles); err != nil {
+				writeErr(w, fmt.Errorf("media: soft delete files for note %d: %w", id, err))
+				return
+			}
 		}
 	}
 
 	if s.db.VSSAvailable() {
-		if err := searchindex.DeleteNoteIndex(s.db.DB, id); err != nil {
-			log.Printf("search: delete index for note %d: %v", id, err)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+searchindex.VecTableName+` WHERE rowid IN (SELECT id FROM `+searchindex.ChunkTableName+` WHERE note_id = ?)`, id); err != nil {
+			writeErr(w, fmt.Errorf("search: delete vectors for note %d: %w", id, err))
+			return
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+searchindex.ChunkTableName+` WHERE note_id = ?`, id); err != nil {
+			writeErr(w, fmt.Errorf("search: delete chunks for note %d: %w", id, err))
+			return
+		}
+		// Clean up any legacy whole-note vector row in the same transaction.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vss_notes WHERE rowid = ?`, id); err != nil {
+			writeErr(w, fmt.Errorf("search: delete legacy index for note %d: %w", id, err))
+			return
 		}
 	}
 
-	res, err := s.db.Exec(`DELETE FROM notes WHERE id = ?`, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, id)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, err := res.RowsAffected(); err != nil {
+		writeErr(w, err)
+		return
+	} else if n == 0 {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-
-	// Clean up any legacy whole-note vector row.
-	if s.db.VSSAvailable() {
-		_, _ = s.db.Exec(`DELETE FROM vss_notes WHERE rowid = ?`, id)
+	if err := tx.Commit(); err != nil {
+		writeErr(w, err)
+		return
 	}
 
-	// Soft-delete files that have no remaining refs and enqueue replica deletion.
+	// Replica deletion must happen after commit. The media repair sweep also
+	// selects soft-deleted files, so a queue failure is loud and retryable.
 	if s.mediaService != nil && len(deletableFiles) > 0 {
-		if err := s.mediaService.SoftDeleteFiles(deletableFiles); err != nil {
-			log.Printf("media: soft delete files for note %d: %v", id, err)
+		if err := s.mediaService.EnqueueFileDeletes(deletableFiles); err != nil {
+			log.Printf("media: ERROR enqueue replica deletion for note %d: %v (repair sweep will retry)", id, err)
 		}
 	}
 
@@ -888,8 +944,13 @@ func (s *Server) getNoteChildren(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cn := ChildNote{NoteSummary: n}
-		// Resolve upload placeholders in the body for inline display.
-		cn.Body = s.resolveUploadPlaceholders(n.ID, n.Body)
+		// Resolve upload placeholders in the body for inline display. Read
+		// paths retain unresolved markers and log lookup failures.
+		resolvedBody, resolveErr := s.resolveUploadPlaceholdersContext(r.Context(), n.ID, n.Body)
+		if resolveErr != nil {
+			log.Printf("chunked upload: resolve placeholders for child note %d: %v", n.ID, resolveErr)
+		}
+		cn.Body = resolvedBody
 		// get child count (number of notes whose parent_id is this child's id)
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM notes WHERE parent_id = ?`, n.ID).Scan(&cn.ChildCount)
 		// load attachments (skip on error)

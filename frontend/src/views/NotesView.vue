@@ -852,6 +852,8 @@
             :close="closeThreadSidebar"
             :open-in-main="selectNote"
             :open-note-by-id="selectNoteById"
+            :on-note-type-sync="syncThreadCustomData"
+            :on-note-type-update="rejectThreadCustomDataUpdate"
         />
 
         <!-- Delete confirm modal -->
@@ -1202,6 +1204,8 @@ const {
     cancelThreadEdit,
     saveThreadEdit,
     applyThreadDetail,
+    syncThreadCustomData,
+    rejectThreadCustomDataUpdate,
     loadThreadChildren,
     openThreadSidebar,
     closeThreadSidebar,
@@ -1219,6 +1223,13 @@ const {
     updateNoteContent,
     loadNotes,
     afterThreadSave,
+    onCustomDataSync: (noteID, data) => {
+        if (selected.value?.id === noteID) {
+            // Action sync is persisted server-side; never mark the main editor
+            // dirty or mutate the selected note's plugin object.
+            customData.value = data;
+        }
+    },
     children,
     saveError,
     selectNote,

@@ -11,6 +11,7 @@
             :customData="resolvedCustomData"
             :uiSchema="resolvedUiSchema"
             :actionError="actionError"
+            :disableCustomDataUpdates="disableCustomDataUpdates"
             @selectNote="(id) => $emit('selectNote', id)"
             @update:customData="(d) => $emit('update:customData', d)"
             @syncCustomData="(d) => $emit('syncCustomData', d)"
@@ -57,6 +58,9 @@ const props = defineProps({
     customData: { type: Object, default: null },
     uiSchema: { type: Object, default: null },
     actionError: { type: String, default: "" },
+    // View-only hosts can reject unsupported local update fallbacks while
+    // still accepting syncCustomData from already-persisted actions.
+    disableCustomDataUpdates: { type: Boolean, default: false },
 });
 
 defineEmits(["selectNote", "update:customData", "syncCustomData", "import:recipes"]);

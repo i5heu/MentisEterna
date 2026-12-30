@@ -855,13 +855,18 @@ func TestCovnotesMergeAttachmentSearchHits(t *testing.T) {
 	s := newTestServerWithEmbedder(t)
 	n := helperCreateNoteSync(t, s, "Attach Note", "body", nil)
 
-	// Missing table → no-op, no error.
+	// An allowlisted but missing table → no-op, no error.
+	covnotesExec(t, s, `DROP TABLE vss_files_stt`)
 	scores := map[int64]*noteSearchScore{}
-	if err := s.mergeAttachmentSearchHits(scores, "[]", "vss_nonexistent_table", "embedding", nil); err != nil {
-		t.Fatalf("missing table: %v", err)
+	if err := s.mergeAttachmentSearchHits(scores, "[]", "vss_files_stt", "stt_embedding", nil); err != nil {
+		t.Fatalf("missing allowlisted table: %v", err)
 	}
 	if len(scores) != 0 {
 		t.Fatalf("missing table changed scores: %v", scores)
+	}
+	// Arbitrary interpolated identifiers are rejected before touching SQL.
+	if err := s.mergeAttachmentSearchHits(scores, "[]", "vss_nonexistent_table", "embedding", nil); !errors.Is(err, errInvalidAttachmentSearchIdentifier) {
+		t.Fatalf("arbitrary identifier error = %v, want errInvalidAttachmentSearchIdentifier", err)
 	}
 
 	// Existing but empty table → no-op.

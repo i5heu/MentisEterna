@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/i5heu/MentisEterna/internal/jobs"
 	"github.com/i5heu/MentisEterna/internal/llm"
@@ -22,7 +23,7 @@ import (
 
 // syncEmbeddingTask is the job task handler for vector embedding generation.
 // It re-reads the current note state so title/path/tag changes are indexed too.
-func (s *Server) syncEmbeddingTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) syncEmbeddingTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.llm == nil {
 		return "", fmt.Errorf("vss_index: no embedding client configured")
@@ -36,20 +37,26 @@ func (s *Server) syncEmbeddingTask(_ context.Context, rt *jobs.RunContext) (stri
 	if p.NoteID <= 0 {
 		return "", fmt.Errorf("vss_index: invalid note_id")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
-	doc, err := searchindex.LoadDocument(db, p.NoteID)
+	doc, err := searchindex.LoadDocumentContext(ctx, db, p.NoteID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Sprintf("Skipped note %d: deleted before indexing", p.NoteID), nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("load note document: %w", err)
 	}
-	chunkCount, err := searchindex.ReplaceNoteIndex(db, s.llm, doc)
+	chunkCount, err := searchindex.ReplaceNoteIndexContext(ctx, db, s.llm, doc)
 	if err != nil {
 		return "", fmt.Errorf("replace note search index: %w", err)
 	}
-	// Clean up any legacy whole-note vector row.
-	_, _ = db.Exec(`DELETE FROM vss_notes WHERE rowid = ?`, p.NoteID)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// Clean up any legacy whole-note vector row (best-effort, as before).
+	_, _ = db.ExecContext(ctx, `DELETE FROM vss_notes WHERE rowid = ?`, p.NoteID)
 	return fmt.Sprintf("Indexed note %d (%d search chunks)", p.NoteID, chunkCount), nil
 }
 
@@ -87,27 +94,64 @@ func (s *Server) enqueueVSSIndex(noteID int64) {
 	}
 }
 
+// maxGeneratedTitleRunes caps auto-generated note titles. The cap is in
+// runes, not bytes: the previous byte-based cut (title[:60]) could split a
+// multi-byte UTF-8 encoding mid-rune and store invalid UTF-8 in notes.title.
+const maxGeneratedTitleRunes = 60
+
+// truncateRunes shortens s to at most max runes. It never splits a UTF-8
+// encoding, so the result is always valid UTF-8 even when the cut point
+// falls inside a multi-byte character.
+func truncateRunes(s string, max int) string {
+	if max < 0 {
+		max = 0
+	}
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	return string([]rune(s)[:max])
+}
+
 // generateTitleForNote generates a title from the given body via the title
 // model, updates the note, and refreshes its search index. It returns the
 // generated title ("" when the model produced nothing usable).
+//
+// This is the compatibility wrapper for callers without a context (the
+// ingest path); job runs use generateTitleForNoteContext so cancellation
+// propagates.
 func (s *Server) generateTitleForNote(db *sql.DB, noteID int64, body string) (string, error) {
+	return s.generateTitleForNoteContext(context.Background(), db, noteID, body)
+}
+
+// generateTitleForNoteContext is the ctx-aware variant of
+// generateTitleForNote. The title model call goes through
+// llm.GenerateTitleContext: with the production *llm.ChatClient a canceled
+// run aborts the in-flight HTTP request; with plain llm.Generator mocks the
+// call runs to completion but a run canceled while the model was thinking
+// is still detected immediately after the call returns — the late result is
+// discarded and no title update, re-index, or broadcast happens.
+func (s *Server) generateTitleForNoteContext(ctx context.Context, db *sql.DB, noteID int64, body string) (string, error) {
 	if s.titleClient == nil {
 		return "", fmt.Errorf("generate_title: no chat client configured")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	release := llm.BeginBackendUse(s.titleClient)
 	defer release()
-	title, err := s.titleClient.GenerateTitle(body)
+	title, err := llm.GenerateTitleContext(ctx, s.titleClient, body)
 	if err != nil {
 		return "", fmt.Errorf("generate title: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return "", nil
 	}
-	if len(title) > 60 {
-		title = title[:60]
-	}
-	if _, err := db.Exec(`UPDATE notes SET title = ? WHERE id = ?`, title, noteID); err != nil {
+	title = truncateRunes(title, maxGeneratedTitleRunes)
+	if _, err := db.ExecContext(ctx, `UPDATE notes SET title = ? WHERE id = ?`, title, noteID); err != nil {
 		return "", fmt.Errorf("update title: %w", err)
 	}
 	s.enqueueVSSIndex(noteID)
@@ -117,7 +161,7 @@ func (s *Server) generateTitleForNote(db *sql.DB, noteID int64, body string) (st
 
 // generateTitleTask is the job task handler for auto-generating a note title.
 // It accepts a JSON payload with "note_id" and "body" fields.
-func (s *Server) generateTitleTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) generateTitleTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.titleClient == nil {
 		return "", fmt.Errorf("generate_title: no chat client configured")
@@ -129,7 +173,7 @@ func (s *Server) generateTitleTask(_ context.Context, rt *jobs.RunContext) (stri
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return "", fmt.Errorf("generate_title: invalid payload: %w", err)
 	}
-	title, err := s.generateTitleForNote(db, p.NoteID, p.Body)
+	title, err := s.generateTitleForNoteContext(ctx, db, p.NoteID, p.Body)
 	if err != nil {
 		return "", err
 	}
@@ -143,13 +187,17 @@ func (s *Server) generateTitleTask(_ context.Context, rt *jobs.RunContext) (stri
 // It performs a safe SQLite snapshot, encrypts it with AES-256-GCM, and
 // uploads to all configured S3 endpoints. The job payload is unused — the
 // task always performs a full backup.
-func (s *Server) backupTask(_ context.Context, _ *jobs.RunContext) (string, error) {
+func (s *Server) backupTask(ctx context.Context, _ *jobs.RunContext) (string, error) {
 	if s.backupService == nil {
 		return "", fmt.Errorf("backup: service not configured")
 	}
-	ctx := context.Background()
 	remoteKey, err := s.backupService.Run(ctx)
 	if err != nil {
+		if remoteKey != "" {
+			// Preserve the durable partial result for direct callers; the
+			// wrapped error also carries the key for the jobs API.
+			return fmt.Sprintf("Backup partially uploaded to %s", remoteKey), fmt.Errorf("backup: %w", err)
+		}
 		return "", fmt.Errorf("backup: %w", err)
 	}
 	return fmt.Sprintf("Backup uploaded to %s", remoteKey), nil
@@ -158,11 +206,10 @@ func (s *Server) backupTask(_ context.Context, _ *jobs.RunContext) (string, erro
 // purgeTask is the job task handler for backup retention cleanup.
 // It lists all backups across all configured S3 endpoints, applies the
 // default retention policy, and deletes expired backups.
-func (s *Server) purgeTask(_ context.Context, _ *jobs.RunContext) (string, error) {
+func (s *Server) purgeTask(ctx context.Context, _ *jobs.RunContext) (string, error) {
 	if s.backupService == nil {
 		return "", fmt.Errorf("backup/purge: service not configured")
 	}
-	ctx := context.Background()
 	summary, err := s.backupService.Purge(ctx)
 	if err != nil {
 		return "", fmt.Errorf("backup/purge: %w", err)
@@ -171,9 +218,11 @@ func (s *Server) purgeTask(_ context.Context, _ *jobs.RunContext) (string, error
 }
 
 // cleanupExpiredUploadSessionsTask removes expired chunked upload sessions
-// and their temporary chunk files.
-func (s *Server) cleanupExpiredUploadSessionsTask(_ context.Context, _ *jobs.RunContext) (string, error) {
-	count, err := s.CleanupExpiredUploadSessions()
+// and their temporary chunk files. The framework ctx reaches the cleanup
+// loop via CleanupExpiredUploadSessionsContext: a canceled or timed-out run
+// starts no new session deletions.
+func (s *Server) cleanupExpiredUploadSessionsTask(ctx context.Context, _ *jobs.RunContext) (string, error) {
+	count, err := s.CleanupExpiredUploadSessionsContext(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -244,7 +293,7 @@ func (s *Server) enqueueOCR(fileID int64) {
 // and stores it in vss_files_ocr (rowid = file_id). The payload contains only
 // {"file_id": N}; reading the text here avoids stale snapshots and keeps full
 // document text out of job_runs and the jobs API.
-func (s *Server) syncOCREmbeddingTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) syncOCREmbeddingTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.llm == nil {
 		return "", fmt.Errorf("ocr_embedding: no embedding client configured")
@@ -258,8 +307,11 @@ func (s *Server) syncOCREmbeddingTask(_ context.Context, rt *jobs.RunContext) (s
 	if p.FileID <= 0 {
 		return "", fmt.Errorf("ocr_embedding: invalid file_id")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var ocrText string
-	err := db.QueryRow(`SELECT ocr_text FROM files_ocr WHERE file_id = ?`, p.FileID).Scan(&ocrText)
+	err := db.QueryRowContext(ctx, `SELECT ocr_text FROM files_ocr WHERE file_id = ?`, p.FileID).Scan(&ocrText)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("load OCR text: %w", err)
 	}
@@ -271,15 +323,21 @@ func (s *Server) syncOCREmbeddingTask(_ context.Context, rt *jobs.RunContext) (s
 	defer release()
 
 	text := llm.TruncateForEmbedding(ocrText)
-	vec, err := s.llm.GenerateEmbedding(text)
+	vec, err := llm.GenerateEmbeddingContext(ctx, s.llm, text)
 	if err != nil {
 		return "", fmt.Errorf("generate OCR embedding: %w", err)
 	}
+	// A run canceled while the embedding was in flight must not persist the
+	// late vector (plain Embedder mocks cannot be interrupted mid-call, so
+	// this boundary check is what stops them).
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	vecJSON := llm.EmbeddingToJSON(vec)
-	if _, err := db.Exec(`DELETE FROM vss_files_ocr WHERE rowid = ?`, p.FileID); err != nil {
+	if _, err := db.ExecContext(ctx, `DELETE FROM vss_files_ocr WHERE rowid = ?`, p.FileID); err != nil {
 		return "", fmt.Errorf("delete old OCR embedding: %w", err)
 	}
-	if _, err := db.Exec(
+	if _, err := db.ExecContext(ctx,
 		`INSERT INTO vss_files_ocr(rowid, ocr_embedding) VALUES (?, ?)`,
 		p.FileID, vecJSON,
 	); err != nil {
@@ -362,7 +420,7 @@ func (s *Server) enqueueSTT(fileID int64) {
 // and stores it in vss_files_stt (rowid = file_id). The payload contains only
 // {"file_id": N}; reading the text here avoids stale snapshots and keeps full
 // document text out of job_runs and the jobs API.
-func (s *Server) syncSTTEmbeddingTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) syncSTTEmbeddingTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.llm == nil {
 		return "", fmt.Errorf("stt_embedding: no embedding client configured")
@@ -376,8 +434,11 @@ func (s *Server) syncSTTEmbeddingTask(_ context.Context, rt *jobs.RunContext) (s
 	if p.FileID <= 0 {
 		return "", fmt.Errorf("stt_embedding: invalid file_id")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var sttText string
-	err := db.QueryRow(`SELECT stt_text FROM files_stt WHERE file_id = ?`, p.FileID).Scan(&sttText)
+	err := db.QueryRowContext(ctx, `SELECT stt_text FROM files_stt WHERE file_id = ?`, p.FileID).Scan(&sttText)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("load STT text: %w", err)
 	}
@@ -389,15 +450,21 @@ func (s *Server) syncSTTEmbeddingTask(_ context.Context, rt *jobs.RunContext) (s
 	defer release()
 
 	text := llm.TruncateForEmbedding(sttText)
-	vec, err := s.llm.GenerateEmbedding(text)
+	vec, err := llm.GenerateEmbeddingContext(ctx, s.llm, text)
 	if err != nil {
 		return "", fmt.Errorf("generate STT embedding: %w", err)
 	}
+	// A run canceled while the embedding was in flight must not persist the
+	// late vector (plain Embedder mocks cannot be interrupted mid-call, so
+	// this boundary check is what stops them).
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	vecJSON := llm.EmbeddingToJSON(vec)
-	if _, err := db.Exec(`DELETE FROM vss_files_stt WHERE rowid = ?`, p.FileID); err != nil {
+	if _, err := db.ExecContext(ctx, `DELETE FROM vss_files_stt WHERE rowid = ?`, p.FileID); err != nil {
 		return "", fmt.Errorf("delete old STT embedding: %w", err)
 	}
-	if _, err := db.Exec(
+	if _, err := db.ExecContext(ctx,
 		`INSERT INTO vss_files_stt(rowid, stt_embedding) VALUES (?, ?)`,
 		p.FileID, vecJSON,
 	); err != nil {
@@ -461,9 +528,12 @@ func (s *Server) generateAndPersistAutoTagsWithActiveLease(ctx context.Context, 
 	if s.autoTagger == nil {
 		return nil, fmt.Errorf("auto tags: no chat client configured")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	var title, body string
-	err := db.QueryRow(`
+	err := db.QueryRowContext(ctx, `
 		SELECT n.title, COALESCE(u.body, '') AS body
 		FROM notes n
 		LEFT JOIN updates u ON u.id = (
@@ -493,7 +563,7 @@ func (s *Server) generateAndPersistAutoTagsWithActiveLease(ctx context.Context, 
 		knownTags = knownTags[:200]
 	}
 
-	suggestion, err := s.autoTagger.SuggestTags(llm.AutoTagSuggestionInput{
+	suggestion, err := llm.SuggestTagsContext(ctx, s.autoTagger, llm.AutoTagSuggestionInput{
 		Title:        title,
 		Body:         body,
 		ExistingTags: knownTags,
@@ -504,6 +574,12 @@ func (s *Server) generateAndPersistAutoTagsWithActiveLease(ctx context.Context, 
 	})
 	if err != nil {
 		return nil, fmt.Errorf("auto tags: suggest: %w", err)
+	}
+	// A run canceled while the model was thinking must not persist the late
+	// suggestion (plain AutoTagger mocks cannot be interrupted mid-call, so
+	// this boundary check is what stops them).
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	manualSet := make(map[string]bool, len(manualTags))
@@ -557,7 +633,7 @@ func stringSlicesEqual(a, b []string) bool {
 	return true
 }
 
-func (s *Server) generateAutoTagsTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) generateAutoTagsTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.autoTagger == nil {
 		return "", fmt.Errorf("generate_auto_tags: no auto tagger configured")
@@ -572,11 +648,14 @@ func (s *Server) generateAutoTagsTask(_ context.Context, rt *jobs.RunContext) (s
 		return "", fmt.Errorf("generate_auto_tags: missing note_id")
 	}
 
-	autoTags, err := s.generateAndPersistAutoTags(context.Background(), db, p.NoteID)
+	autoTags, err := s.generateAndPersistAutoTags(ctx, db, p.NoteID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Sprintf("Skipped auto tags for missing note %d", p.NoteID), nil
 	}
 	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if s.llm != nil {
@@ -586,13 +665,16 @@ func (s *Server) generateAutoTagsTask(_ context.Context, rt *jobs.RunContext) (s
 	return fmt.Sprintf("Generated %d auto tags for note %d", len(autoTags), p.NoteID), nil
 }
 
-func (s *Server) refreshAllAutoTagsTask(_ context.Context, rt *jobs.RunContext) (string, error) {
+func (s *Server) refreshAllAutoTagsTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db := rt.DB
 	if s.autoTagger == nil {
 		return "", fmt.Errorf("refresh_all_auto_tags: no auto tagger configured")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
-	rows, err := db.Query(`SELECT id FROM notes ORDER BY id ASC`)
+	rows, err := db.QueryContext(ctx, `SELECT id FROM notes ORDER BY id ASC`)
 	if err != nil {
 		return "", fmt.Errorf("refresh_all_auto_tags: list notes: %w", err)
 	}
@@ -619,6 +701,11 @@ func (s *Server) refreshAllAutoTagsTask(_ context.Context, rt *jobs.RunContext) 
 	var total int
 	var changed int
 	for _, noteID := range noteIDs {
+		// Stop between notes so a canceled/timed-out run does not start
+		// another model call.
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		total++
 
 		before, err := loadAutoTags(db, noteID)
@@ -629,12 +716,15 @@ func (s *Server) refreshAllAutoTagsTask(_ context.Context, rt *jobs.RunContext) 
 			before = []string{}
 		}
 
-		after, err := s.generateAndPersistAutoTagsWithActiveLease(context.Background(), db, noteID)
+		after, err := s.generateAndPersistAutoTagsWithActiveLease(ctx, db, noteID)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return "", fmt.Errorf("refresh_all_auto_tags: note %d: %w", noteID, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
 		if stringSlicesEqual(before, after) {
 			continue

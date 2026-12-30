@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -25,6 +26,16 @@ const (
 	searchStreamContentLimit  = 8
 	searchStreamSemanticLimit = 10
 )
+
+var errInvalidAttachmentSearchIdentifier = errors.New("invalid attachment search identifier")
+
+// attachmentSearchIdentifiers is the complete allowlist for identifiers that
+// cannot be bound as SQL parameters. Keeping table/column pairs together
+// prevents a valid table name from being paired with an arbitrary column.
+var attachmentSearchIdentifiers = map[string]map[string]bool{
+	"vss_files_ocr": {"ocr_embedding": true},
+	"vss_files_stt": {"stt_embedding": true},
+}
 
 // SearchResult extends NoteSummary with ranked search metadata.
 type SearchResult struct {
@@ -113,7 +124,7 @@ func (s *Server) searchNotes(w http.ResponseWriter, r *http.Request) {
 	embeddingQuery := llm.TruncateForEmbedding(query)
 	release := llm.BeginBackendUse(s.llm)
 	defer release()
-	vec, err := s.llm.GenerateEmbedding(embeddingQuery)
+	vec, err := llm.GenerateEmbeddingContext(r.Context(), s.llm, embeddingQuery)
 	if err != nil {
 		log.Printf("semantic search embedding error: %v", err)
 		http.Error(w, "semantic search system error", http.StatusInternalServerError)
@@ -278,7 +289,7 @@ func (s *Server) streamSearchNotes(w http.ResponseWriter, r *http.Request, query
 
 	truncated := llm.TruncateForEmbedding(query)
 	release := llm.BeginBackendUse(s.llm)
-	vec, err := s.llm.GenerateEmbedding(truncated)
+	vec, err := llm.GenerateEmbeddingContext(r.Context(), s.llm, truncated)
 	release()
 	if err != nil {
 		log.Printf("semantic search embedding error: %v", err)
@@ -410,6 +421,11 @@ func (s *Server) searchNoteChunkHits(vecJSON string, allowedTypes []string) (map
 }
 
 func (s *Server) mergeAttachmentSearchHits(scores map[int64]*noteSearchScore, vecJSON, tableName, columnName string, allowedTypes []string) error {
+	columns, ok := attachmentSearchIdentifiers[tableName]
+	if !ok || !columns[columnName] {
+		return fmt.Errorf("%w: %s.%s", errInvalidAttachmentSearchIdentifier, tableName, columnName)
+	}
+
 	var exists bool
 	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?)`, tableName).Scan(&exists); err != nil {
 		return err
@@ -436,7 +452,7 @@ func (s *Server) mergeAttachmentSearchHits(scores map[int64]*noteSearchScore, ve
 		vecJSON,
 	)
 	if err != nil {
-		return nil
+		return fmt.Errorf("query attachment search hits from %s.%s: %w", tableName, columnName, err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -479,7 +495,7 @@ func (s *Server) mergeAttachmentSearchHits(scores map[int64]*noteSearchScore, ve
 		args...,
 	)
 	if err != nil {
-		return nil
+		return fmt.Errorf("map attachment search hits to notes: %w", err)
 	}
 	defer func() { _ = refRows.Close() }()
 

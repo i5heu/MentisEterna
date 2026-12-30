@@ -105,7 +105,10 @@
                     :editing="false"
                     :customData="note.plugin?.config || note.custom_data"
                     :uiSchema="note.ui_schema || note.plugin?.view"
+                    :disableCustomDataUpdates="true"
                     @selectNote="(id) => openNoteById(id)"
+                    @update:customData="onUpdateCustomData"
+                    @syncCustomData="onSyncCustomData"
                 />
                 <NoteAttachments
                     :attachments="note.attachments"
@@ -335,9 +338,21 @@ const props = defineProps({
     close: { type: Function, required: true },
     openInMain: { type: Function, required: true },
     openNoteById: { type: Function, required: true },
+    // Note-type action sync is supported; view-only custom-data edits are
+    // rejected explicitly by the parent rather than dropped.
+    onNoteTypeSync: { type: Function, required: true },
+    onNoteTypeUpdate: { type: Function, required: true },
 });
 
 defineEmits(["link-hover-index"]);
+
+function onUpdateCustomData(data) {
+    props.onNoteTypeUpdate(props.note.id, data);
+}
+
+function onSyncCustomData(data) {
+    props.onNoteTypeSync(props.note.id, data);
+}
 
 const sidebarEl = ref(null);
 

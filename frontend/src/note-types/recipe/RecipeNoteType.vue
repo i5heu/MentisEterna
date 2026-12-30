@@ -387,8 +387,9 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { usePluginAction } from "../shared/usePluginAction.js";
+import { useNoteTypeSync } from "../shared/useNoteTypeSync.js";
 import {
     GROCERY_CATEGORY_OPTIONS,
     autoCategoryOptionLabel,
@@ -421,6 +422,8 @@ const props = defineProps({
     customData: { type: Object, default: null },
     uiSchema: { type: Object, default: null },
     actionError: { type: String, default: "" },
+    // Accepted from view-only render hosts; declared to avoid DOM fallthrough.
+    disableCustomDataUpdates: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(["selectNote", "update:customData", "import:recipes"]);
@@ -493,7 +496,6 @@ const printDisplayServings = computed(() => {
     return formatNumericAmount(displayServingsNumber.value);
 });
 
-let hydrating = false;
 let nextIngredientRowKey = 1;
 
 function allocateIngredientRowKey() {
@@ -540,26 +542,29 @@ function buildRecipeCustomData(raw) {
     };
 }
 
-function hasRecipeCustomData(raw) {
-    const data = buildRecipeCustomData(raw);
-    return (
-        data.ingredients.length > 0 ||
-        data.ingredient_order_manual ||
-        hasText(data.servings) ||
-        hasText(data.attention_time) ||
-        hasText(data.total_time) ||
-        hasText(data.grams_per_serving) ||
-        hasText(data.kcal_per_serving) ||
-        data.rating > 0 ||
-        data.freezable ||
-        hasText(data.pre_cook_servings)
-    );
+function readLocalRecipeDraft() {
+    return {
+        ingredients: localIngredients.value,
+        ingredient_order_manual: localIngredientOrderManual.value,
+        servings: localServings.value,
+        attention_time: localAttentionTime.value,
+        total_time: localTotalTime.value,
+        grams_per_serving: localGramsPerServing.value,
+        kcal_per_serving: localKcalPerServing.value,
+        rating: localRating.value,
+        freezable: localFreezable.value,
+        pre_cook_servings: localPreCookServings.value,
+    };
 }
 
-function setLocalRecipeState(raw, { emitAfter = false } = {}) {
-    hydrating = true;
-    const data = buildRecipeCustomData(raw);
+function resetImportPanel() {
+    showImportPanel.value = false;
+    importJsonText.value = "";
+    importError.value = "";
+    copyingSchema.value = false;
+}
 
+function applyRecipeDraft(data) {
     localIngredients.value = data.ingredients;
     localIngredientOrderManual.value = data.ingredient_order_manual;
     localServings.value = data.servings;
@@ -574,57 +579,16 @@ function setLocalRecipeState(raw, { emitAfter = false } = {}) {
     localRating.value = data.rating;
     localFreezable.value = data.freezable;
     localPreCookServings.value = data.pre_cook_servings;
-    hydrating = false;
-
-    if (emitAfter) {
-        emitCustomData();
-    }
-}
-
-function resetImportPanel() {
-    showImportPanel.value = false;
-    importJsonText.value = "";
-    importError.value = "";
-    copyingSchema.value = false;
-}
-
-function hydrateFromProp() {
-    setLocalRecipeState(props.customData, { emitAfter: false });
     resetImportPanel();
     printError.value = "";
     printPreview.value = "";
 }
 
-watch(() => props.note?.id, hydrateFromProp, { immediate: true });
-
-watch(
-    () => props.customData,
-    (cd) => {
-        if (hydrating) return;
-        if (
-            hasRecipeCustomData(cd) &&
-            !hasRecipeCustomData({
-                ingredients: localIngredients.value,
-                ingredient_order_manual: localIngredientOrderManual.value,
-                servings: localServings.value,
-                attention_time: localAttentionTime.value,
-                total_time: localTotalTime.value,
-                grams_per_serving: localGramsPerServing.value,
-                kcal_per_serving: localKcalPerServing.value,
-                rating: localRating.value,
-                freezable: localFreezable.value,
-                pre_cook_servings: localPreCookServings.value,
-            })
-        ) {
-            hydrateFromProp();
-        }
-    },
-);
-
-function emitCustomData() {
-    if (hydrating) return;
-    emit("update:customData", {
-        ingredients: localIngredients.value.map((ingredient) => ({
+function serializeRecipeDraft(data) {
+    // Keep the established payload shape; _rowKey and display servings are
+    // local UI state and have never been persisted.
+    return {
+        ingredients: data.ingredients.map((ingredient) => ({
             id: ingredient.id || 0,
             name: ingredient.name,
             prepare: ingredient.prepare,
@@ -640,20 +604,20 @@ function emitCustomData() {
             ),
             grocery_category_manual: !!ingredient.grocery_category_manual,
         })),
-        ingredient_order_manual: localIngredientOrderManual.value,
-        servings: localServings.value,
-        attention_time: localAttentionTime.value,
-        total_time: localTotalTime.value,
-        grams_per_serving: localGramsPerServing.value,
-        kcal_per_serving: localKcalPerServing.value,
-        rating: normalizeRating(localRating.value),
-        freezable: localFreezable.value,
-        pre_cook_servings: localPreCookServings.value,
-    });
+        ingredient_order_manual: data.ingredient_order_manual,
+        servings: data.servings,
+        attention_time: data.attention_time,
+        total_time: data.total_time,
+        grams_per_serving: data.grams_per_serving,
+        kcal_per_serving: data.kcal_per_serving,
+        rating: normalizeRating(data.rating),
+        freezable: data.freezable,
+        pre_cook_servings: data.pre_cook_servings,
+    };
 }
 
-watch(
-    [
+useNoteTypeSync(props, emit, {
+    sources: [
         localIngredients,
         localIngredientOrderManual,
         localServings,
@@ -665,9 +629,14 @@ watch(
         localFreezable,
         localPreCookServings,
     ],
-    emitCustomData,
-    { deep: true },
-);
+    readDraft: readLocalRecipeDraft,
+    applyDraft: applyRecipeDraft,
+    normalize: buildRecipeCustomData,
+    serialize: serializeRecipeDraft,
+    // Ingredient row keys are ephemeral, so canonical comparisons use the
+    // exact persisted representation instead of freshly allocated identities.
+    snapshot: serializeRecipeDraft,
+});
 
 function clearImportJson() {
     importJsonText.value = "";

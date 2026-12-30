@@ -1693,7 +1693,7 @@ func TestResolvePlaceholderViaChunkedFinish(t *testing.T) {
 	}
 
 	// Step 1: Start chunked upload session with placeholder_token.
-	startBody := `{"filename":"video.webm","mime_type":"video/webm","total_size":12,"chunk_size":1048576,"total_chunks":1,"inline":true,"placeholder_token":"tok456"}`
+	startBody := `{"filename":"video.webm","mime_type":"video/webm","total_size":13,"chunk_size":1048576,"total_chunks":1,"inline":true,"placeholder_token":"tok456"}`
 	startReq := httptest.NewRequest(http.MethodPost,
 		fmt.Sprintf("/notes/%d/chunked/start", noteID),
 		bytes.NewReader([]byte(startBody)))
@@ -1985,7 +1985,7 @@ func TestChunkedUploadAutoFinishResolvesPlaceholderAfterReload(t *testing.T) {
 				t.Fatalf("find note: %v", err)
 			}
 
-			startBody := fmt.Sprintf(`{"filename":%q,"mime_type":"video/webm","total_size":12,"chunk_size":1048576,"total_chunks":1,"inline":true,"placeholder_token":"auto-token"}`,
+			startBody := fmt.Sprintf(`{"filename":%q,"mime_type":"video/webm","total_size":13,"chunk_size":1048576,"total_chunks":1,"inline":true,"placeholder_token":"auto-token"}`,
 				tc.filename)
 			startReq := httptest.NewRequest(http.MethodPost,
 				fmt.Sprintf("/notes/%d/chunked/start", noteID),

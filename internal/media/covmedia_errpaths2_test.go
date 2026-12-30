@@ -135,16 +135,30 @@ func TestCovmediaUploadToReplicasOpenFailure(t *testing.T) {
 	}
 }
 
-func TestCovmediaCreatePendingInlineUpdateFailure(t *testing.T) {
+func TestCovmediaCreatePendingInlineOwnershipAtomic(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 	noteID := covmediaCreateNote(t, svc, "n")
 
-	// The create itself only INSERTs; the follow-up UPDATE is aborted.
+	// The old implementation committed the file and then failed this UPDATE,
+	// leaving no pending owner. Atomic INSERT ownership must not depend on any
+	// follow-up UPDATE and therefore succeeds with this fault installed.
 	covmediaFailUpdateTrigger(t, svc, "files")
-	_, _, err := svc.CreatePendingInline(ctx, noteID, "f.bin", "application/octet-stream", strings.NewReader("x"))
-	if err == nil || !strings.Contains(err.Error(), "set pending inline") {
-		t.Errorf("err = %v, want 'set pending inline'", err)
+	rec, _, err := svc.CreatePendingInline(ctx, noteID, "f.bin", "application/octet-stream", strings.NewReader("x"))
+	if err != nil {
+		t.Fatalf("CreatePendingInline: %v", err)
+	}
+	if rec.PendingInlineNoteID == nil || *rec.PendingInlineNoteID != noteID || rec.PendingInlineAt == nil {
+		t.Fatalf("returned pending ownership = %+v, want note %d and timestamp", rec, noteID)
+	}
+	var storedNoteID int64
+	var hasPendingAt bool
+	if err := svc.DB.QueryRow(`SELECT pending_inline_note_id, pending_inline_at IS NOT NULL FROM files WHERE id = ?`, rec.ID).
+		Scan(&storedNoteID, &hasPendingAt); err != nil {
+		t.Fatalf("load pending ownership: %v", err)
+	}
+	if storedNoteID != noteID || !hasPendingAt {
+		t.Fatalf("stored ownership = (%d, %v), want (%d, true)", storedNoteID, hasPendingAt, noteID)
 	}
 }
 

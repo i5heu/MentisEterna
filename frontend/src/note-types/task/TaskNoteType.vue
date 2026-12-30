@@ -316,9 +316,11 @@
 </template>
 
 <script setup>
-import { ref, watch, computed, onBeforeUnmount } from "vue";
+import { ref, computed, onBeforeUnmount } from "vue";
 import { usePluginAction } from "../shared/usePluginAction.js";
+import { useNoteTypeSync } from "../shared/useNoteTypeSync.js";
 import { useTaskEventBus } from "../shared/useTaskEventBus.js";
+import { useTaskStatusActions } from "./useTaskStatusActions.js";
 import { fetchNote } from "../../api.js";
 import { liveSeq, subscribeEvents } from "../../liveEvents.js";
 
@@ -328,6 +330,7 @@ const props = defineProps({
     editing: { type: Boolean, default: false },
     customData: { type: Object, default: null },
     uiSchema: { type: Object, default: null },
+    disableCustomDataUpdates: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(["selectNote", "update:customData", "syncCustomData"]);
@@ -351,8 +354,7 @@ let pendingRunID = null;
 let offJobWatch = null;
 let runWatchdogTimer = 0;
 
-const { emitStatusChange, onStatusChange, emitSubtaskChange } =
-    useTaskEventBus();
+const { emitSubtaskChange } = useTaskEventBus();
 
 // Local copies
 const localStatus = ref("todo");
@@ -369,54 +371,7 @@ const localCompletedAt = ref("");
 const localPendingDoesNotForceDailyInclusion = ref(false);
 const localSubtasks = ref([]);
 
-let hydrating = false;
-let lastEmitted = null;
-
-function hydrateFromProp() {
-    hydrating = true;
-    const cd = props.customData || {};
-    localStatus.value = cd.status || "todo";
-    localDifficulty.value = cd.difficulty ?? 0;
-    localFun.value = cd.fun ?? 0;
-    localPriority.value = cd.priority ?? 0;
-    localDescription.value = cd.description || "";
-    localDueDate.value = cd.due_date || "";
-    localTimeEstimation.value = cd.time_estimation || "";
-    localTimeUsed.value = cd.time_used || "";
-    localRecurring.value = cd.recurring || "none";
-    localRecurringDays.value = cd.recurring_days ?? 0;
-    localCompletedAt.value = cd.completed_at || "";
-    localPendingDoesNotForceDailyInclusion.value =
-        cd.pending_does_not_force_daily_inclusion ?? false;
-    localSubtasks.value = Array.isArray(cd.subtasks)
-        ? cd.subtasks.map((s) => ({
-              id: s.id || 0,
-              label: s.label || "",
-              description: s.description || "",
-              checked: !!s.checked,
-          }))
-        : [];
-    hydrating = false;
-}
-
-// Hydrate on note identity change.
-watch(() => props.note?.id, hydrateFromProp, { immediate: true });
-
-// Also hydrate if customData arrives after the note. Skip our own echo:
-// the parent stores the exact object we emit, so an identical reference means
-// this change originated from this component (breaking the deep-watcher loop).
-watch(
-    () => props.customData,
-    (cd) => {
-        if (hydrating) return;
-        if (cd && cd !== lastEmitted && (cd.status || cd.description)) {
-            hydrateFromProp();
-        }
-    },
-);
-
-// Emit custom data on change.
-function buildPayload() {
+function readLocalDraft() {
     return {
         status: localStatus.value,
         difficulty: localDifficulty.value,
@@ -432,6 +387,7 @@ function buildPayload() {
         pending_does_not_force_daily_inclusion:
             localPendingDoesNotForceDailyInclusion.value,
         subtasks: localSubtasks.value.map((s) => ({
+            id: s.id || 0,
             label: s.label,
             description: s.description,
             checked: s.checked,
@@ -439,24 +395,83 @@ function buildPayload() {
     };
 }
 
-function emitCustomData() {
-    const payload = buildPayload();
-    lastEmitted = payload;
-    emit("update:customData", payload);
+function normalizeTaskDraft(raw, { currentDraft = null } = {}) {
+    const cd = raw || {};
+    const currentSubtasks = Array.isArray(currentDraft?.subtasks)
+        ? currentDraft.subtasks
+        : [];
+    return {
+        status: cd.status || "todo",
+        difficulty: cd.difficulty ?? 0,
+        fun: cd.fun ?? 0,
+        priority: cd.priority ?? 0,
+        description: cd.description || "",
+        due_date: cd.due_date || "",
+        time_estimation: cd.time_estimation || "",
+        time_used: cd.time_used || "",
+        recurring: cd.recurring || "none",
+        recurring_days: cd.recurring_days ?? 0,
+        completed_at: cd.completed_at || "",
+        pending_does_not_force_daily_inclusion:
+            cd.pending_does_not_force_daily_inclusion ?? false,
+        subtasks: Array.isArray(cd.subtasks)
+            ? cd.subtasks.map((s, index) => ({
+                  // update:customData intentionally omits server ids. Preserve
+                  // them when canonicalizing that echo; genuine server payloads
+                  // carry their own ids and still win.
+                  id: s.id || currentSubtasks[index]?.id || 0,
+                  label: s.label || "",
+                  description: s.description || "",
+                  checked: !!s.checked,
+              }))
+            : [],
+    };
 }
 
-// Like emitCustomData, but for changes that are ALREADY persisted server-side
-// (view-mode actions). Keeps the parent's draft in sync so edit-mode hydration
-// is correct, without marking the note dirty and tripping the unsaved-changes
-// warning on navigation.
-function syncCustomData() {
-    const payload = buildPayload();
-    lastEmitted = payload;
-    emit("syncCustomData", payload);
+function applyTaskDraft(cd) {
+    localStatus.value = cd.status;
+    localDifficulty.value = cd.difficulty;
+    localFun.value = cd.fun;
+    localPriority.value = cd.priority;
+    localDescription.value = cd.description;
+    localDueDate.value = cd.due_date;
+    localTimeEstimation.value = cd.time_estimation;
+    localTimeUsed.value = cd.time_used;
+    localRecurring.value = cd.recurring;
+    localRecurringDays.value = cd.recurring_days;
+    localCompletedAt.value = cd.completed_at;
+    localPendingDoesNotForceDailyInclusion.value =
+        cd.pending_does_not_force_daily_inclusion;
+    localSubtasks.value = cd.subtasks;
 }
 
-watch(
-    [
+function serializeTaskDraft(cd) {
+    // Keep the persisted shape unchanged: subtask ids are local action handles,
+    // not part of this config payload.
+    return {
+        status: cd.status,
+        difficulty: cd.difficulty,
+        fun: cd.fun,
+        priority: cd.priority,
+        description: cd.description,
+        due_date: cd.due_date,
+        time_estimation: cd.time_estimation,
+        time_used: cd.time_used,
+        recurring: cd.recurring,
+        recurring_days: cd.recurring_days,
+        completed_at: cd.completed_at,
+        pending_does_not_force_daily_inclusion:
+            cd.pending_does_not_force_daily_inclusion,
+        subtasks: cd.subtasks.map((s) => ({
+            label: s.label,
+            description: s.description,
+            checked: s.checked,
+        })),
+    };
+}
+
+const noteTypeSync = useNoteTypeSync(props, emit, {
+    sources: [
         localStatus,
         localDifficulty,
         localFun,
@@ -467,33 +482,60 @@ watch(
         localTimeUsed,
         localRecurring,
         localRecurringDays,
+        localCompletedAt,
         localPendingDoesNotForceDailyInclusion,
+        localSubtasks,
     ],
-    emitCustomData,
-    { deep: false },
-);
+    readDraft: readLocalDraft,
+    applyDraft: applyTaskDraft,
+    normalize: normalizeTaskDraft,
+    serialize: serializeTaskDraft,
+    snapshot: (data) => normalizeTaskDraft(data),
+    // View-mode mutations are persisted by their actions and use the manual
+    // sync path below instead of dirtying the parent's edit draft.
+    shouldEmit: () => props.editing,
+    syncEventName: "syncCustomData",
+});
 
-// Subtask list changes (including in-place checkbox toggles) persist through
-// the parent's normal save path. flush:"sync" lets the hydrating flag (set
-// while hydrateFromProp replaces the array) suppress the echo emit that would
-// otherwise re-trigger hydration — a feedback loop. In view mode the checkbox
-// persists via the toggle_subtask action instead, so the watcher only emits
-// while editing.
-watch(
-    localSubtasks,
-    () => {
-        if (hydrating) return;
-        if (!props.editing) return;
-        emitCustomData();
+function emitCustomData() {
+    noteTypeSync.emitUpdate({ force: true });
+}
+
+// Like emitCustomData, but for changes that are ALREADY persisted server-side
+// (view-mode actions). Keeps the parent's draft in sync so edit-mode hydration
+// is correct, without marking the note dirty and tripping the unsaved-changes
+// warning on navigation.
+function syncCustomData() {
+    noteTypeSync.emitSync();
+}
+
+const { quickSetStatus, unsubscribe: unsubStatus } = useTaskStatusActions({
+    noteID: () => props.note?.id,
+    editing: () => props.editing,
+    execSetStatus,
+    applyStatus: (status, completedAt) => {
+        localStatus.value = status;
+        localCompletedAt.value = completedAt;
     },
-    { deep: true, flush: "sync" },
-);
+    getCompletedAt: () => localCompletedAt.value,
+    emitCustomData,
+    syncCustomData,
+});
 
 function handleSubtaskChange(st, event) {
     st.checked = event.target.checked;
     if (props.editing) return; // edit mode: watcher emits, parent saves
     if (!props.note?.id) return;
     if (!st.id) {
+        if (props.disableCustomDataUpdates) {
+            // The thread preview has no safe partial metadata save path.
+            // Revert the optimistic toggle and make the unsupported action
+            // visible instead of emitting into an unhandled channel.
+            st.checked = !st.checked;
+            toggleError.value =
+                "Save new subtasks in the main editor before toggling them in the thread preview.";
+            return;
+        }
         // No server id yet — fall back to the manual save path.
         emitCustomData();
         return;
@@ -587,31 +629,43 @@ function watchRun(runID, sinceSeq) {
     stopRunWatch();
     if (!runID) return;
     let off = null;
+    let stopped = false;
     const teardown = () => {
+        if (stopped) return;
+        stopped = true;
         if (off) {
             off();
             off = null;
         }
-        offJobWatch = null;
+        if (offJobWatch === teardown) offJobWatch = null;
         if (runWatchdogTimer) {
             window.clearTimeout(runWatchdogTimer);
             runWatchdogTimer = 0;
         }
     };
+    // Install the teardown before subscribing: replay may invoke the callback
+    // synchronously, before subscribeEvents returns its unsubscribe function.
+    offJobWatch = teardown;
     off = subscribeEvents(
         ["jobs.changed"],
         (msg) => {
             const job = msg.job;
-            if (!job || job.run_id !== runID) return;
-            // The completion may be a REPLAYED event delivered synchronously
-            // inside subscribeEvents — before `off` exists — so the teardown
-            // must work in both positions.
+            if (!job || job.run_id !== runID || stopped) return;
             teardown();
             settleRun(job);
         },
         { sinceSeq },
     );
-    offJobWatch = teardown;
+    if (stopped) {
+        // The completion was replayed synchronously. teardown ran before `off`
+        // existed, so dispose the late-returned subscription exactly once and
+        // do not arm a watchdog for an already-settled run.
+        if (off) {
+            off();
+            off = null;
+        }
+        return;
+    }
     runWatchdogTimer = window.setTimeout(() => {
         runWatchdogTimer = 0;
         if (pendingRunID === runID) {
@@ -678,51 +732,6 @@ function formatDate(dateStr) {
         return dateStr;
     }
 }
-
-async function quickSetStatus(status) {
-    if (!props.note?.id) return;
-    const noteId = props.note.id;
-    try {
-        const result = await execSetStatus(props.note.id, "set_status", {
-            status,
-        });
-        // Optimistically update local state.
-        localStatus.value = status;
-        if (status === "done" && result?.completed_at) {
-            localCompletedAt.value = result.completed_at;
-        } else if (status !== "done") {
-            localCompletedAt.value = "";
-        }
-        // The action persisted the status; sync the parent draft without
-        // dirtying the note.
-        syncCustomData();
-        // Broadcast to all other task components so they refresh.
-        emitStatusChange(noteId, status);
-    } catch {
-        // error is already captured in setError
-    }
-}
-
-// Listen for external status changes so we stay in sync when, e.g.,
-// the user changes status from the task overview or thread sidebar.
-const unsubStatus = onStatusChange((noteId, status) => {
-    if (noteId !== props.note?.id) return;
-    localStatus.value = status;
-    if (status === "done") {
-        // completed_at is harder to know remotely; just clear and let
-        // the next full data load populate it.
-        localCompletedAt.value = new Date().toISOString();
-    } else if (localCompletedAt.value !== "") {
-        localCompletedAt.value = "";
-    }
-    if (props.editing) {
-        emitCustomData();
-    } else {
-        // The change was persisted by its source; keep the draft in sync
-        // without dirtying the note.
-        syncCustomData();
-    }
-});
 
 onBeforeUnmount(unsubStatus);
 onBeforeUnmount(stopRunWatch);

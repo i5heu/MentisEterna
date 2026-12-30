@@ -17,6 +17,9 @@ import (
 const (
 	noteOutboxKindJob  = "job"
 	noteOutboxKindLive = "live"
+
+	noteOutboxMaxAttempts           = 20
+	noteOutboxDeadLetterNextAttempt = "9999-12-31T23:59:59.000Z"
 )
 
 type noteOutboxJobPayload struct {
@@ -49,6 +52,10 @@ type noteOutboxDispatcher struct {
 
 	mu   sync.Mutex
 	wake chan struct{}
+
+	// beforeDispatch is an optional deterministic test hook run after the
+	// intent is loaded and before any side effect. Production leaves it nil.
+	beforeDispatch func()
 }
 
 func newNoteOutboxDispatcher(db *sql.DB, jobManager *jobs.Manager, live *liveHub) *noteOutboxDispatcher {
@@ -158,8 +165,19 @@ func (d *noteOutboxDispatcher) drain(ctx context.Context) error {
 		}
 		result, err := d.dispatchOne(ctx, item.id)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				// Caller cancellation is not a delivery failure. The immediate
+				// transaction rolled back, so leave the intent due without
+				// consuming one of its bounded delivery attempts.
+				return errors.Join(err, ctxErr)
+			}
 			log.Printf("outbox: dispatch id=%d kind=%s: %v", item.id, item.kind, err)
-			d.markFailure(item.id, err)
+			if markErr := d.markFailure(item.id, err); markErr != nil {
+				log.Printf("outbox: ERROR record failure id=%d kind=%s: %v", item.id, item.kind, markErr)
+				if firstErr == nil {
+					firstErr = markErr
+				}
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -192,6 +210,12 @@ func (d *noteOutboxDispatcher) dispatchOne(ctx context.Context, id int64) (noteO
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if d.beforeDispatch != nil {
+			d.beforeDispatch()
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 
@@ -254,20 +278,34 @@ func deleteNoteOutboxRow(ctx context.Context, tx sqliteutil.DBTX, id int64) erro
 	return err
 }
 
-func (d *noteOutboxDispatcher) markFailure(id int64, dispatchErr error) {
+func (d *noteOutboxDispatcher) markFailure(id int64, dispatchErr error) error {
 	if d == nil || d.db == nil {
-		return
+		return nil
 	}
 	// Use a fresh context for the bookkeeping write: the dispatch context may
 	// already be canceled, but the intent must remain visible for restart.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _ = d.db.ExecContext(ctx, `
+	var attempts int
+	err := d.db.QueryRowContext(ctx, `
 		UPDATE note_outbox
 		SET attempts = attempts + 1, last_error = ?,
-		    next_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 second')
+		    next_attempt_at = CASE
+		        WHEN attempts + 1 >= ? THEN ?
+		        ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 second')
+		    END
 		WHERE id = ?
-	`, dispatchErr.Error(), id)
+		RETURNING attempts
+	`, dispatchErr.Error(), noteOutboxMaxAttempts, noteOutboxDeadLetterNextAttempt, id).Scan(&attempts)
+	if err != nil {
+		return fmt.Errorf("record outbox failure for id %d: %w", id, err)
+	}
+	if attempts >= noteOutboxMaxAttempts {
+		// The row is retained as a dead letter. An operator can retry it by
+		// resetting next_attempt_at; a successful dispatch then deletes it.
+		log.Printf("outbox: ERROR dead-lettered id=%d after %d attempts; reset next_attempt_at to retry: %v", id, attempts, dispatchErr)
+	}
+	return nil
 }
 
 func (d *noteOutboxDispatcher) run(ctx context.Context) {

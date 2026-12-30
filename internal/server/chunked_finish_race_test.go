@@ -31,7 +31,7 @@ func seedChunkedRaceFixture(t *testing.T, s *Server) (noteID int64, uploadID str
 	}
 
 	// Start a 2-chunk inline session through the real handler.
-	startBody := `{"filename":"pic.png","mime_type":"image/png","total_size":11,"chunk_size":1048576,"total_chunks":2,"inline":true}`
+	startBody := `{"filename":"pic.png","mime_type":"image/png","total_size":11,"chunk_size":6,"total_chunks":2,"inline":true}`
 	startReq := httptest.NewRequest(http.MethodPost,
 		fmt.Sprintf("/notes/%d/chunked/start", noteID), bytes.NewReader([]byte(startBody)))
 	startReq.Header.Set("Content-Type", "application/json")

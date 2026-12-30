@@ -1,19 +1,21 @@
 # MentisEterna configuration.
 #
-# Copy this file to `config.toml` and edit it. If `config.toml` is absent the
-# server runs with the built-in defaults shown here, so an unset option is
-# always safe. Secrets are NOT configured here — see "Secrets (environment
-# variables)" at the end.
+# Copy this file to `config.toml` and edit it. Every active value below matches
+# the built-in defaults used when `config.toml` is absent; optional examples
+# are commented out. internal/config pins this file against DefaultConfig() so
+# the template cannot silently drift. Secrets are NOT configured here — see
+# "Secrets (environment variables)" at the end.
 
 [database]
 # Path to the SQLite database file. Use ":memory:" or a "file:...?mode=memory"
 # URI for an in-memory database. Created on first run when starting with
 # `--create-db`.
-path = "/data/mentis.db"
+path = "mentis.db"
 
 # [Advanced] Directory containing the prebuilt sqlite-vec extension (vec0.so).
-# Normally auto-detected relative to the repo root; only set this to override.
-vec_ext_path = "/app/lib"
+# Empty = auto-detect relative to the repo root; only set this to override.
+# Container example: vec_ext_path = "/app/lib"
+vec_ext_path = ""
 # Legacy alias for vec_ext_path; deprecated, prefer vec_ext_path.
 vss_ext_path = ""
 
@@ -28,8 +30,8 @@ public_base_url = ""
 
 # Request/upload size limits in bytes. Defaults: 64 MiB upload, 64 MiB inline,
 # 1 MiB JSON body. For ~5 GiB uploads use 5368709120.
-max_upload_bytes = 5368709120
-max_inline_upload_bytes = 5368709120
+max_upload_bytes = 67108864
+max_inline_upload_bytes = 67108864
 max_json_body_bytes = 1048576
 
 # TLS certificate + key to enable HTTPS. Both must be set (or both empty).
@@ -44,12 +46,13 @@ webauthn_rp_origins = []
 
 [llm]
 # Base URL of the LLM/embedding backend (e.g. http://localhost:1234).
-# Any common shape works — the API root, an OpenAI-style base ending in
-# /v1, or the full endpoint; the app normalizes to <base>/v1/<endpoint>.
-base_url = "https://100.111.10.89:8188"
+# Empty = LLM-backed features are disabled until configured. Any common shape
+# works — the API root, an OpenAI-style base ending in /v1, or the full
+# endpoint; the app normalizes to <base>/v1/<endpoint>.
+base_url = ""
 
 # Embedding model used for vector search.
-embedding_model = "Qwen3-Embedding-4B-GGUF"
+embedding_model = "text-embedding-ada-002"
 # Max runes per embedding request, to avoid context overflow.
 embedding_max_chars = 16384
 # Set true to skip TLS verification for the LLM backend (self-signed certs).
@@ -109,14 +112,16 @@ tiny   = { model = "granite-4.1-3b-Q4_K_M", base_url = "" }
 # rss_classify and rss_summarize are wired this way today — see
 # docs/LLMInferencer.md.
 [llm.features]
-title        = { tier = "tiny" }
-tags         = { tier = "medium" }
-subtasks     = { tier = "smart" }
-ocr          = { tier = "medium" }
-stt          = { tier = "small" }
-rss_classify = { tier = "medium" }
-rss_summarize = { tier = "small" }
-chat         = { tier = "medium" }
+# Optional overrides; unset features use the built-in tiers listed above.
+# Examples (uncomment to pin a feature explicitly):
+# title         = { tier = "tiny" }
+# tags          = { tier = "medium" }
+# subtasks      = { tier = "smart" }
+# ocr           = { tier = "medium" }
+# stt           = { tier = "small" }
+# rss_classify  = { tier = "medium" }
+# rss_summarize = { tier = "small" }
+# chat          = { tier = "medium" }
 
 [media]
 # Local cache directory for media files. Leave blank to disable media (and
@@ -127,17 +132,18 @@ cache_dir = ""
 # the non-secret definition (id/bucket/region/endpoint/force_path_style); the
 # API keys are secrets and stay in the environment
 # (MEDIA_S3_<ID>_ACCESS_KEY_ID / MEDIA_S3_<ID>_SECRET_ACCESS_KEY).
-# Leave empty to disable media/backups.
-[[media.endpoints]]
-id = "primary"
-bucket = "my-bucket"
-region = "us-east-1"
-endpoint = "https://s3.example.com"
-force_path_style = true
+# Leave empty to disable media/backups. Example (uncomment and replace every
+# value to enable one endpoint; repeat the block for additional replicas):
+# [[media.endpoints]]
+# id = "primary"
+# bucket = "my-bucket"
+# region = "us-east-1"
+# endpoint = "https://s3.example.com"
+# force_path_style = true
 
 [jobs]
 # Number of concurrent background job workers (all job priorities).
-workers = 15
+workers = 10
 # Dedicated workers that only pick up high-priority (interactive) jobs —
 # titles, tags, subtasks, embeddings — so they never queue behind slow
 # bulk work (RSS refreshes, backups, media sweeps).
@@ -153,11 +159,13 @@ category_workers = 10
 # E2E encryption is unchanged) and delivered in order when the device
 # reconnects; undelivered rows expire after the TTL and are swept.
 # How long an undelivered device message stays queued (minutes).
-queue_ttl_minutes = 15
+# 0 = built-in default: 15 minutes.
+queue_ttl_minutes = 0
 # Per-device caps for the pending queue (a device at its cap refuses new
-# messages until it picks up its backlog).
-queue_max_messages = 256
-queue_max_bytes = 33554432  # 32 MiB
+# messages until it picks up its backlog). 0 = built-in defaults: 256 messages
+# and 33554432 bytes (32 MiB).
+queue_max_messages = 0
+queue_max_bytes = 0
 
 [mcp]
 # MCP (Model Context Protocol) endpoint for external coding agents, served at
@@ -185,12 +193,12 @@ queue_max_bytes = 33554432  # 32 MiB
 [printer]
 # USB-serial thermal printer settings.
 device = ""          # Explicit device path (e.g. /dev/usb/lp0); empty = auto-detect
-usb_id = "08a6:003d"          # Optional VID:PID override (e.g. "08a6:003d")
-codepage = "auto"    # auto | pc437 | wpc1252 | ...
+usb_id = ""          # Optional VID:PID override (e.g. "08a6:003d")
+codepage = ""        # empty/auto | pc437 | wpc1252 | ...
 image_threshold = 120.0      # 0-255, dithering threshold
 image_darkness_scale = 0.96  # relative darkness multiplier
-write_chunk_bytes = 1024        # 0 = default chunk size
-write_delay_ms = 25           # 0 = default inter-chunk delay
+write_chunk_bytes = 0        # 0 = built-in default: 512 bytes
+write_delay_ms = 0           # 0 = built-in default: 50 ms
 
 # ---------------------------------------------------------------------------
 # Secrets (stay in the ENVIRONMENT, never here):

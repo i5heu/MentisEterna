@@ -397,12 +397,12 @@ func (s *Server) finalizeIngestNote(ctx context.Context, db *sql.DB, noteID int6
 	// Title: the model sees the recognized text; the date prefix, when
 	// requested, is prepended to the generated title.
 	if s.titleClient != nil {
-		generated, err := s.generateTitleForNote(db, noteID, bodyText)
+		generated, err := s.generateTitleForNoteContext(ctx, db, noteID, bodyText)
 		if err != nil {
 			log.Printf("ingest: title generation for note %d: %v", noteID, err)
 		} else if generated != "" && datePrefix != "" {
 			prefixed := datePrefix + ": " + generated
-			if _, err := db.Exec(`UPDATE notes SET title = ? WHERE id = ?`, prefixed, noteID); err != nil {
+			if _, err := db.ExecContext(ctx, `UPDATE notes SET title = ? WHERE id = ?`, prefixed, noteID); err != nil {
 				log.Printf("ingest: date-prefix title for note %d: %v", noteID, err)
 			} else {
 				s.enqueueVSSIndex(noteID)

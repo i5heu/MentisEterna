@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -210,7 +211,18 @@ type embeddingResponse struct {
 
 // GenerateEmbedding hits the LocalAI /v1/embeddings endpoint (OpenAI-compatible)
 // and returns a slice of float64 values representing the sentence embedding.
+// It is the pre-context compatibility wrapper; callers that hold a context
+// (job runs, request handlers) should use GenerateEmbeddingContext so a
+// canceled run aborts the in-flight HTTP request.
 func (c *EmbeddingClient) GenerateEmbedding(text string) ([]float64, error) {
+	return c.GenerateEmbeddingContext(context.Background(), text)
+}
+
+// GenerateEmbeddingContext is the context-aware variant of GenerateEmbedding:
+// the request is built with http.NewRequestWithContext, so canceling ctx
+// aborts the in-flight request (the throttled transport honors req.Context()
+// for cooldown waits, concurrency-slot waits, and retries).
+func (c *EmbeddingClient) GenerateEmbeddingContext(ctx context.Context, text string) ([]float64, error) {
 	reqBody := embeddingRequest{
 		Model: c.Model,
 		Input: text,
@@ -221,7 +233,12 @@ func (c *EmbeddingClient) GenerateEmbedding(text string) ([]float64, error) {
 	}
 
 	url := OpenAIEndpoint(c.BaseURL, "embeddings")
-	resp, err := c.http.Post(url, "application/json", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("localai request: %w", err)
 	}
@@ -293,10 +310,17 @@ type chatUsage struct {
 
 // complete performs one chat exchange and reports it to this client's call
 // stats recorder (see stats.go): routing tags, backend-reported token usage,
-// latency, and the outcome — successful or not.
+// latency, and the outcome — successful or not. It is the pre-context
+// compatibility wrapper around completeContext.
 func (c *ChatClient) complete(messages []chatMessage) (string, error) {
+	return c.completeContext(context.Background(), messages)
+}
+
+// completeContext is the context-aware variant of complete: the underlying
+// HTTP request carries ctx, so canceling it aborts the in-flight exchange.
+func (c *ChatClient) completeContext(ctx context.Context, messages []chatMessage) (string, error) {
 	start := time.Now()
-	reply, usage, err := c.doComplete(messages)
+	reply, usage, err := c.doCompleteContext(ctx, messages)
 	stats := CallStats{
 		Usage:            c.Usage,
 		Source:           c.Source,
@@ -316,7 +340,7 @@ func (c *ChatClient) complete(messages []chatMessage) (string, error) {
 	return reply, err
 }
 
-func (c *ChatClient) doComplete(messages []chatMessage) (string, *chatUsage, error) {
+func (c *ChatClient) doCompleteContext(ctx context.Context, messages []chatMessage) (string, *chatUsage, error) {
 	reqBody := chatCompletionRequest{
 		Model:    c.Model,
 		Messages: messages,
@@ -328,7 +352,7 @@ func (c *ChatClient) doComplete(messages []chatMessage) (string, *chatUsage, err
 	}
 
 	url := OpenAIEndpoint(c.BaseURL, "chat/completions")
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return "", nil, fmt.Errorf("create request: %w", err)
 	}
@@ -386,7 +410,14 @@ func (u *chatUsage) totalTokens() int {
 
 // GenerateTitle asks the LLM to produce a short, concise title given a note's
 // text content. It uses the LocalAI /v1/chat/completions endpoint (OpenAI-compatible).
+// It is the pre-context compatibility wrapper; job runs should use
+// GenerateTitleContext so cancellation aborts the in-flight request.
 func (c *ChatClient) GenerateTitle(text string) (string, error) {
+	return c.GenerateTitleContext(context.Background(), text)
+}
+
+// GenerateTitleContext is the context-aware variant of GenerateTitle.
+func (c *ChatClient) GenerateTitleContext(ctx context.Context, text string) (string, error) {
 	systemPrompt := `You are an automated backend microservice whose sole responsibility is generating standardized, concise note titles from raw text inputs.
 
 	### TASK GOAL
@@ -426,15 +457,21 @@ func (c *ChatClient) GenerateTitle(text string) (string, error) {
 	{note_content}
 	</note_content>`
 
-	return c.complete([]chatMessage{
+	return c.completeContext(ctx, []chatMessage{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: text},
 	})
 }
 
 // SuggestTags asks the chat model to choose relevant existing tags and propose
-// new tags in a strict JSON object.
+// new tags in a strict JSON object. It is the pre-context compatibility
+// wrapper; job runs should use SuggestTagsContext.
 func (c *ChatClient) SuggestTags(input AutoTagSuggestionInput) (AutoTagSuggestion, error) {
+	return c.SuggestTagsContext(context.Background(), input)
+}
+
+// SuggestTagsContext is the context-aware variant of SuggestTags.
+func (c *ChatClient) SuggestTagsContext(ctx context.Context, input AutoTagSuggestionInput) (AutoTagSuggestion, error) {
 	if input.MaxExisting <= 0 {
 		input.MaxExisting = 8
 	}
@@ -474,7 +511,7 @@ Rules:
 		return AutoTagSuggestion{}, fmt.Errorf("marshal auto-tag input: %w", err)
 	}
 
-	raw, err := c.complete([]chatMessage{
+	raw, err := c.completeContext(ctx, []chatMessage{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: string(userJSON)},
 	})
@@ -491,8 +528,14 @@ Rules:
 
 // GenerateSubTasks asks the chat model to plan a checklist of actionable
 // subtasks for a task, based on its title, description, body, and any
-// subtasks that already exist.
+// subtasks that already exist. It is the pre-context compatibility wrapper;
+// job runs should use GenerateSubTasksContext.
 func (c *ChatClient) GenerateSubTasks(input SubTaskGenerationInput) (SubTaskSuggestion, error) {
+	return c.GenerateSubTasksContext(context.Background(), input)
+}
+
+// GenerateSubTasksContext is the context-aware variant of GenerateSubTasks.
+func (c *ChatClient) GenerateSubTasksContext(ctx context.Context, input SubTaskGenerationInput) (SubTaskSuggestion, error) {
 	if input.MaxSubtasks <= 0 {
 		input.MaxSubtasks = 10
 	}
@@ -550,7 +593,7 @@ func (c *ChatClient) GenerateSubTasks(input SubTaskGenerationInput) (SubTaskSugg
 		return SubTaskSuggestion{}, fmt.Errorf("marshal subtask input: %w", err)
 	}
 
-	raw, err := c.complete([]chatMessage{
+	raw, err := c.completeContext(ctx, []chatMessage{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: string(userJSON)},
 	})

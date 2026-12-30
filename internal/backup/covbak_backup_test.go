@@ -161,14 +161,20 @@ func TestCovBAKRunUploadFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("partial upload still succeeds", func(t *testing.T) {
+	t.Run("partial upload returns key and error", func(t *testing.T) {
+		// Why: callers must not report unqualified success when one replica is
+		// missing, while the healthy replica and its key must remain usable.
 		d := openBackupTestDB(t)
 		store := newCovBAKFailStore()
-		store.putErr = map[string]error{"secondary": errors.New("put boom")}
+		putErr := errors.New("put boom")
+		store.putErr = map[string]error{"secondary": putErr}
 		svc := NewService(d.DB, store, endpoints, key)
 		remoteKey, err := svc.Run(ctx)
-		if err != nil {
-			t.Fatalf("expected partial upload to succeed, got %v", err)
+		if !errors.Is(err, putErr) {
+			t.Fatalf("expected partial upload error wrapping the endpoint failure, got %v", err)
+		}
+		if remoteKey == "" {
+			t.Fatal("partial upload must return the preserved backup key")
 		}
 		if _, ok := store.objects["primary/"+remoteKey]; !ok {
 			t.Error("primary should hold the backup")
@@ -274,7 +280,7 @@ func TestCovBAKSnapshotClosedSource(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 	svc := NewService(d.DB, newFakeBackupStore(), backupTestEndpoints(), covbakTestKey(35))
-	if _, err := svc.snapshot(); err == nil {
+	if _, err := svc.snapshot(context.Background()); err == nil {
 		t.Fatal("expected error snapshotting a closed database")
 	}
 }
@@ -285,19 +291,16 @@ func TestCovBAKSnapshotCapturesCommittedData(t *testing.T) {
 		t.Fatalf("insert note: %v", err)
 	}
 	svc := NewService(d.DB, newFakeBackupStore(), backupTestEndpoints(), covbakTestKey(36))
-	snapshot, err := svc.snapshot()
+	snapshotPath, err := svc.snapshot(context.Background())
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
-	if len(snapshot) == 0 {
+	defer func() { _ = os.Remove(snapshotPath) }()
+	if fileSize(snapshotPath) == 0 {
 		t.Fatal("empty snapshot")
 	}
 	// The snapshot is a self-contained SQLite database containing the row.
-	path := filepath.Join(t.TempDir(), "snap.db")
-	if err := os.WriteFile(path, snapshot, 0o600); err != nil {
-		t.Fatalf("write snapshot: %v", err)
-	}
-	restored, err := sql.Open("sqlite3", path)
+	restored, err := sql.Open("sqlite3", snapshotPath)
 	if err != nil {
 		t.Fatalf("open snapshot: %v", err)
 	}

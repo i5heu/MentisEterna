@@ -24,6 +24,8 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/i5heu/MentisEterna/internal/backup"
 	"github.com/i5heu/MentisEterna/internal/config"
@@ -31,7 +33,10 @@ import (
 )
 
 func main() {
-	os.Exit(runRestore(os.Args[1:], defaultRestoreDeps()))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := runRestoreContext(ctx, os.Args[1:], defaultRestoreDeps())
+	stop()
+	os.Exit(code)
 }
 
 // restoreDeps collects every side effect of the tool so tests can replace
@@ -82,13 +87,15 @@ func writef(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
 }
 
-// runRestore executes the restore tool and returns the process exit code.
-// Behavior is identical to the original main: same flags, messages and exit
-// codes (0 success, 1 error, 2 flag parse error). One invisible difference:
-// the decrypted temp file is now also removed on the reopen/restore failure
-// paths (the original leaked it because os.Exit skips deferred calls); all
-// user-visible behavior — output, messages, exit codes — is unchanged.
+// runRestore executes the restore tool without external cancellation and
+// returns the process exit code (0 success, 1 error, 2 flag parse error).
 func runRestore(args []string, deps restoreDeps) int {
+	return runRestoreContext(context.Background(), args, deps)
+}
+
+// runRestoreContext is the cancellation-aware restore entry point. The main
+// function connects it to SIGINT/SIGTERM; tests can supply their own context.
+func runRestoreContext(ctx context.Context, args []string, deps restoreDeps) int {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	configPath := fs.String("config", "config.toml", "path to TOML config file; if absent, defaults are used")
 	if err := fs.Parse(args); err != nil {
@@ -144,14 +151,24 @@ func runRestore(args []string, deps restoreDeps) int {
 	}
 
 	store := deps.newStore()
-	ctx := context.Background()
 
-	// Try each configured endpoint until one succeeds.
+	// Try each configured endpoint until one succeeds. Download and decrypt
+	// failures are replica-local; payload restore failures remain fatal because
+	// they may already have produced media side effects.
+	var decryptErrs []error
 	for _, ep := range endpoints {
+		if err := ctx.Err(); err != nil {
+			writef(deps.stderr, "Error: restore canceled: %v\n", err)
+			return 1
+		}
 		writef(deps.stdout, "Trying endpoint %s...\n", ep.ID)
 
 		rc, err := store.Get(ctx, ep, remoteKey)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				writef(deps.stderr, "Error: restore canceled: %v\n", ctxErr)
+				return 1
+			}
 			writef(deps.stdout, "  %s: %v\n", ep.ID, err)
 			continue
 		}
@@ -169,9 +186,13 @@ func runRestore(args []string, deps restoreDeps) int {
 		if err := deps.decryptToPath(ctx, rc, key, bundleTmpPath); err != nil {
 			_ = rc.Close()
 			_ = os.Remove(bundleTmpPath)
-			writef(deps.stderr, "Error: decrypt failed: %v\n", err)
-			writef(deps.stderr, "The encryption key may be wrong or the backup may be corrupted.\n")
-			return 1
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				writef(deps.stderr, "Error: restore canceled: %v\n", ctxErr)
+				return 1
+			}
+			writef(deps.stdout, "  %s: decrypt failed: %v\n", ep.ID, err)
+			decryptErrs = append(decryptErrs, fmt.Errorf("%s: %w", ep.ID, err))
+			continue
 		}
 		_ = rc.Close()
 		defer func() { _ = os.Remove(bundleTmpPath) }()
@@ -193,6 +214,12 @@ func runRestore(args []string, deps restoreDeps) int {
 		return 0
 	}
 
+	if len(decryptErrs) != 0 {
+		writef(deps.stderr, "Error: decrypt failed: %v\n", errors.Join(decryptErrs...))
+		writef(deps.stderr, "The encryption key may be wrong or the backup may be corrupted.\n")
+		writef(deps.stderr, "All downloaded replicas failed authentication.\n")
+		return 1
+	}
 	writef(deps.stderr, "Error: failed to download backup from any configured S3 endpoint\n")
 	return 1
 }

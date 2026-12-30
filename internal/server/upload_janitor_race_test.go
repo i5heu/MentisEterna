@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -68,6 +71,104 @@ func TestCleanupRemovesExpiredStaleFinalization(t *testing.T) {
 	}
 	if removed != 3 {
 		t.Fatalf("removed = %d, want 3 expired stale finalizations", removed)
+	}
+}
+
+func TestCleanupExpiredUploadSessionsContextStopsAfterCancellation(t *testing.T) {
+	s := newTestServer(t)
+	noteID := covinfraCreateNoteDirect(t, s, "cleanup-context-cancel")
+	firstID := "cleanup-context-cancel-a"
+	secondID := "cleanup-context-cancel-b"
+	for _, uploadID := range []string{firstID, secondID} {
+		covinfraInsertSession(t, s, noteID, uploadID, covinfraSessionOpts{
+			expiresAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Second),
+		})
+		covinfraWriteChunkFile(t, uploadID, 0, []byte("stale"))
+	}
+
+	// This old directory would be removed if the canceled run incorrectly
+	// advanced to orphan sweeping, providing a second deletion sentinel.
+	orphanID := "cleanup-context-cancel-orphan"
+	orphanDir := chunksDir(orphanID)
+	if err := os.MkdirAll(orphanDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-uploadSessionTTL - time.Hour)
+	if err := os.Chtimes(orphanDir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(orphanDir) })
+
+	previousHook := cleanupUploadBeforeLock
+	secondReached := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	var reachedOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseSecond) }) }
+	cleanupUploadBeforeLock = func(uploadID string) {
+		if uploadID != secondID {
+			return
+		}
+		reachedOnce.Do(func() { close(secondReached) })
+		<-releaseSecond
+	}
+	t.Cleanup(func() {
+		release()
+		cleanupUploadBeforeLock = previousHook
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	type cleanupResult struct {
+		removed int
+		err     error
+	}
+	done := make(chan cleanupResult, 1)
+	go func() {
+		removed, err := s.CleanupExpiredUploadSessionsContext(ctx)
+		done <- cleanupResult{removed: removed, err: err}
+	}()
+
+	// The ordered selection has removed the first session and paused before
+	// the second. Cancellation while paused must prevent all further deletes.
+	select {
+	case <-secondReached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup did not reach the second expired session")
+	}
+	cancel()
+	release()
+	select {
+	case result := <-done:
+		if !errors.Is(result.err, context.Canceled) {
+			t.Fatalf("cleanup error = %v, want context.Canceled", result.err)
+		}
+		if result.removed != 1 {
+			t.Fatalf("removed = %d, want only the first session", result.removed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled cleanup did not return")
+	}
+
+	assertSessionCount := func(uploadID string, want int) {
+		t.Helper()
+		var count int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM upload_sessions WHERE upload_id = ?`, uploadID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != want {
+			t.Errorf("session %s count = %d, want %d", uploadID, count, want)
+		}
+	}
+	assertSessionCount(firstID, 0)
+	assertSessionCount(secondID, 1)
+	if _, err := os.Stat(chunksDir(firstID)); !os.IsNotExist(err) {
+		t.Fatalf("first chunk directory was not removed before cancellation: %v", err)
+	}
+	if _, err := os.Stat(chunksDir(secondID)); err != nil {
+		t.Fatalf("second chunk directory was deleted after cancellation: %v", err)
+	}
+	if _, err := os.Stat(orphanDir); err != nil {
+		t.Fatalf("orphan sweeping continued after cancellation: %v", err)
 	}
 }
 
@@ -293,12 +394,9 @@ func TestFailInterruptedUploadFinalizations(t *testing.T) {
 		if err := s.db.QueryRow(`SELECT status FROM upload_sessions WHERE upload_id = ?`, "startup-"+status).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
-		want := "failed"
-		if status == "uploading" {
-			want = "uploading"
-		}
-		if got != want {
-			t.Errorf("status %s became %s, want %s", status, got, want)
+		// Interrupted pre-file work is resumable, not terminally poisoned.
+		if got != "uploading" {
+			t.Errorf("status %s became %s, want uploading", status, got)
 		}
 	}
 }

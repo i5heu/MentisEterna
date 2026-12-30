@@ -507,6 +507,8 @@
 
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
+import { useNoteTypeSync } from "../shared/useNoteTypeSync.js";
+import { clearStoredApiKey } from "./apiKey.js";
 import {
     TIERS,
     normalizeUsages,
@@ -553,9 +555,15 @@ const props = defineProps({
     editing: { type: Boolean, default: false },
     customData: { type: Object, default: null },
     uiSchema: { type: Object, default: null },
+    // Accepted from view-only render hosts; declared to avoid DOM fallthrough.
+    disableCustomDataUpdates: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["selectNote", "update:customData"]);
+const emit = defineEmits([
+    "selectNote",
+    "update:customData",
+    "syncCustomData",
+]);
 
 const PROVIDER_DEFAULTS = {
     openrouter: "https://openrouter.ai/api",
@@ -608,11 +616,13 @@ function emptyDraft() {
     };
 }
 
-function normalize(raw) {
+function normalize(raw, { currentDraft = null } = {}) {
     const d = emptyDraft();
     d.provider = raw?.provider || "openrouter";
     d.base_url = raw?.base_url || "";
-    d.api_key = ""; // write-only: never round-trips from the server
+    // The server never returns the key. Preserve an in-progress local key for
+    // external/echo comparisons; note changes pass null and reset it.
+    d.api_key = currentDraft?.api_key || "";
     d.api_key_set = !!raw?.api_key_set;
     d.default_tier = raw?.default_tier || "";
     for (const tier of TIERS) {
@@ -626,17 +636,6 @@ function normalize(raw) {
 }
 
 const draft = reactive(emptyDraft());
-let hydrating = false;
-
-function hydrate() {
-    hydrating = true;
-    const d = normalize(props.customData);
-    Object.keys(draft).forEach((k) => delete draft[k]);
-    Object.assign(draft, d);
-    hydrating = false;
-}
-
-watch(() => props.note?.id, hydrate, { immediate: true });
 
 // --- derived state ---
 const providerDefaultBaseURL = computed(
@@ -839,39 +838,48 @@ async function clearStats() {
     }
 }
 
-// Emit only meaningful fields: the backend rejects tier entries without a
-// model, the local draft always renders all four tiers, and the write-only
-// API key is sent only when the user actually typed one (empty = keep).
-// Usage bindings are whitelisted to the rows the editor renders — junk
-// keys can never reach the server from here.
-watch(
+function snapshotDraft(val) {
+    // Use the same canonical shape as external hydration while retaining the
+    // local write-only key so typing or clearing it still counts as an edit.
+    return normalize(val, { currentDraft: val });
+}
+
+function serializeDraft(val) {
+    // Emit only meaningful fields: the backend rejects tier entries without a
+    // model, the local draft always renders all four tiers, and the write-only
+    // API key is sent only when the user actually typed one (empty = keep).
+    // Usage bindings are whitelisted to the rows the editor renders — junk
+    // keys can never reach the server from here.
+    const payload = {
+        provider: val.provider,
+        base_url: val.base_url.trim(),
+        default_tier: val.default_tier,
+        api_key_set: val.api_key_set,
+        usages: emitUsages(val.usages, usageRows.value.map((r) => r.id)),
+        tiers: {},
+    };
+    if (val.api_key.trim()) {
+        payload.api_key = val.api_key.trim();
+    }
+    for (const tier of TIERS) {
+        const t = val.tiers[tier];
+        if (t && t.model && t.model.trim()) {
+            payload.tiers[tier] = {
+                model: t.model.trim(),
+                base_url: (t.base_url || "").trim(),
+            };
+        }
+    }
+    return payload;
+}
+
+const noteTypeSync = useNoteTypeSync(props, emit, {
     draft,
-    (val) => {
-        if (hydrating) return;
-        const payload = {
-            provider: val.provider,
-            base_url: val.base_url.trim(),
-            default_tier: val.default_tier,
-            api_key_set: val.api_key_set,
-            usages: emitUsages(val.usages, usageRows.value.map((r) => r.id)),
-            tiers: {},
-        };
-        if (val.api_key.trim()) {
-            payload.api_key = val.api_key.trim();
-        }
-        for (const tier of TIERS) {
-            const t = val.tiers[tier];
-            if (t && t.model && t.model.trim()) {
-                payload.tiers[tier] = {
-                    model: t.model.trim(),
-                    base_url: (t.base_url || "").trim(),
-                };
-            }
-        }
-        emit("update:customData", payload);
-    },
-    { deep: true },
-);
+    normalize,
+    serialize: serializeDraft,
+    snapshot: snapshotDraft,
+    syncEventName: "syncCustomData",
+});
 
 // --- usage mapping helpers ---
 function usageMode(id) {
@@ -968,13 +976,13 @@ async function loadModels() {
 }
 
 async function clearApiKey() {
-    const res = await runAction("clear_api_key", {});
-    if (!res) return;
-    draft.api_key = "";
-    draft.api_key_set = false;
-    if (view.value) view.value.api_key_set = false;
-    // Drop the local server-view copy so the viewer/editor state agrees.
-    actionError.value = "";
+    const cleared = await clearStoredApiKey({
+        runAction,
+        draft,
+        view,
+        sync: noteTypeSync,
+    });
+    if (cleared) actionError.value = "";
 }
 </script>
 

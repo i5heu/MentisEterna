@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // covbakErrWriter fails once more than `remaining` bytes have been written,
@@ -94,14 +96,16 @@ func TestCovBAKEncryptToWriterStreamReadError(t *testing.T) {
 }
 
 func TestCovBAKEncryptToWriterStreamEmptyInput(t *testing.T) {
-	// Boundary: empty plaintext produces header only, no chunks.
+	// Boundary: empty plaintext produces a header and an authenticated final
+	// marker, but no payload chunks.
 	key := covbakTestKey(3)
 	var buf bytes.Buffer
 	if err := EncryptToWriterStream(bytes.NewReader(nil), &buf, key); err != nil {
 		t.Fatalf("EncryptToWriterStream: %v", err)
 	}
-	if buf.Len() != 4+1+NonceSize {
-		t.Errorf("empty input produced %d bytes, want header only (%d)", buf.Len(), 4+1+NonceSize)
+	wantLen := 4 + 1 + NonceSize + 4 + 16
+	if buf.Len() != wantLen {
+		t.Errorf("empty input produced %d bytes, want header + final marker (%d)", buf.Len(), wantLen)
 	}
 	// ... and decrypts back to empty.
 	out := filepath.Join(t.TempDir(), "empty.bin")
@@ -203,7 +207,7 @@ func TestCovBAKDecryptStreamToWriterHeaderErrors(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 	// Unsupported version.
-	if err := decryptStreamToWriter(context.Background(), bytes.NewReader(covbakStreamHeader(2)), key, &dst); err == nil {
+	if err := decryptStreamToWriter(context.Background(), bytes.NewReader(covbakStreamHeader(0xff)), key, &dst); err == nil {
 		t.Error("expected error for unsupported version")
 	} else if !strings.Contains(err.Error(), "version") {
 		t.Errorf("unexpected error: %v", err)
@@ -269,7 +273,7 @@ func TestCovBAKDecryptStreamToWriterChunkErrors(t *testing.T) {
 
 	t.Run("tampered chunk ciphertext", func(t *testing.T) {
 		data := append([]byte{}, valid...)
-		data[len(data)-1] ^= 0xFF
+		data[headerLen+4] ^= 0xFF // first ciphertext byte, before the final marker
 		var dst bytes.Buffer
 		if err := decryptStreamToWriter(context.Background(), bytes.NewReader(data), key, &dst); err == nil {
 			t.Fatal("expected authentication error")
@@ -286,19 +290,29 @@ func TestCovBAKDecryptStreamToWriterChunkErrors(t *testing.T) {
 }
 
 func TestCovBAKDecryptStreamToWriterMultiChunk(t *testing.T) {
-	// Boundary: plaintext exactly one chunk, and one byte over, exercise the
-	// chunk loop's EOF handling at the boundary.
 	key := covbakTestKey(13)
-	for _, size := range []int{streamChunkSize - 1, streamChunkSize, streamChunkSize + 1} {
-		plaintext := bytes.Repeat([]byte("x"), size)
-		data := covbakStreamBytes(t, key, plaintext)
-		var dst bytes.Buffer
-		if err := decryptStreamToWriter(context.Background(), bytes.NewReader(data), key, &dst); err != nil {
-			t.Fatalf("size %d: %v", size, err)
-		}
-		if !bytes.Equal(dst.Bytes(), plaintext) {
-			t.Errorf("size %d: round trip mismatch (got %d bytes)", size, dst.Len())
-		}
+	sizes := map[string]int{
+		// A partial final chunk must not be dropped at the read boundary.
+		"one byte below one chunk": streamChunkSize - 1,
+		// An exact chunk boundary must not create a spurious empty data chunk.
+		"exactly one chunk": streamChunkSize,
+		// One byte over forces a second, partial chunk.
+		"one byte above one chunk": streamChunkSize + 1,
+		// Multiple exact chunks pin the final-marker chunk count at 2.
+		"exactly two chunks": 2 * streamChunkSize,
+	}
+	for name, size := range sizes {
+		t.Run(name, func(t *testing.T) {
+			plaintext := bytes.Repeat([]byte("x"), size)
+			data := covbakStreamBytes(t, key, plaintext)
+			var dst bytes.Buffer
+			if err := decryptStreamToWriter(context.Background(), bytes.NewReader(data), key, &dst); err != nil {
+				t.Fatalf("size %d: %v", size, err)
+			}
+			if diff := cmp.Diff(plaintext, dst.Bytes()); diff != "" {
+				t.Errorf("size %d: round trip mismatch (-want +got):\n%s", size, diff)
+			}
+		})
 	}
 }
 

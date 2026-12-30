@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -105,8 +106,8 @@ func covbfNewEnv(t *testing.T) *covbfEnv {
 	deps.stdout = env.stdout
 	// Spy on the real index writer to record per-note chunk counts while
 	// the database is still open.
-	deps.replaceIndex = func(db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error) {
-		n, err := searchindex.ReplaceNoteIndex(db, embedder, doc)
+	deps.replaceIndex = func(ctx context.Context, db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error) {
+		n, err := searchindex.ReplaceNoteIndexContext(ctx, db, embedder, doc)
 		if err == nil {
 			var cnt int
 			if qerr := db.QueryRow(`SELECT COUNT(*) FROM note_search_chunks WHERE note_id = ?`, doc.NoteID).Scan(&cnt); qerr == nil {
@@ -168,14 +169,14 @@ func TestCovbfDefaultDepsAreFullyWired(t *testing.T) {
 func TestCovbfFlagParsing(t *testing.T) {
 	t.Run("unknown flag exits 2", func(t *testing.T) {
 		env := covbfNewEnv(t)
-		if code := runBackfill([]string{"-bogus"}, env.deps); code != 2 {
+		if code := runBackfill(context.Background(), []string{"-bogus"}, env.deps); code != 2 {
 			t.Fatalf("exit code = %d, want 2", code)
 		}
 	})
 
 	t.Run("help exits 0", func(t *testing.T) {
 		env := covbfNewEnv(t)
-		if code := runBackfill([]string{"-h"}, env.deps); code != 0 {
+		if code := runBackfill(context.Background(), []string{"-h"}, env.deps); code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
 	})
@@ -183,7 +184,7 @@ func TestCovbfFlagParsing(t *testing.T) {
 	t.Run("flag values are honored", func(t *testing.T) {
 		env := covbfNewEnv(t)
 		covbfInsertNote(t, env.db, "Flag Note", "body")
-		code := runBackfill([]string{"-db", "ignored.db", "-batch", "7", "-sleep", "3ms", "-config", "missing.toml"}, env.deps)
+		code := runBackfill(context.Background(), []string{"-db", "ignored.db", "-batch", "7", "-sleep", "3ms", "-config", "missing.toml"}, env.deps)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (log: %v)", code, env.log.messages)
 		}
@@ -199,7 +200,7 @@ func TestCovbfConfigHandling(t *testing.T) {
 		env := covbfNewEnv(t)
 		// Real os.Stat against a definitely-missing path.
 		env.deps.stat = os.Stat
-		code := runBackfill([]string{"-config", filepath.Join(t.TempDir(), "no-such-config.toml")}, env.deps)
+		code := runBackfill(context.Background(), []string{"-config", filepath.Join(t.TempDir(), "no-such-config.toml")}, env.deps)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
@@ -223,7 +224,7 @@ func TestCovbfConfigHandling(t *testing.T) {
 			}
 			return nil
 		}
-		if code := runBackfill([]string{"-config", cfgPath}, env.deps); code != 0 {
+		if code := runBackfill(context.Background(), []string{"-config", cfgPath}, env.deps); code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
 		if !loaded {
@@ -241,7 +242,7 @@ func TestCovbfConfigHandling(t *testing.T) {
 		t.Cleanup(config.Reset)
 		env.deps.stat = os.Stat
 		env.deps.loadConfig = config.Load
-		if code := runBackfill([]string{"-config", cfgPath}, env.deps); code != 0 {
+		if code := runBackfill(context.Background(), []string{"-config", cfgPath}, env.deps); code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
 		if config.Get().Server.Addr != "127.0.0.1:0" {
@@ -257,7 +258,7 @@ func TestCovbfConfigHandling(t *testing.T) {
 		}
 		env.deps.stat = os.Stat
 		env.deps.loadConfig = func(path string) error { return errors.New("covbf bad toml") }
-		if code := runBackfill([]string{"-config", cfgPath}, env.deps); code != 1 {
+		if code := runBackfill(context.Background(), []string{"-config", cfgPath}, env.deps); code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
 		if !env.log.contains("config: covbf bad toml") {
@@ -270,7 +271,7 @@ func TestCovbfConfigHandling(t *testing.T) {
 		env.deps.stat = func(name string) (os.FileInfo, error) {
 			return nil, errors.New("covbf permission denied")
 		}
-		if code := runBackfill(nil, env.deps); code != 1 {
+		if code := runBackfill(context.Background(), nil, env.deps); code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
 		if !env.log.contains("config: stat") || !env.log.contains("covbf permission denied") {
@@ -282,7 +283,7 @@ func TestCovbfConfigHandling(t *testing.T) {
 func TestCovbfOpenDBFailure(t *testing.T) {
 	env := covbfNewEnv(t)
 	env.deps.openDB = func(path string) (*db.DB, error) { return nil, errors.New("covbf open boom") }
-	if code := runBackfill(nil, env.deps); code != 1 {
+	if code := runBackfill(context.Background(), nil, env.deps); code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
 	if !env.log.contains("open db: covbf open boom") {
@@ -293,7 +294,7 @@ func TestCovbfOpenDBFailure(t *testing.T) {
 func TestCovbfVSSUnavailable(t *testing.T) {
 	env := covbfNewEnv(t)
 	env.deps.vssAvailable = func(d *db.DB) bool { return false }
-	if code := runBackfill(nil, env.deps); code != 1 {
+	if code := runBackfill(context.Background(), nil, env.deps); code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
 	if !strings.Contains(env.stdout.String(), "sqlite-vec is not available") {
@@ -307,7 +308,7 @@ func TestCovbfQueryFailure(t *testing.T) {
 	if _, err := env.db.Exec(`DROP TABLE notes`); err != nil {
 		t.Fatalf("drop notes: %v", err)
 	}
-	if code := runBackfill(nil, env.deps); code != 1 {
+	if code := runBackfill(context.Background(), nil, env.deps); code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
 	if !env.log.contains("query notes:") {
@@ -318,7 +319,7 @@ func TestCovbfQueryFailure(t *testing.T) {
 func TestCovbfNothingToDo(t *testing.T) {
 	t.Run("no notes at all", func(t *testing.T) {
 		env := covbfNewEnv(t)
-		if code := runBackfill(nil, env.deps); code != 0 {
+		if code := runBackfill(context.Background(), nil, env.deps); code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
 		if !strings.Contains(env.stdout.String(), "All notes already have search embeddings. Nothing to do.") {
@@ -332,7 +333,7 @@ func TestCovbfNothingToDo(t *testing.T) {
 		if _, err := env.db.Exec(`INSERT INTO note_search_chunks (note_id, field, ordinal, content) VALUES (?, 'title', 0, 'Indexed')`, id); err != nil {
 			t.Fatalf("insert chunk: %v", err)
 		}
-		if code := runBackfill(nil, env.deps); code != 0 {
+		if code := runBackfill(context.Background(), nil, env.deps); code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
 		if !strings.Contains(env.stdout.String(), "Nothing to do.") {
@@ -350,7 +351,7 @@ func TestCovbfHappyPath(t *testing.T) {
 	id2 := covbfInsertNote(t, env.db, "Beta", "second body")
 	id3 := covbfInsertNote(t, env.db, "Gamma", "third body")
 
-	code := runBackfill([]string{"-batch", "1", "-sleep", "5ms"}, env.deps)
+	code := runBackfill(context.Background(), []string{"-batch", "1", "-sleep", "5ms"}, env.deps)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (log: %v)", code, env.log.messages)
 	}
@@ -412,13 +413,13 @@ func TestCovbfBatchSleepLogic(t *testing.T) {
 				covbfInsertNote(t, env.db, fmt.Sprintf("N%d", i), "body")
 			}
 			// Mock the index writes to keep this test about loop control.
-			env.deps.loadDocument = func(db *sql.DB, noteID int64) (searchindex.Document, error) {
+			env.deps.loadDocument = func(_ context.Context, db *sql.DB, noteID int64) (searchindex.Document, error) {
 				return searchindex.Document{NoteID: noteID, Title: "mock"}, nil
 			}
-			env.deps.replaceIndex = func(db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error) {
+			env.deps.replaceIndex = func(_ context.Context, db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error) {
 				return 1, nil
 			}
-			code := runBackfill([]string{"-batch", fmt.Sprint(tc.batch), "-sleep", "1ms"}, env.deps)
+			code := runBackfill(context.Background(), []string{"-batch", fmt.Sprint(tc.batch), "-sleep", "1ms"}, env.deps)
 			if code != 0 {
 				t.Fatalf("exit code = %d, want 0 (log: %v)", code, env.log.messages)
 			}
@@ -435,15 +436,15 @@ func TestCovbfPerNoteErrorsAreNonFatal(t *testing.T) {
 		badID := covbfInsertNote(t, env.db, "Bad", "body")
 		goodID := covbfInsertNote(t, env.db, "Good", "body")
 
-		realLoad := searchindex.LoadDocument
-		env.deps.loadDocument = func(db *sql.DB, noteID int64) (searchindex.Document, error) {
+		realLoad := searchindex.LoadDocumentContext
+		env.deps.loadDocument = func(ctx context.Context, db *sql.DB, noteID int64) (searchindex.Document, error) {
 			if noteID == badID {
 				return searchindex.Document{}, errors.New("covbf load boom")
 			}
-			return realLoad(db, noteID)
+			return realLoad(ctx, db, noteID)
 		}
 
-		if code := runBackfill(nil, env.deps); code != 0 {
+		if code := runBackfill(context.Background(), nil, env.deps); code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
 		if !env.log.contains(fmt.Sprintf("ERROR load note %d: covbf load boom", badID)) {
@@ -467,15 +468,15 @@ func TestCovbfPerNoteErrorsAreNonFatal(t *testing.T) {
 		badID := covbfInsertNote(t, env.db, "Bad", "body")
 		covbfInsertNote(t, env.db, "Good", "body")
 
-		realReplace := searchindex.ReplaceNoteIndex
-		env.deps.replaceIndex = func(db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error) {
+		realReplace := searchindex.ReplaceNoteIndexContext
+		env.deps.replaceIndex = func(ctx context.Context, db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error) {
 			if doc.NoteID == badID {
 				return 0, errors.New("covbf reindex boom")
 			}
-			return realReplace(db, embedder, doc)
+			return realReplace(ctx, db, embedder, doc)
 		}
 
-		if code := runBackfill(nil, env.deps); code != 0 {
+		if code := runBackfill(context.Background(), nil, env.deps); code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
 		if !env.log.contains(fmt.Sprintf("ERROR reindex note %d: covbf reindex boom", badID)) {
@@ -492,7 +493,7 @@ func TestCovbfPerNoteErrorsAreNonFatal(t *testing.T) {
 		env.deps.newEmbedder = func() llm.Embedder {
 			return &covbfFakeEmbedder{dim: 2560, err: errors.New("covbf embed boom")}
 		}
-		if code := runBackfill(nil, env.deps); code != 0 {
+		if code := runBackfill(context.Background(), nil, env.deps); code != 0 {
 			t.Fatalf("exit code = %d, want 0 (per-note errors are non-fatal)", code)
 		}
 		if !env.log.contains("ERROR reindex note") || !env.log.contains("covbf embed boom") {
@@ -513,10 +514,54 @@ func TestCovbfBeginUseRelease(t *testing.T) {
 		acquired = true
 		return func() { released = true }
 	}
-	if code := runBackfill(nil, env.deps); code != 0 {
+	if code := runBackfill(context.Background(), nil, env.deps); code != 0 {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
 	if !acquired || !released {
 		t.Fatalf("beginUse acquired=%v released=%v, want both true", acquired, released)
+	}
+}
+
+func TestCovbfCanceledContextStopsBeforeIndexing(t *testing.T) {
+	// Why: a run canceled before it starts must index nothing and exit 1 —
+	// SIGINT must not leave a half-processed backlog looking complete.
+	env := covbfNewEnv(t)
+	covbfInsertNote(t, env.db, "N1", "body")
+	covbfInsertNote(t, env.db, "N2", "body")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if code := runBackfill(ctx, nil, env.deps); code != 1 {
+		t.Fatalf("exit code = %d, want 1 for a canceled run", code)
+	}
+	if len(env.indexed) != 0 {
+		t.Fatalf("indexed %v despite the canceled context", env.indexed)
+	}
+	if !env.log.contains("canceled") {
+		t.Fatalf("expected a cancellation log, got %v", env.log.messages)
+	}
+}
+
+func TestCovbfCancelMidRunStopsBetweenNotes(t *testing.T) {
+	// Why: canceling from inside the first replaceIndex call must stop the
+	// loop before the second note — the ctx reaches the per-note boundary
+	// and the in-flight index call (via the context-aware searchindex
+	// variant), so exactly one note is indexed.
+	env := covbfNewEnv(t)
+	firstID := covbfInsertNote(t, env.db, "N1", "body")
+	covbfInsertNote(t, env.db, "N2", "body")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	orig := env.deps.replaceIndex
+	env.deps.replaceIndex = func(ctx context.Context, db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error) {
+		n, err := orig(ctx, db, embedder, doc)
+		cancel()
+		return n, err
+	}
+	if code := runBackfill(ctx, nil, env.deps); code != 1 {
+		t.Fatalf("exit code = %d, want 1 for a canceled run", code)
+	}
+	if len(env.indexed) != 1 || env.indexed[firstID] == 0 {
+		t.Fatalf("indexed = %v, want exactly the first note %d", env.indexed, firstID)
 	}
 }

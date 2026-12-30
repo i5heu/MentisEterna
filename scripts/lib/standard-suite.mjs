@@ -23,7 +23,7 @@ const llmTests = [
 ];
 
 const corePackages = [
-    { path: "./internal/config", tests: 17 },
+    { path: "./internal/config", tests: 18 },
     { path: "./internal/tags", tests: 4 },
     { path: "./internal/mcp", tests: 22 },
     { path: "./pkg/notetype/example", tests: 6 },
@@ -31,10 +31,15 @@ const corePackages = [
 
 const frontendSuites = [
     "src/__tests__/registry.test.js",
+    "src/__tests__/taskEventBus.test.js",
+    "src/__tests__/useNoteTypeSync.test.js",
+    "src/__tests__/useTaskStatusActions.test.js",
+    "src/__tests__/useThreadSidebar.test.js",
     "src/note-types/gridfinity/__tests__/dashboard.test.js",
+    "src/note-types/llm_inferencer/__tests__/apiKey.test.js",
     "src/note-types/taskoverview/__tests__/taskScoring.test.js",
 ];
-const frontendTestCount = 44;
+const frontendTestCount = 85;
 
 const extensionTests = [
     "background.test.js",

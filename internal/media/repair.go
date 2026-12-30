@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -27,32 +28,50 @@ func (s *Service) RepairReplicaTask(ctx context.Context, rt *jobs.RunContext) (s
 	return s.repairReplica(ctx, p.FileID, p.EndpointID)
 }
 
-// RepairSweepTask finds and repairs all upload_failed replicas due for retry.
+const staleUploadingReplicaAge = time.Hour
+
+// RepairSweepTask retries due failed replicas, recovers stale 'uploading'
+// rows, and finishes deletion of soft-deleted files. An uploading row is only
+// considered stale after an hour, well beyond the S3 client's ten-minute
+// timeout; retrying the same key and ciphertext is idempotent.
 func (s *Service) RepairSweepTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	d := rt.DB
-	rows, err := d.Query(`
-		SELECT file_id, endpoint_id, retry_count FROM file_s3
-		WHERE state = 'upload_failed' AND (next_retry_at IS NULL OR next_retry_at <= ?)
-		ORDER BY next_retry_at ASC LIMIT 10`,
-		time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+	now := time.Now().UTC()
+	nowStr := now.Format("2006-01-02T15:04:05.000Z")
+	staleBefore := now.Add(-staleUploadingReplicaAge).Format("2006-01-02T15:04:05.000Z")
+	rows, err := d.QueryContext(ctx, `
+		SELECT fs.file_id, fs.endpoint_id, fs.state, fs.retry_count,
+		       EXISTS(SELECT 1 FROM files f WHERE f.id = fs.file_id AND f.deleted_at IS NOT NULL)
+		FROM file_s3 fs
+		WHERE (
+			fs.state IN ('upload_failed', 'delete_failed')
+			AND (fs.next_retry_at IS NULL OR fs.next_retry_at <= ?)
+		) OR (
+			fs.state = 'uploading' AND fs.updated_at <= ?
+		) OR (
+			fs.state <> 'deleted'
+			AND EXISTS(SELECT 1 FROM files f WHERE f.id = fs.file_id AND f.deleted_at IS NOT NULL)
+		)
+		ORDER BY fs.next_retry_at ASC LIMIT 10`,
+		nowStr, staleBefore,
 	)
 	if err != nil {
 		return "", err
 	}
 
-	// Collect first, repair after the cursor is closed: repairReplica
-	// runs DB loads and S3 I/O, which must never happen inside an open
-	// cursor (a single-connection database deadlocks on it, and a pooled
-	// one pins a connection across slow network calls).
+	// Collect first, then close the cursor before DB loads and S3 I/O. This
+	// avoids deadlocks on single-connection databases and pinned pool connections.
 	type repairRow struct {
-		fileID     int64
-		endpointID string
-		retryCount int
+		fileID      int64
+		endpointID  string
+		state       string
+		retryCount  int
+		fileDeleted bool
 	}
 	var due []repairRow
 	for rows.Next() {
 		var r repairRow
-		if err := rows.Scan(&r.fileID, &r.endpointID, &r.retryCount); err != nil {
+		if err := rows.Scan(&r.fileID, &r.endpointID, &r.state, &r.retryCount, &r.fileDeleted); err != nil {
 			_ = rows.Close()
 			return "", err
 		}
@@ -62,22 +81,68 @@ func (s *Service) RepairSweepTask(ctx context.Context, rt *jobs.RunContext) (str
 		_ = rows.Close()
 		return "", err
 	}
-	_ = rows.Close()
+	if err := rows.Close(); err != nil {
+		return "", err
+	}
 
 	repaired := 0
+	var errs []error
 	for _, r := range due {
+		if r.fileDeleted || r.state == string(ReplicaStateDeleteFailed) {
+			rec, err := s.loadFileRecordContext(ctx, r.fileID)
+			if err != nil {
+				errs = append(errs, err)
+				log.Printf("media: ERROR repair sweep load delete %d/%s: %v", r.fileID, r.endpointID, err)
+				continue
+			}
+			// Never delete an active file, even if its replica row has an
+			// inconsistent delete_failed state. Move the row out of the due
+			// window so this safety refusal cannot starve other repairs.
+			if rec.DeletedAt == nil {
+				const cause = "refusing to delete active file during repair sweep"
+				log.Printf("media: ERROR repair sweep %d/%s: %s", r.fileID, r.endpointID, cause)
+				nextRetry := now.Add(time.Minute).Format("2006-01-02T15:04:05.000Z")
+				if err := s.updateReplicaState(ctx, `
+					UPDATE file_s3 SET last_error = ?, next_retry_at = ?, updated_at = ?
+					WHERE file_id = ? AND endpoint_id = ?`, cause, nextRetry, nowStr, r.fileID, r.endpointID); err != nil {
+					errs = append(errs, err)
+				}
+				continue
+			}
+			var ep *EndpointConfig
+			for i := range s.Config.Endpoints {
+				if s.Config.Endpoints[i].ID == r.endpointID {
+					ep = &s.Config.Endpoints[i]
+					break
+				}
+			}
+			if ep == nil {
+				err := fmt.Errorf("unknown endpoint: %s", r.endpointID)
+				errs = append(errs, err)
+				log.Printf("media: ERROR repair sweep delete %d/%s: %v", r.fileID, r.endpointID, err)
+				continue
+			}
+			if err := s.deleteReplica(ctx, &rec, *ep); err != nil {
+				errs = append(errs, err)
+				log.Printf("media: ERROR repair sweep delete %d/%s: %v", r.fileID, r.endpointID, err)
+				continue
+			}
+			repaired++
+			continue
+		}
+
 		if _, err := s.repairReplica(ctx, r.fileID, r.endpointID); err != nil {
 			log.Printf("media: repair sweep %d/%s: %v", r.fileID, r.endpointID, err)
-			// Reschedule with backoff: without this, a permanently-failing
-			// row keeps its past-due next_retry_at, sits at the front of
-			// the LIMIT 10 selection forever, and starves every failure
-			// queued behind it.
-			s.rescheduleFailedRepair(r.fileID, r.endpointID, r.retryCount, err)
+			// Reschedule with backoff so a permanently failing row cannot
+			// starve every failure queued behind the LIMIT 10 window.
+			if rescheduleErr := s.rescheduleFailedRepairContext(ctx, r.fileID, r.endpointID, r.retryCount, err); rescheduleErr != nil {
+				errs = append(errs, rescheduleErr)
+			}
 			continue
 		}
 		repaired++
 	}
-	return fmt.Sprintf("Repaired %d replicas", repaired), nil
+	return fmt.Sprintf("Repaired %d replicas", repaired), errors.Join(errs...)
 }
 
 // repairBackoff returns the retry delay after the given failed attempt
@@ -96,7 +161,11 @@ func repairBackoff(failedAttempts int) time.Duration {
 
 // rescheduleFailedRepair pushes a failed repair's next attempt into the
 // future and records the cause, so the sweep picks other rows meanwhile.
-func (s *Service) rescheduleFailedRepair(fileID int64, endpointID string, retryCount int, cause error) {
+func (s *Service) rescheduleFailedRepair(fileID int64, endpointID string, retryCount int, cause error) error {
+	return s.rescheduleFailedRepairContext(context.Background(), fileID, endpointID, retryCount, cause)
+}
+
+func (s *Service) rescheduleFailedRepairContext(ctx context.Context, fileID int64, endpointID string, retryCount int, cause error) error {
 	causeStr := cause.Error()
 	if len(causeStr) > 500 {
 		causeStr = causeStr[:500]
@@ -104,14 +173,16 @@ func (s *Service) rescheduleFailedRepair(fileID int64, endpointID string, retryC
 	now := time.Now().UTC()
 	nowStr := now.Format("2006-01-02T15:04:05.000Z")
 	nextStr := now.Add(repairBackoff(retryCount + 1)).Format("2006-01-02T15:04:05.000Z")
-	if _, err := s.DB.Exec(`
-		UPDATE file_s3 SET last_error = ?, last_attempt_at = ?, retry_count = retry_count + 1,
+	if err := s.updateReplicaState(ctx, `
+		UPDATE file_s3 SET state = ?, last_error = ?, last_attempt_at = ?, retry_count = retry_count + 1,
 		                  next_retry_at = ?, updated_at = ?
 		WHERE file_id = ? AND endpoint_id = ?`,
-		causeStr, nowStr, nextStr, nowStr, fileID, endpointID,
+		string(ReplicaStateUploadFailed), causeStr, nowStr, nextStr, nowStr, fileID, endpointID,
 	); err != nil {
-		log.Printf("media: repair sweep %d/%s: reschedule: %v", fileID, endpointID, err)
+		log.Printf("media: ERROR repair sweep %d/%s reschedule: %v", fileID, endpointID, err)
+		return fmt.Errorf("reschedule repair for file %d/%s: %w", fileID, endpointID, err)
 	}
+	return nil
 }
 
 func (s *Service) repairReplica(ctx context.Context, fileID int64, endpointID string) (string, error) {
@@ -128,7 +199,7 @@ func (s *Service) repairReplica(ctx context.Context, fileID int64, endpointID st
 	}
 
 	// Load file record to get key and cached data
-	rec, err := s.loadFileRecord(fileID)
+	rec, err := s.loadFileRecordContext(ctx, fileID)
 	if err != nil {
 		return "", err
 	}
@@ -153,6 +224,7 @@ func (s *Service) repairReplica(ctx context.Context, fileID int64, endpointID st
 			}
 			body, getErr := s.Store.Get(ctx, otherEP, rec.StorageKey)
 			if getErr != nil {
+				log.Printf("media: repair source file %d from %s: %v", fileID, otherEP.ID, getErr)
 				continue
 			}
 			ctData, err = io.ReadAll(body)
@@ -160,6 +232,7 @@ func (s *Service) repairReplica(ctx context.Context, fileID int64, endpointID st
 			if err == nil {
 				break
 			}
+			log.Printf("media: ERROR read repair source file %d from %s: %v", fileID, otherEP.ID, err)
 		}
 	}
 
@@ -173,7 +246,7 @@ func (s *Service) repairReplica(ctx context.Context, fileID int64, endpointID st
 	}
 
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	_, dbErr := s.DB.Exec(`
+	dbErr := s.updateReplicaState(ctx, `
 		UPDATE file_s3 SET state = ?, etag = ?, last_success_at = ?, last_attempt_at = ?,
 		                  next_retry_at = NULL, retry_count = retry_count + 1, updated_at = ?
 		WHERE file_id = ? AND endpoint_id = ?`,

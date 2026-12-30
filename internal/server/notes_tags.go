@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -102,7 +101,7 @@ func (s *Server) handleAutoTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	autoTags, err := s.generateAndPersistAutoTags(context.Background(), s.db.DB, id)
+	autoTags, err := s.generateAndPersistAutoTags(r.Context(), s.db.DB, id)
 	if autoTags == nil {
 		autoTags = []string{}
 	}

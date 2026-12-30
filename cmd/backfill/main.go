@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"flag"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -20,7 +23,12 @@ import (
 
 // Usage: go run ./cmd/backfill/ [--db mentis.db] [--batch 5] [--sleep 500ms]
 func main() {
-	os.Exit(runBackfill(os.Args[1:], defaultBackfillDeps()))
+	// SIGINT/SIGTERM cancel the run context: the in-flight embedding request
+	// aborts (the production embedder honors ctx) and the loop stops between
+	// notes instead of indexing on after the operator asked to stop.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(runBackfill(ctx, os.Args[1:], defaultBackfillDeps()))
 }
 
 // backfillDeps collects every side effect of the tool so tests can replace
@@ -33,8 +41,8 @@ type backfillDeps struct {
 	vssAvailable func(d *db.DB) bool
 	newEmbedder  func() llm.Embedder
 	beginUse     func(client any) func()
-	loadDocument func(db *sql.DB, noteID int64) (searchindex.Document, error)
-	replaceIndex func(db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error)
+	loadDocument func(ctx context.Context, db *sql.DB, noteID int64) (searchindex.Document, error)
+	replaceIndex func(ctx context.Context, db *sql.DB, embedder llm.Embedder, doc searchindex.Document) (int, error)
 	sleep        func(d time.Duration)
 	logf         func(format string, args ...any)
 	stdout       io.Writer
@@ -50,8 +58,8 @@ func defaultBackfillDeps() backfillDeps {
 		vssAvailable: func(d *db.DB) bool { return d.VSSAvailable() },
 		newEmbedder:  func() llm.Embedder { return llm.NewEmbeddingClient() },
 		beginUse:     llm.BeginBackendUse,
-		loadDocument: searchindex.LoadDocument,
-		replaceIndex: searchindex.ReplaceNoteIndex,
+		loadDocument: searchindex.LoadDocumentContext,
+		replaceIndex: searchindex.ReplaceNoteIndexContext,
 		sleep:        time.Sleep,
 		logf:         log.Printf,
 		stdout:       os.Stdout,
@@ -69,8 +77,10 @@ func writef(w io.Writer, format string, args ...any) {
 
 // runBackfill executes the backfill tool and returns the process exit code.
 // Behavior is identical to the original main: same flags, messages, query
-// and exit codes (0 success, 1 fatal error, 2 flag parse error).
-func runBackfill(args []string, deps backfillDeps) int {
+// and exit codes (0 success, 1 fatal error, 2 flag parse error). A canceled
+// ctx stops the loop between notes (exit code 1) and aborts any in-flight
+// embedding through the context-aware index path.
+func runBackfill(ctx context.Context, args []string, deps backfillDeps) int {
 	fs := flag.NewFlagSet("backfill", flag.ContinueOnError)
 	dbPath := fs.String("db", "mentis.db", "path to the SQLite database")
 	configPath := fs.String("config", "config.toml", "path to TOML config file; if absent, defaults are used")
@@ -150,12 +160,16 @@ func runBackfill(args []string, deps backfillDeps) int {
 		len(noteIDs), *batchSize, *sleepDur)
 
 	for i, noteID := range noteIDs {
-		doc, err := deps.loadDocument(database.DB, noteID)
+		if err := ctx.Err(); err != nil {
+			deps.logf("canceled: %v", err)
+			return 1
+		}
+		doc, err := deps.loadDocument(ctx, database.DB, noteID)
 		if err != nil {
 			deps.logf("ERROR load note %d: %v", noteID, err)
 			continue
 		}
-		chunkCount, err := deps.replaceIndex(database.DB, client, doc)
+		chunkCount, err := deps.replaceIndex(ctx, database.DB, client, doc)
 		if err != nil {
 			deps.logf("ERROR reindex note %d: %v", noteID, err)
 			continue

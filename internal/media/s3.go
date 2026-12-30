@@ -16,10 +16,12 @@ import (
 	"time"
 )
 
-// S3ObjectInfo holds key and size for a listed S3 object.
+// S3ObjectInfo holds key, size, and (when supplied by the endpoint) the
+// last-modified timestamp for a listed S3 object.
 type S3ObjectInfo struct {
-	Key  string
-	Size int64
+	Key          string
+	Size         int64
+	LastModified time.Time
 }
 
 // ReplicaStore defines the interface for S3-compatible object storage.
@@ -155,8 +157,9 @@ type listObjectsV2Response struct {
 }
 
 type s3Object struct {
-	Key  string
-	Size int64
+	Key          string
+	Size         int64
+	LastModified string
 }
 
 // List returns all object keys under the given prefix using the ListObjectsV2 API.
@@ -284,9 +287,18 @@ func (s *S3Store) ListObjects(ctx context.Context, ep EndpointConfig, prefix str
 		}
 
 		for _, obj := range result.Contents {
-			if obj.Key != "" {
-				allObjects = append(allObjects, S3ObjectInfo(obj))
+			if obj.Key == "" {
+				continue
 			}
+			info := S3ObjectInfo{Key: obj.Key, Size: obj.Size}
+			if obj.LastModified != "" {
+				modified, err := time.Parse(time.RFC3339Nano, obj.LastModified)
+				if err != nil {
+					return nil, fmt.Errorf("parse LastModified for %s: %w", obj.Key, err)
+				}
+				info.LastModified = modified
+			}
+			allObjects = append(allObjects, info)
 		}
 
 		if !result.IsTruncated {

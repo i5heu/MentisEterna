@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -41,30 +42,40 @@ func NewService(db *sql.DB, store media.ReplicaStore, endpoints []media.Endpoint
 	}
 }
 
-// Run performs a full backup: safe snapshot → encrypt → upload to all S3 endpoints.
-// The bundle is built and encrypted through temp files with the chunked
-// streaming format, so peak memory stays bounded regardless of backup size
-// (the legacy in-memory path OOMed on multi-gigabyte instances).
-// Returns the S3 key of the uploaded backup on success. A partial upload
-// (some endpoints failed) still returns the key: the job succeeds, the
-// failure is logged per endpoint, and Purge's freshness gate keeps a
-// lagging endpoint's backups safe until it catches up.
+// Run performs a full backup: safe snapshot → bundle → encrypt → upload to all
+// S3 endpoints. The database, bundle, and encrypted object are streamed through
+// temp files; memory use is bounded by the media manifest and fixed-size copy
+// or crypto buffers, not by the database size.
+//
+// The returned key identifies the new object whenever at least one replica was
+// uploaded. Any endpoint failure makes Run return a non-nil error, including
+// for a partial upload; successful replicas are deliberately left in place.
+// Purge's freshness gate keeps a lagging endpoint's older backups safe until
+// that endpoint catches up.
 func (s *Service) Run(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if len(s.Endpoints) == 0 {
+		return "", fmt.Errorf("no backup endpoints configured")
+	}
+
 	log.Printf("backup: starting")
 	start := time.Now()
 
 	// Step 1: Create a safe, consistent snapshot via SQLite Backup API.
-	snapshot, err := s.snapshot()
+	snapshotPath, err := s.snapshot(ctx)
 	if err != nil {
 		return "", fmt.Errorf("snapshot: %w", err)
 	}
-	log.Printf("backup: snapshot complete (%d bytes in %v)", len(snapshot), time.Since(start))
+	defer func() { removeDatabaseTemp(snapshotPath) }()
+	log.Printf("backup: snapshot complete (%d bytes in %v)", fileSize(snapshotPath), time.Since(start))
 
 	// Step 2: Build a self-contained backup bundle (DB snapshot plus all
 	// active media ciphertext objects referenced by that snapshot) into a
-	// temp file, streaming one media object at a time.
+	// temp file, streaming the database and one media object at a time.
 	bundleStart := time.Now()
-	bundlePath, mediaCount, err := s.buildBundleToPath(ctx, snapshot)
+	bundlePath, mediaCount, err := s.buildBundleToPath(ctx, snapshotPath)
 	if err != nil {
 		return "", fmt.Errorf("bundle: %w", err)
 	}
@@ -75,42 +86,71 @@ func (s *Service) Run(ctx context.Context) (string, error) {
 	// Step 3: Encrypt with the chunked streaming format into another temp
 	// file (each chunk individually AES-256-GCM authenticated).
 	encStart := time.Now()
-	encPath, err := s.encryptFileToPath(bundlePath)
+	encPath, err := s.encryptFileToPathContext(ctx, bundlePath)
 	if err != nil {
 		return "", fmt.Errorf("encrypt: %w", err)
 	}
 	defer func() { _ = os.Remove(encPath) }()
-	log.Printf("backup: encrypted (%d bytes in %v)", fileSize(encPath), time.Since(encStart))
+	encInfo, err := os.Stat(encPath)
+	if err != nil {
+		return "", fmt.Errorf("stat encrypted bundle: %w", err)
+	}
+	encSize := encInfo.Size()
+	log.Printf("backup: encrypted (%d bytes in %v)", encSize, time.Since(encStart))
 
-	// Step 4: Upload to each configured S3 endpoint.
+	// Step 4: Upload to each configured S3 endpoint. Keep every successful
+	// replica, but do not disguise a partial result as an unqualified success.
 	remoteKey := backupObjectKey(time.Now().UTC())
 	uploaded := 0
+	var uploadErrs []error
 	for _, ep := range s.Endpoints {
+		if err := ctx.Err(); err != nil {
+			uploadErrs = append(uploadErrs, err)
+			break
+		}
+
 		upStart := time.Now()
 		f, err := os.Open(encPath)
 		if err != nil {
+			wrapped := fmt.Errorf("%s: open encrypted bundle: %w", ep.ID, err)
+			uploadErrs = append(uploadErrs, wrapped)
 			log.Printf("backup: open encrypted bundle for %s: %v", ep.ID, err)
 			continue
 		}
-		etag, err := s.Store.Put(ctx, ep, remoteKey, f, fileSize(encPath))
+		src := &contextReadSeeker{ctx: ctx, reader: f}
+		etag, putErr := s.Store.Put(ctx, ep, remoteKey, src, encSize)
 		_ = f.Close()
-		if err != nil {
-			log.Printf("backup: upload to %s failed: %v", ep.ID, err)
+		if putErr != nil {
+			wrapped := fmt.Errorf("%s: %w", ep.ID, putErr)
+			uploadErrs = append(uploadErrs, wrapped)
+			log.Printf("backup: upload to %s failed: %v", ep.ID, putErr)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				if !errors.Is(putErr, ctxErr) {
+					uploadErrs = append(uploadErrs, ctxErr)
+				}
+				break
+			}
 			continue
 		}
 		uploaded++
 		log.Printf("backup: uploaded to %s etag=%s key=%s (%v)", ep.ID, etag, remoteKey, time.Since(upStart))
 	}
 
-	if uploaded == 0 {
-		return "", fmt.Errorf("all %d endpoint uploads failed", len(s.Endpoints))
+	if len(uploadErrs) != 0 {
+		joined := errors.Join(uploadErrs...)
+		if uploaded == 0 {
+			return "", fmt.Errorf("all %d endpoint uploads failed: %w", len(s.Endpoints), joined)
+		}
+		return remoteKey, fmt.Errorf("backup %s uploaded to only %d/%d endpoints: %w", remoteKey, uploaded, len(s.Endpoints), joined)
 	}
-	if uploaded < len(s.Endpoints) {
-		log.Printf("backup: WARNING: uploaded to %d/%d endpoints — the failed endpoint(s) keep their existing backups until they catch up (purge is gated)",
-			uploaded, len(s.Endpoints))
+	if err := ctx.Err(); err != nil {
+		if uploaded == 0 {
+			return "", err
+		}
+		return remoteKey, fmt.Errorf("backup %s context ended after %d/%d uploads: %w", remoteKey, uploaded, len(s.Endpoints), err)
 	}
 
-	log.Printf("backup: complete in %v (key=%s)", time.Since(start), remoteKey)
+	log.Printf("backup: complete in %v (key=%s, replicas=%d/%d)", time.Since(start), remoteKey, uploaded, len(s.Endpoints))
 	return remoteKey, nil
 }
 
@@ -123,9 +163,16 @@ func fileSize(path string) int64 {
 	return st.Size()
 }
 
-// encryptFileToPath streams path through the chunked streaming encryptor
-// into a new temp file.
+// encryptFileToPath streams path through the chunked streaming encryptor into
+// a new temp file. New code that has a context should use
+// encryptFileToPathContext.
 func (s *Service) encryptFileToPath(path string) (string, error) {
+	return s.encryptFileToPathContext(context.Background(), path)
+}
+
+// encryptFileToPathContext is the cancellation-aware form of
+// encryptFileToPath. The caller owns the returned path and must remove it.
+func (s *Service) encryptFileToPathContext(ctx context.Context, path string) (string, error) {
 	src, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("open plaintext bundle: %w", err)
@@ -137,20 +184,27 @@ func (s *Service) encryptFileToPath(path string) (string, error) {
 		return "", fmt.Errorf("create encrypted temp: %w", err)
 	}
 	dstPath := dst.Name()
-	if err := EncryptToWriterStream(src, dst, s.Key); err != nil {
-		_ = dst.Close()
-		_ = os.Remove(dstPath)
+	keep := false
+	defer func() {
+		if !keep {
+			_ = dst.Close()
+			_ = os.Remove(dstPath)
+		}
+	}()
+
+	if err := EncryptToWriterStreamContext(ctx, src, dst, s.Key); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := dst.Sync(); err != nil {
-		_ = dst.Close()
-		_ = os.Remove(dstPath)
 		return "", fmt.Errorf("sync encrypted temp: %w", err)
 	}
 	if err := dst.Close(); err != nil {
-		_ = os.Remove(dstPath)
 		return "", fmt.Errorf("close encrypted temp: %w", err)
 	}
+	keep = true
 	return dstPath, nil
 }
 
@@ -280,87 +334,107 @@ func (s *Service) Stats(ctx context.Context) (*BackupStats, error) {
 	return stats, nil
 }
 
+const snapshotPagesPerStep = 128
+
 // snapshot creates a consistent point-in-time copy of the database using
-// SQLite's Online Backup API. It copies to a temporary file, reads it into
-// memory, and cleans up. This is safe to run while the database is being
-// written to (WAL mode).
-func (s *Service) snapshot() ([]byte, error) {
-	// Create a temp file for the backup destination.
+// SQLite's Online Backup API. It returns a temp-file path owned by the caller;
+// the database is never read into a whole-file byte slice. Small stepped copies
+// make context cancellation visible while the backup is in progress.
+func (s *Service) snapshot(ctx context.Context) (string, error) {
 	tmpFile, err := os.CreateTemp("", "mentis-backup-*.db")
 	if err != nil {
-		return nil, fmt.Errorf("create temp file: %w", err)
+		return "", fmt.Errorf("create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
-	_ = tmpFile.Close()
-	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmpFile.Close(); err != nil {
+		removeDatabaseTemp(tmpPath)
+		return "", fmt.Errorf("close temp file: %w", err)
+	}
 
-	// Open the temp file as a plain SQLite database (no WAL, no VSS).
-	dstDB, err := sql.Open("sqlite3", tmpPath)
+	if err := s.writeSnapshot(ctx, tmpPath); err != nil {
+		removeDatabaseTemp(tmpPath)
+		return "", err
+	}
+	return tmpPath, nil
+}
+
+// writeSnapshot fills path and closes all SQLite connections before returning,
+// so the snapshot file is complete and self-contained when snapshot returns.
+func (s *Service) writeSnapshot(ctx context.Context, path string) (err error) {
+	dstDB, err := sql.Open("sqlite3", path)
 	if err != nil {
-		return nil, fmt.Errorf("open destination db: %w", err)
+		return fmt.Errorf("open destination db: %w", err)
 	}
 	dstDB.SetMaxOpenConns(1)
+	defer func() {
+		if closeErr := dstDB.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close destination db: %w", closeErr)
+		}
+	}()
 
-	// Use a single connection from source and destination.
-	srcConn, err := s.DB.Conn(context.Background())
+	srcConn, err := s.DB.Conn(ctx)
 	if err != nil {
-		_ = dstDB.Close()
-		return nil, fmt.Errorf("acquire source connection: %w", err)
+		return fmt.Errorf("acquire source connection: %w", err)
 	}
-	defer func() { _ = srcConn.Close() }()
+	defer func() {
+		if closeErr := srcConn.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close source connection: %w", closeErr)
+		}
+	}()
 
-	dstConn, err := dstDB.Conn(context.Background())
+	dstConn, err := dstDB.Conn(ctx)
 	if err != nil {
-		_ = dstDB.Close()
-		return nil, fmt.Errorf("acquire destination connection: %w", err)
+		return fmt.Errorf("acquire destination connection: %w", err)
 	}
-	defer func() { _ = dstConn.Close() }()
+	defer func() {
+		if closeErr := dstConn.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close destination connection: %w", closeErr)
+		}
+	}()
 
-	// Execute the backup using raw SQLite connections.
 	err = srcConn.Raw(func(srcRaw interface{}) error {
-		srcSQLite := srcRaw.(*sqlite3.SQLiteConn)
-
+		srcSQLite, ok := srcRaw.(*sqlite3.SQLiteConn)
+		if !ok {
+			return fmt.Errorf("source connection is not SQLite")
+		}
 		return dstConn.Raw(func(dstRaw interface{}) error {
-			dstSQLite := dstRaw.(*sqlite3.SQLiteConn)
-
-			bk, bkErr := dstSQLite.Backup("main", srcSQLite, "main")
-			if bkErr != nil {
-				return fmt.Errorf("backup init: %w", bkErr)
+			dstSQLite, ok := dstRaw.(*sqlite3.SQLiteConn)
+			if !ok {
+				return fmt.Errorf("destination connection is not SQLite")
 			}
-
-			// Step(-1) copies all remaining pages in a single call.
-			done, stepErr := bk.Step(-1)
-			if stepErr != nil {
-				_ = bk.Finish()
-				return fmt.Errorf("backup step: %w", stepErr)
-			}
-			if !done {
-				_ = bk.Finish()
-				return fmt.Errorf("backup: Step(-1) returned not done")
-			}
-
-			if finishErr := bk.Finish(); finishErr != nil {
-				return fmt.Errorf("backup finish: %w", finishErr)
-			}
-			return nil
+			return copySQLiteBackup(ctx, dstSQLite, srcSQLite)
 		})
 	})
+	return err
+}
 
-	// Close connections so all data is flushed to the temp file.
-	// Errors here surface as a broken snapshot read below.
-	_ = dstConn.Close()
-	_ = srcConn.Close()
-	_ = dstDB.Close()
-
+// copySQLiteBackup copies a bounded number of pages per step. Finish runs on
+// every path, including cancellation and step errors.
+func copySQLiteBackup(ctx context.Context, dst, src *sqlite3.SQLiteConn) (err error) {
+	bk, err := dst.Backup("main", src, "main")
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("backup init: %w", err)
 	}
+	defer func() {
+		if finishErr := bk.Finish(); err == nil && finishErr != nil {
+			err = fmt.Errorf("backup finish: %w", finishErr)
+		}
+	}()
 
-	// Read the temp file into memory.
-	data, err := os.ReadFile(tmpPath)
-	if err != nil {
-		return nil, fmt.Errorf("read snapshot file: %w", err)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		remainingBefore := bk.Remaining()
+		done, stepErr := bk.Step(snapshotPagesPerStep)
+		if stepErr != nil {
+			return fmt.Errorf("backup step: %w", stepErr)
+		}
+		if done {
+			return nil
+		}
+		if bk.Remaining() == remainingBefore {
+			return fmt.Errorf("backup step made no progress with %d pages remaining (database may be busy)", remainingBefore)
+		}
 	}
-
-	return data, nil
 }

@@ -231,7 +231,10 @@ func TestRunFailsWhenActiveMediaIsMissing(t *testing.T) {
 }
 
 func TestRestorePayloadSupportsLegacyDatabaseBackups(t *testing.T) {
-	payload := []byte("legacy sqlite bytes")
+	payload := covbakDBBytes(t,
+		`CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)`,
+		`INSERT INTO notes (id, title) VALUES (1, 'legacy')`,
+	)
 	outputPath := filepath.Join(t.TempDir(), "legacy.db")
 	store := newFakeBackupStore()
 	endpoints := backupTestEndpoints()

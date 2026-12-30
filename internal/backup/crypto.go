@@ -3,10 +3,12 @@
 // Two object formats exist, auto-detected on decrypt by the leading magic:
 //
 //   - legacy: [12-byte nonce][ciphertext + 16-byte GCM auth tag] — the whole
-//     backup sealed as one blob (see Encrypt/Decrypt);
+//     backup sealed as one blob (see Encrypt/Decrypt). Compatibility decoding
+//     of this format necessarily buffers the one-shot object.
 //   - streaming ("MEB1" magic): fixed-size chunks, each individually
-//     authenticated (see EncryptToWriterStream/DecryptToPath) — peak memory
-//     is one chunk regardless of backup size.
+//     authenticated (see EncryptToWriterStreamContext/DecryptToPath). Current
+//     backup bundles also spool database and media entries through temp files,
+//     so their memory use is bounded by metadata and fixed-size I/O buffers.
 package backup
 
 import (
@@ -104,28 +106,53 @@ func GenerateKey() (string, error) {
 	return hex.EncodeToString(key), nil
 }
 
-// Streaming format (v2). The legacy format above seals the whole backup as
-// one GCM blob, so both the plaintext and ciphertext must fit in RAM at
-// once — a multi-gigabyte instance OOMs the backup job. The streaming
-// format instead seals the plaintext in fixed-size chunks, each
-// individually authenticated:
+// Chunked streaming format (MEB1). The legacy format above seals the whole
+// backup as one GCM blob, so both the plaintext and ciphertext must fit in RAM
+// at once. The streaming format instead seals the plaintext in fixed-size
+// chunks, each individually authenticated:
 //
-//	magic "MEB1" | version(1) | base nonce(12) | chunk plaintext len(4) | chunk ciphertext | ...
+//	magic "MEB1" | version | base nonce(12) | chunk plaintext len(4) | chunk ciphertext | ...
 //
-// The base nonce is part of the object (self-contained, unlike media's
-// container whose nonce lives in the DB), and each chunk's nonce is the
-// base nonce with the chunk index XOR-ed into its last 8 bytes. Peak
-// memory is one chunk regardless of backup size.
+// Version 1 ends at EOF. Version 2, written for all new backups, ends with an
+// authenticated zero-length final marker binding the chunk count; decryption
+// rejects a missing marker and trailing bytes. Nonempty version 1 objects stay
+// readable for backward compatibility; ambiguous header-only v1 payloads are
+// rejected because real backups are never empty. The base nonce is part of the object (self-contained,
+// unlike media's container whose nonce lives in the DB), and each chunk's nonce
+// is the base nonce with the chunk index XOR-ed into its last 8 bytes. Memory
+// use is bounded by a fixed number of chunk buffers, independent of backup size.
 
 const (
 	streamMagic          = "MEB1"
-	streamVersion   byte = 1
+	streamVersion1  byte = 1
+	streamVersion   byte = 2       // current write format; version 1 remains readable
 	streamChunkSize      = 4 << 20 // 4 MiB plaintext per chunk
+
+	streamChunkLabel = "mentis-eterna-backup-stream-chunk"
+	streamFinalLabel = "mentis-eterna-backup-stream-final-v2"
 )
 
 // EncryptToWriterStream encrypts src into dst using the chunked streaming
-// format.
+// format. It is the background-context compatibility wrapper; use
+// EncryptToWriterStreamContext when the operation has a cancellation scope.
 func EncryptToWriterStream(src io.Reader, dst io.Writer, key []byte) error {
+	return EncryptToWriterStreamContext(context.Background(), src, dst, key)
+}
+
+// EncryptToWriterStreamContext encrypts src into dst using the chunked
+// streaming format. Cancellation is checked before every source read,
+// destination write, and chunk; the input and output must still unblock their
+// own blocked I/O.
+func EncryptToWriterStreamContext(ctx context.Context, src io.Reader, dst io.Writer, key []byte) error {
+	return encryptToWriterStreamVersion(ctx, src, dst, key, streamVersion)
+}
+
+// encryptToWriterStreamVersion writes a specific stream version. Version 1 is
+// retained for compatibility fixtures; production callers use streamVersion.
+func encryptToWriterStreamVersion(ctx context.Context, src io.Reader, dst io.Writer, key []byte, version byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(key) != 32 {
 		return fmt.Errorf("key must be 32 bytes, got %d", len(key))
 	}
@@ -143,9 +170,11 @@ func EncryptToWriterStream(src io.Reader, dst io.Writer, key []byte) error {
 		return fmt.Errorf("generate nonce: %w", err)
 	}
 
+	src = &contextReader{ctx: ctx, reader: src}
+	dst = &contextWriter{ctx: ctx, writer: dst}
 	header := make([]byte, 0, 4+1+NonceSize)
 	header = append(header, streamMagic...)
-	header = append(header, streamVersion)
+	header = append(header, version)
 	header = append(header, nonce...)
 	if _, err := dst.Write(header); err != nil {
 		return fmt.Errorf("write header: %w", err)
@@ -153,13 +182,17 @@ func EncryptToWriterStream(src io.Reader, dst io.Writer, key []byte) error {
 
 	lenBuf := make([]byte, 4)
 	plainBuf := make([]byte, streamChunkSize)
-	for chunkIdx := uint64(0); ; chunkIdx++ {
+	var chunkIdx uint64
+	for ; ; chunkIdx++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n, readErr := io.ReadFull(src, plainBuf)
 		if n == 0 && readErr == io.EOF {
 			break
 		}
 		if n > 0 {
-			cipherChunk := aead.Seal(nil, chunkNonce(nonce, chunkIdx), plainBuf[:n], nil)
+			cipherChunk := aead.Seal(nil, chunkNonce(nonce, chunkIdx), plainBuf[:n], streamChunkAAD(version, chunkIdx))
 			binary.BigEndian.PutUint32(lenBuf, uint32(n))
 			if _, err := dst.Write(lenBuf); err != nil {
 				return fmt.Errorf("write chunk %d len: %w", chunkIdx, err)
@@ -168,49 +201,95 @@ func EncryptToWriterStream(src io.Reader, dst io.Writer, key []byte) error {
 				return fmt.Errorf("write chunk %d: %w", chunkIdx, err)
 			}
 		}
-		if readErr == io.EOF {
-			break
-		}
 		if readErr != nil && readErr != io.ErrUnexpectedEOF {
 			return fmt.Errorf("read plaintext: %w", readErr)
 		}
 	}
-	return nil
+	if version == streamVersion {
+		// The final marker uses the next chunk index and a domain-separated
+		// AAD value, authenticating both the chunk count and the end of input.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		binary.BigEndian.PutUint32(lenBuf, 0)
+		if _, err := dst.Write(lenBuf); err != nil {
+			return fmt.Errorf("write final marker len: %w", err)
+		}
+		finalTag := aead.Seal(nil, chunkNonce(nonce, chunkIdx), nil, streamFinalAAD(chunkIdx))
+		if _, err := dst.Write(finalTag); err != nil {
+			return fmt.Errorf("write final marker: %w", err)
+		}
+	}
+	return ctx.Err()
+}
+
+func streamChunkAAD(version byte, chunkIdx uint64) []byte {
+	if version == streamVersion1 {
+		return nil // historical v1 chunks authenticated with empty AAD
+	}
+	aad := make([]byte, 0, len(streamChunkLabel)+1+8)
+	aad = append(aad, streamChunkLabel...)
+	aad = append(aad, version)
+	var index [8]byte
+	binary.BigEndian.PutUint64(index[:], chunkIdx)
+	return append(aad, index[:]...)
+}
+
+func streamFinalAAD(chunkCount uint64) []byte {
+	aad := make([]byte, 0, len(streamFinalLabel)+8)
+	aad = append(aad, streamFinalLabel...)
+	var count [8]byte
+	binary.BigEndian.PutUint64(count[:], chunkCount)
+	return append(aad, count[:]...)
 }
 
 // DecryptToPath decrypts a downloaded backup object into dstPath,
 // auto-detecting the format from the leading magic:
-//   - "MEB1" — chunked streaming format, decrypted chunk-by-chunk;
+//   - "MEB1" — chunked streaming format, decrypted chunk-by-chunk with
+//     fixed-size buffers;
 //   - anything else — legacy one-shot format ([12-byte nonce][ciphertext +
-//     GCM tag]), decrypted in memory (legacy objects are as large as the
-//     backups that created them).
+//     GCM tag]), decrypted in memory because its single authentication tag
+//     covers the whole object. The caller owns dstPath on every return.
 func DecryptToPath(ctx context.Context, src io.Reader, key []byte, dstPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("create decrypted temp: %w", err)
 	}
 	defer func() { _ = dst.Close() }()
+	dstWriter := &contextWriter{ctx: ctx, writer: dst}
 
 	head := make([]byte, len(streamMagic))
-	if _, err := io.ReadFull(src, head); err != nil {
+	if _, err := io.ReadFull(&contextReader{ctx: ctx, reader: src}, head); err != nil {
 		return fmt.Errorf("read backup header: %w", err)
 	}
 	if string(head) == streamMagic {
-		if err := decryptStreamToWriter(ctx, io.MultiReader(bytes.NewReader(head), src), key, dst); err != nil {
+		if err := decryptStreamToWriter(ctx, io.MultiReader(bytes.NewReader(head), src), key, dstWriter); err != nil {
 			return err
 		}
 	} else {
-		data, err := io.ReadAll(io.MultiReader(bytes.NewReader(head), src))
+		data, err := io.ReadAll(&contextReader{ctx: ctx, reader: io.MultiReader(bytes.NewReader(head), src)})
 		if err != nil {
 			return fmt.Errorf("read legacy backup: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		plaintext, err := Decrypt(data, key)
 		if err != nil {
 			return err
 		}
-		if _, err := dst.Write(plaintext); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := dstWriter.Write(plaintext); err != nil {
 			return fmt.Errorf("write decrypted backup: %w", err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := dst.Sync(); err != nil {
 		return fmt.Errorf("sync decrypted temp: %w", err)
@@ -219,12 +298,18 @@ func DecryptToPath(ctx context.Context, src io.Reader, key []byte, dstPath strin
 }
 
 // decryptStreamToWriter reads the chunked streaming format and writes the
-// plaintext to dst. Chunks are authenticated before being written; ctx is
+// plaintext to dst. Chunks are authenticated before being written; version 2
+// also verifies the final chunk-count marker and rejects trailing data. ctx is
 // checked before each chunk.
 func decryptStreamToWriter(ctx context.Context, src io.Reader, key []byte, dst io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(key) != 32 {
 		return fmt.Errorf("key must be 32 bytes, got %d", len(key))
 	}
+	src = &contextReader{ctx: ctx, reader: src}
+	dst = &contextWriter{ctx: ctx, writer: dst}
 	header := make([]byte, 4+1+NonceSize)
 	if _, err := io.ReadFull(src, header); err != nil {
 		return fmt.Errorf("read header: %w", err)
@@ -232,8 +317,9 @@ func decryptStreamToWriter(ctx context.Context, src io.Reader, key []byte, dst i
 	if string(header[:4]) != streamMagic {
 		return fmt.Errorf("bad magic")
 	}
-	if header[4] != streamVersion {
-		return fmt.Errorf("unsupported stream format version: %d", header[4])
+	version := header[4]
+	if version != streamVersion1 && version != streamVersion {
+		return fmt.Errorf("unsupported stream format version: %d", version)
 	}
 	nonce := header[5:]
 
@@ -253,20 +339,55 @@ func decryptStreamToWriter(ctx context.Context, src io.Reader, key []byte, dst i
 		}
 		_, err := io.ReadFull(src, lenBuf)
 		if err == io.EOF {
-			return nil
+			if version == streamVersion1 {
+				if chunkIdx == 0 {
+					// A header-only v1 object is indistinguishable from a v2
+					// object truncated and downgraded to v1. Real backup payloads
+					// are never empty, so reject this ambiguous legacy shape.
+					return fmt.Errorf("empty version 1 stream: %w", io.ErrUnexpectedEOF)
+				}
+				// Nonempty version 1 objects had no final marker; retain their
+				// historical EOF behavior for backward-compatible restores.
+				return nil
+			}
+			return fmt.Errorf("read final marker after chunk %d: %w", chunkIdx, io.ErrUnexpectedEOF)
 		}
 		if err != nil {
 			return fmt.Errorf("read chunk %d len: %w", chunkIdx, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		plainLen := binary.BigEndian.Uint32(lenBuf)
 		if plainLen > streamChunkSize {
 			return fmt.Errorf("chunk %d exceeds max size: %d", chunkIdx, plainLen)
 		}
+		if version == streamVersion && plainLen == 0 {
+			finalTag := make([]byte, aead.Overhead())
+			if _, err := io.ReadFull(src, finalTag); err != nil {
+				return fmt.Errorf("read final marker: %w", err)
+			}
+			if _, err := aead.Open(nil, chunkNonce(nonce, chunkIdx), finalTag, streamFinalAAD(chunkIdx)); err != nil {
+				return fmt.Errorf("verify final marker after chunk %d: %w", chunkIdx, err)
+			}
+			var trailing [1]byte
+			n, err := io.ReadFull(src, trailing[:])
+			if n != 0 {
+				return fmt.Errorf("trailing data after final marker")
+			}
+			if err != io.EOF {
+				return fmt.Errorf("read after final marker: %w", err)
+			}
+			return ctx.Err()
+		}
 		cipherBuf := make([]byte, int(plainLen)+aead.Overhead())
 		if _, err := io.ReadFull(src, cipherBuf); err != nil {
 			return fmt.Errorf("read chunk %d ciphertext: %w", chunkIdx, err)
 		}
-		plainBuf, err := aead.Open(nil, chunkNonce(nonce, chunkIdx), cipherBuf, nil)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		plainBuf, err := aead.Open(nil, chunkNonce(nonce, chunkIdx), cipherBuf, streamChunkAAD(version, chunkIdx))
 		if err != nil {
 			return fmt.Errorf("decrypt/verify chunk %d: %w", chunkIdx, err)
 		}

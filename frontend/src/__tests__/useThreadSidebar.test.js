@@ -15,6 +15,7 @@ function setup() {
     }));
     const loadNotes = jest.fn().mockResolvedValue();
     const afterThreadSave = jest.fn().mockResolvedValue();
+    const onCustomDataSync = jest.fn();
     const saveError = ref("");
     const children = ref([]);
     const sidebar = useThreadSidebar({
@@ -26,6 +27,7 @@ function setup() {
         updateNoteContent,
         loadNotes,
         afterThreadSave,
+        onCustomDataSync,
         children,
         saveError,
         selectNote: jest.fn(),
@@ -41,6 +43,7 @@ function setup() {
         updateNoteContent,
         loadNotes,
         afterThreadSave,
+        onCustomDataSync,
     };
 }
 
@@ -325,5 +328,91 @@ describe("useThreadSidebar inline editing", () => {
 
         expect(await first).toBe(false);
         expect(h.sidebar.threadNote.value.id).toBe(2);
+    });
+
+    it("applies persisted note-type sync immutably without dirtying the thread", () => {
+        const h = setup();
+        const originalConfig = { status: "todo" };
+        const original = {
+            id: 1,
+            type: "task",
+            plugin: { config: originalConfig, view: { derived: true } },
+            custom_data: originalConfig,
+        };
+        h.sidebar.threadNote.value = original;
+        const before = h.sidebar.threadNote.value;
+        const next = { status: "done", completed_at: "server-time" };
+
+        expect(h.sidebar.syncThreadCustomData(1, next)).toBe(true);
+
+        expect(h.sidebar.threadNote.value).not.toBe(before);
+        expect(originalConfig).toEqual({ status: "todo" });
+        expect(h.sidebar.threadNote.value.plugin.config).toEqual(next);
+        expect(h.sidebar.threadNote.value.plugin.view).toEqual({ derived: true });
+        expect(h.sidebar.threadNote.value.custom_data).toEqual(next);
+        expect(h.onCustomDataSync).toHaveBeenCalledWith(1, next);
+        expect(h.sidebar.threadDirty.value).toBe(false);
+        expect(h.sidebar.threadSaveError.value).toBe("");
+    });
+
+    it("rejects unsupported thread updates visibly instead of dropping them", () => {
+        const h = setup();
+        const original = {
+            id: 1,
+            type: "task",
+            plugin: { config: { status: "todo" } },
+        };
+        h.sidebar.threadNote.value = original;
+        const beforeKey = h.sidebar.threadRendererKey.value;
+
+        expect(h.sidebar.rejectThreadCustomDataUpdate(1)).toBe(true);
+
+        expect(h.sidebar.threadSaveError.value).toContain("main editor");
+        expect(h.sidebar.threadRendererKey.value).toBe(beforeKey + 1);
+        expect(h.sidebar.threadNote.value.plugin.config).toEqual({
+            status: "todo",
+        });
+        expect(h.onCustomDataSync).not.toHaveBeenCalled();
+        expect(h.sidebar.rejectThreadCustomDataUpdate(99)).toBe(false);
+    });
+
+    it("preserves saved subtask ids across thread sync and remount without changing the emit payload", () => {
+        const h = setup();
+        const originalConfig = {
+            status: "in_progress",
+            subtasks: [
+                { id: 41, label: "one", checked: false },
+                { id: 42, label: "two", checked: false },
+            ],
+        };
+        h.sidebar.threadNote.value = {
+            id: 1,
+            type: "task",
+            plugin: { config: originalConfig },
+        };
+        const emitted = {
+            status: "in_progress",
+            subtasks: [
+                { label: "one", checked: true },
+                { label: "two", checked: false },
+            ],
+        };
+
+        expect(h.sidebar.syncThreadCustomData(1, emitted)).toBe(true);
+        const beforeRemountKey = h.sidebar.threadRendererKey.value;
+        h.sidebar.threadRendererKey.value += 1;
+
+        expect(h.sidebar.threadRendererKey.value).toBe(beforeRemountKey + 1);
+        expect(
+            h.sidebar.threadNote.value.plugin.config.subtasks.map((s) => s.id),
+        ).toEqual([41, 42]);
+        expect(h.sidebar.threadNote.value.plugin.config.subtasks[0].checked).toBe(
+            true,
+        );
+        // The public callback still receives the exact id-less payload; ids
+        // are local thread hydration state, not a new persisted field.
+        expect(h.onCustomDataSync).toHaveBeenCalledWith(1, emitted);
+        expect(emitted.subtasks[0]).not.toHaveProperty("id");
+        expect(originalConfig.subtasks[0].checked).toBe(false);
     });
 });

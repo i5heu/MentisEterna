@@ -3,7 +3,7 @@
     "info": {
         "title": "MentisEterna API",
         "version": "1.0.0",
-        "description": "Personal note-taking app with vector search, note-type plugins, and file attachments. All API endpoints except `/login` and `/webauthn/*` require a Bearer token (obtained via password login or passkey login)."
+        "description": "Personal note-taking app with vector search, note-type plugins, and file attachments. Most endpoints require a Bearer token (obtained via password login or passkey login) or the auth_token cookie. Exceptions: /login, /logout, /health, and /webauthn/login/* are public; /ingest/* (except /ingest/token) authenticate with the INGEST_TOKEN shared secret; /mcp accepts the MCP_TOKEN bearer token or a regular session token; /ws is the websocket live-event transport."
     },
     "servers": [
         {
@@ -31,6 +31,16 @@
                 "in": "cookie",
                 "name": "auth_token",
                 "description": "Cookie set automatically after login. Used by browser-embedded resource requests (img, video, etc.)."
+            },
+            "ingestAuth": {
+                "type": "http",
+                "scheme": "bearer",
+                "description": "The INGEST_TOKEN shared secret (Authorization: Bearer <INGEST_TOKEN>). Accepted ONLY by the /ingest/* capture routes (except /ingest/token); it is not a session token."
+            },
+            "mcpAuth": {
+                "type": "http",
+                "scheme": "bearer",
+                "description": "The static MCP_TOKEN bearer token for the /mcp endpoint. /mcp alternatively accepts any regular session token (bearerAuth) or the auth_token cookie (cookieAuth)."
             }
         },
         "schemas": {
@@ -1056,6 +1066,331 @@
                     },
                     "truncated": {
                         "type": "boolean"
+                    }
+                }
+            },
+            "SessionResponse": {
+                "type": "object",
+                "required": [
+                    "authenticated",
+                    "username"
+                ],
+                "properties": {
+                    "authenticated": {
+                        "type": "boolean"
+                    },
+                    "username": {
+                        "type": "string"
+                    }
+                }
+            },
+            "MCPRequest": {
+                "type": "object",
+                "description": "A single JSON-RPC 2.0 message (MCP streamable-http transport, stateless).",
+                "required": [
+                    "jsonrpc",
+                    "method"
+                ],
+                "properties": {
+                    "jsonrpc": {
+                        "type": "string",
+                        "enum": [
+                            "2.0"
+                        ]
+                    },
+                    "id": {
+                        "description": "Request ID. Notifications (no id) are answered 202.",
+                        "oneOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "integer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
+                    "method": {
+                        "type": "string",
+                        "description": "MCP method, e.g. initialize, tools/list, tools/call, ping."
+                    },
+                    "params": {
+                        "type": "object"
+                    }
+                }
+            },
+            "AutoTagsResponse": {
+                "type": "object",
+                "required": [
+                    "auto_tags"
+                ],
+                "properties": {
+                    "auto_tags": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "ChunkedUploadStartRequest": {
+                "type": "object",
+                "required": [
+                    "total_size",
+                    "chunk_size",
+                    "total_chunks"
+                ],
+                "properties": {
+                    "filename": {
+                        "type": "string",
+                        "description": "Defaults to 'untitled'."
+                    },
+                    "mime_type": {
+                        "type": "string"
+                    },
+                    "total_size": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "chunk_size": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "total_chunks": {
+                        "type": "integer"
+                    },
+                    "file_sha256": {
+                        "type": "string",
+                        "description": "Optional hex SHA-256; matches an existing unfinished session for idempotent resume."
+                    },
+                    "inline": {
+                        "type": "boolean",
+                        "description": "Inline upload: resolved into the note body via a placeholder token."
+                    },
+                    "placeholder_token": {
+                        "type": "string",
+                        "description": "Client-generated token for inline body replacement; idempotency key."
+                    }
+                }
+            },
+            "ChunkedUploadState": {
+                "type": "object",
+                "properties": {
+                    "upload_id": {
+                        "type": "string"
+                    },
+                    "filename": {
+                        "type": "string"
+                    },
+                    "mime_type": {
+                        "type": "string"
+                    },
+                    "total_size": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "chunk_size": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "total_chunks": {
+                        "type": "integer"
+                    },
+                    "file_sha256": {
+                        "type": "string"
+                    },
+                    "inline": {
+                        "type": "boolean"
+                    },
+                    "chunks_done": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer"
+                        }
+                    },
+                    "status": {
+                        "type": "string",
+                        "description": "uploading / finalizing / done / failed; 'not_found' from the status endpoint when the session is unknown."
+                    }
+                }
+            },
+            "JobStatsResponse": {
+                "type": "object",
+                "required": [
+                    "workers",
+                    "queue",
+                    "last_24h",
+                    "definitions"
+                ],
+                "properties": {
+                    "workers": {
+                        "type": "object",
+                        "required": [
+                            "total",
+                            "busy",
+                            "fast_total",
+                            "fast_busy",
+                            "idle",
+                            "fast_idle"
+                        ],
+                        "properties": {
+                            "total": {
+                                "type": "integer"
+                            },
+                            "busy": {
+                                "type": "integer"
+                            },
+                            "fast_total": {
+                                "type": "integer"
+                            },
+                            "fast_busy": {
+                                "type": "integer"
+                            },
+                            "idle": {
+                                "type": "integer"
+                            },
+                            "fast_idle": {
+                                "type": "integer"
+                            }
+                        }
+                    },
+                    "queue": {
+                        "type": "object",
+                        "required": [
+                            "planned",
+                            "running",
+                            "delayed"
+                        ],
+                        "properties": {
+                            "planned": {
+                                "type": "integer"
+                            },
+                            "running": {
+                                "type": "integer"
+                            },
+                            "delayed": {
+                                "type": "integer"
+                            }
+                        }
+                    },
+                    "last_24h": {
+                        "type": "object",
+                        "required": [
+                            "done",
+                            "errored",
+                            "started",
+                            "done_avg_ms"
+                        ],
+                        "properties": {
+                            "done": {
+                                "type": "integer"
+                            },
+                            "errored": {
+                                "type": "integer"
+                            },
+                            "started": {
+                                "type": "integer"
+                            },
+                            "done_avg_ms": {
+                                "type": "integer",
+                                "format": "int64"
+                            }
+                        }
+                    },
+                    "definitions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object"
+                        },
+                        "description": "Per-job-definition ledger with live counters and lifetime stats."
+                    }
+                }
+            },
+            "QueuedJobResponse": {
+                "type": "object",
+                "description": "A background job was enqueued. 'run_id' is present when a single job was queued, 'count' when a batch was enqueued.",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "example": "queued"
+                    },
+                    "run_id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "count": {
+                        "type": "integer"
+                    },
+                    "message": {
+                        "type": "string"
+                    }
+                }
+            },
+            "IngestResponse": {
+                "type": "object",
+                "required": [
+                    "note",
+                    "file"
+                ],
+                "properties": {
+                    "note": {
+                        "$ref": "#/components/schemas/NoteDetail"
+                    },
+                    "file": {
+                        "$ref": "#/components/schemas/NoteFile"
+                    },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "type": "object"
+                        },
+                        "description": "Per-replica storage results."
+                    }
+                }
+            },
+            "WebIngestRequest": {
+                "type": "object",
+                "required": [
+                    "url",
+                    "content"
+                ],
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Page title; defaults to 'Web clip'."
+                    },
+                    "url": {
+                        "type": "string",
+                        "description": "Absolute http(s) source URL. Never fetched by the server; embedded as the note's provenance link."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Already-captured plain-text page content (max 100000 runes)."
+                    },
+                    "parent_id": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "IngestTokenResponse": {
+                "type": "object",
+                "required": [
+                    "token"
+                ],
+                "properties": {
+                    "token": {
+                        "type": "string",
+                        "description": "The INGEST_TOKEN shared secret for the /ingest/* routes."
                     }
                 }
             }
@@ -2598,6 +2933,1562 @@
                                 }
                             }
                         }
+                    }
+                }
+            }
+        },
+        "/logout": {
+            "post": {
+                "summary": "Logout",
+                "operationId": "logout",
+                "tags": [
+                    "Auth"
+                ],
+                "security": [],
+                "description": "Deletes the presented session token (Bearer or auth_token cookie) if any and clears the auth cookie. Does not require a valid session.",
+                "responses": {
+                    "204": {
+                        "description": "Logged out (session deleted, cookie cleared)"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/session": {
+            "get": {
+                "summary": "Current session",
+                "operationId": "getSession",
+                "tags": [
+                    "Auth"
+                ],
+                "description": "Returns the authenticated user for the presented session token.",
+                "responses": {
+                    "200": {
+                        "description": "Session valid",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SessionResponse"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "No valid session"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/mcp": {
+            "post": {
+                "summary": "MCP JSON-RPC endpoint",
+                "operationId": "mcpRequest",
+                "tags": [
+                    "MCP"
+                ],
+                "description": "Model Context Protocol endpoint (streamable-http transport, stateless: one JSON-RPC 2.0 message per request, plain application/json responses, no session IDs, no SSE). Authenticates with the MCP_TOKEN bearer token or any regular session token. GET/DELETE are answered 405 (Allow: POST). Disabled with [mcp] disabled = true (404). Tools operate on task notes: list_todos, get_todo, add_todo, set_todo_status, toggle_subtask.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/MCPRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "JSON-RPC response message",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "description": "JSON-RPC 2.0 response (result or error)."
+                                }
+                            }
+                        }
+                    },
+                    "202": {
+                        "description": "Notification accepted; no response body."
+                    },
+                    "400": {
+                        "description": "Invalid request body"
+                    },
+                    "401": {
+                        "description": "Missing or invalid token"
+                    },
+                    "404": {
+                        "description": "MCP endpoint disabled"
+                    },
+                    "405": {
+                        "description": "Wrong method (only POST is supported)"
+                    },
+                    "413": {
+                        "description": "Request body too large"
+                    },
+                    "429": {
+                        "description": "Too many failed attempts (Retry-After header)"
+                    }
+                },
+                "security": [
+                    {
+                        "mcpAuth": []
+                    },
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ]
+            }
+        },
+        "/oauth/mastodon/callback": {
+            "get": {
+                "summary": "Mastodon OAuth callback",
+                "operationId": "mastodonOAuthCallback",
+                "tags": [
+                    "Auth"
+                ],
+                "description": "Finishes the mastodon note's OAuth authorization-code login. The instance redirects the browser tab here with ?code=\u2026&state=\u2026; the route exchanges the code, stores the token, broadcasts notes.changed (reason oauth_completed), and renders a small HTML completion page. Failures render an HTML error page with status 400. Requires the session cookie (SameSite=Lax).",
+                "parameters": [
+                    {
+                        "name": "code",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Authorization code from the instance."
+                    },
+                    {
+                        "name": "state",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Single-use state token from the start_oauth action."
+                    },
+                    {
+                        "name": "error",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Set when the instance refused the login."
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "HTML completion page (text/html)"
+                    },
+                    "400": {
+                        "description": "HTML error page (text/html), e.g. unknown or expired state"
+                    },
+                    "401": {
+                        "description": "No valid session cookie"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/jobs/stats": {
+            "get": {
+                "summary": "Job system statistics",
+                "operationId": "jobStats",
+                "tags": [
+                    "Jobs"
+                ],
+                "description": "Worker pool state, queue depth, 24 h window, and per-definition lifetime statistics.",
+                "responses": {
+                    "200": {
+                        "description": "Job statistics",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/JobStatsResponse"
+                                }
+                            }
+                        }
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/notes/{id}/auto-tags": {
+            "post": {
+                "summary": "Regenerate auto tags",
+                "operationId": "generateAutoTags",
+                "tags": [
+                    "Notes"
+                ],
+                "description": "Regenerates the model-based tags for the note's current saved state and broadcasts notes.changed (reason auto_tags_generated).",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Note ID"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Auto tags regenerated",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AutoTagsResponse"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Note not found"
+                    },
+                    "503": {
+                        "description": "Auto tag generation is not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/notes/{id}/chunked/start": {
+            "post": {
+                "summary": "Start a chunked upload session",
+                "operationId": "chunkedUploadStart",
+                "tags": [
+                    "Files"
+                ],
+                "description": "Creates an upload session for a large file. Idempotent per placeholder_token / file_sha256: an existing live session is returned instead of creating a duplicate.",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Note ID"
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ChunkedUploadStartRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "Session created or resumed",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ChunkedUploadState"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid JSON or chunk geometry"
+                    },
+                    "404": {
+                        "description": "Note not found"
+                    },
+                    "413": {
+                        "description": "Upload exceeds the configured size limit"
+                    },
+                    "503": {
+                        "description": "Media service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/notes/{id}/chunked/pending": {
+            "get": {
+                "summary": "List unfinished chunked uploads",
+                "operationId": "chunkedUploadPending",
+                "tags": [
+                    "Files"
+                ],
+                "description": "Returns all unfinished (non-terminal), unexpired upload sessions for a note so the frontend can resume uploads after a tab close or browser crash.",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Note ID"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Unfinished upload sessions",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/ChunkedUploadState"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/notes/{id}/chunked/{uploadID}": {
+            "get": {
+                "summary": "Get chunked upload status",
+                "operationId": "chunkedUploadStatus",
+                "tags": [
+                    "Files"
+                ],
+                "description": "Returns the session state including chunks_done. An unknown or cleaned-up session answers 200 with status 'not_found' so frontend pollers do not log 404 errors.",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Note ID"
+                    },
+                    {
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Chunked upload session ID"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Session state (or status 'not_found')",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ChunkedUploadState"
+                                }
+                            }
+                        }
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/notes/{id}/chunked/{uploadID}/chunk": {
+            "post": {
+                "summary": "Upload one chunk",
+                "operationId": "chunkedUploadChunk",
+                "tags": [
+                    "Files"
+                ],
+                "description": "Uploads a single chunk of the file. The chunk index is taken from the 'index' form value; already-received chunks are acknowledged idempotently.",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Note ID"
+                    },
+                    {
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Chunked upload session ID"
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "chunk",
+                                    "index"
+                                ],
+                                "properties": {
+                                    "chunk": {
+                                        "type": "string",
+                                        "format": "binary"
+                                    },
+                                    "index": {
+                                        "type": "integer",
+                                        "description": "Zero-based chunk index."
+                                    },
+                                    "sha256": {
+                                        "type": "string",
+                                        "description": "Optional hex SHA-256 of the chunk."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "Chunk received (or already present)"
+                    },
+                    "400": {
+                        "description": "Invalid or out-of-range chunk index, missing chunk, hash mismatch"
+                    },
+                    "404": {
+                        "description": "Upload session not found"
+                    },
+                    "410": {
+                        "description": "Upload session expired"
+                    },
+                    "503": {
+                        "description": "Media service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/notes/{id}/chunked/{uploadID}/finish": {
+            "post": {
+                "summary": "Finish a chunked upload",
+                "operationId": "chunkedUploadFinish",
+                "tags": [
+                    "Files"
+                ],
+                "description": "Finalizes the session: verifies all chunks, stores the file, and creates the attachment (or resolves the inline placeholder). Idempotent: a lost finalize race returns the winner's identical 201 response.",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Note ID"
+                    },
+                    {
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Chunked upload session ID"
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Upload finished; returns the file record (and markdown for inline uploads)"
+                    },
+                    "404": {
+                        "description": "Upload session not found"
+                    },
+                    "409": {
+                        "description": "Finalization already in progress or failed"
+                    },
+                    "410": {
+                        "description": "Upload session expired"
+                    },
+                    "503": {
+                        "description": "Media service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/notes/{id}/chunked/{uploadID}/cancel": {
+            "post": {
+                "summary": "Cancel a chunked upload",
+                "operationId": "chunkedUploadCancel",
+                "tags": [
+                    "Files"
+                ],
+                "description": "Deletes the upload session and its received chunks.",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Note ID"
+                    },
+                    {
+                        "name": "uploadID",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Chunked upload session ID"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Upload cancelled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "status": {
+                                            "type": "string",
+                                            "example": "cancelled"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Upload session not found"
+                    },
+                    "409": {
+                        "description": "Finalization already in progress"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/maintenance/reindex": {
+            "post": {
+                "summary": "Reindex note embeddings",
+                "operationId": "reindexNotes",
+                "tags": [
+                    "System"
+                ],
+                "description": "Enqueues vss_index jobs for all notes missing chunked search embeddings.",
+                "responses": {
+                    "202": {
+                        "description": "Reindex jobs enqueued",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/QueuedJobResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "VSS or embedding client not available"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/maintenance/reindex-ocr": {
+            "post": {
+                "summary": "Reindex missing OCR work",
+                "operationId": "reindexOCR",
+                "tags": [
+                    "System"
+                ],
+                "description": "Enqueues ocr_file jobs for images and text/PDF files that are missing text or embeddings.",
+                "responses": {
+                    "202": {
+                        "description": "OCR reindex jobs enqueued",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/QueuedJobResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "OCR service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/maintenance/reindex-ocr-all": {
+            "post": {
+                "summary": "Reindex all OCR work",
+                "operationId": "reindexAllOCR",
+                "tags": [
+                    "System"
+                ],
+                "description": "Enqueues ocr_file jobs for ALL supported image and text/PDF files, regardless of existing text or embeddings.",
+                "responses": {
+                    "202": {
+                        "description": "OCR reindex-all jobs enqueued",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/QueuedJobResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "OCR service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/maintenance/reindex-stt": {
+            "post": {
+                "summary": "Reindex missing STT work",
+                "operationId": "reindexSTT",
+                "tags": [
+                    "System"
+                ],
+                "description": "Enqueues stt_file jobs for audio files that are missing transcriptions or embeddings.",
+                "responses": {
+                    "202": {
+                        "description": "STT reindex jobs enqueued",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/QueuedJobResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "STT service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/maintenance/reindex-stt-all": {
+            "post": {
+                "summary": "Reindex all STT work",
+                "operationId": "reindexAllSTT",
+                "tags": [
+                    "System"
+                ],
+                "description": "Enqueues stt_file jobs for ALL audio files, regardless of existing transcriptions or embeddings.",
+                "responses": {
+                    "202": {
+                        "description": "STT reindex-all jobs enqueued",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/QueuedJobResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "STT service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/maintenance/refresh-auto-tags": {
+            "post": {
+                "summary": "Refresh all auto tags",
+                "operationId": "refreshAllAutoTags",
+                "tags": [
+                    "System"
+                ],
+                "description": "Enqueues a job that regenerates model-based tags for all notes.",
+                "responses": {
+                    "202": {
+                        "description": "Auto-tag refresh enqueued",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/QueuedJobResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Chat model not available for auto-tag refresh"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/maintenance/recalculate-recipe-categories": {
+            "post": {
+                "summary": "Recalculate recipe ingredient categories",
+                "operationId": "recalculateRecipeCategories",
+                "tags": [
+                    "System"
+                ],
+                "description": "Enqueues a job that reclassifies recipe ingredient categories.",
+                "responses": {
+                    "202": {
+                        "description": "Recalculation enqueued",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/QueuedJobResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Embedding client not available"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/maintenance/delete-unknown-s3-files": {
+            "post": {
+                "summary": "Delete unknown S3 files",
+                "operationId": "deleteUnknownS3Files",
+                "tags": [
+                    "System"
+                ],
+                "description": "Lists all objects under files/ on each configured S3 endpoint and deletes objects no longer referenced by the database.",
+                "responses": {
+                    "200": {
+                        "description": "Deletion result per endpoint",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "S3 listing or deletion failed"
+                    },
+                    "503": {
+                        "description": "Media service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/maintenance/delete-search-leftovers": {
+            "post": {
+                "summary": "Delete search index leftovers",
+                "operationId": "deleteSearchLeftovers",
+                "tags": [
+                    "System"
+                ],
+                "description": "Removes orphaned rows from all vector and chunk tables (rows referencing deleted notes or files). Returns the deleted row count per table.",
+                "responses": {
+                    "200": {
+                        "description": "Deleted row counts per table",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                        "type": "integer",
+                                        "format": "int64"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "VSS not available"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/system/printer-status": {
+            "get": {
+                "summary": "Thermal printer status",
+                "operationId": "printerStatus",
+                "tags": [
+                    "System"
+                ],
+                "description": "Probes the configured thermal printer (printer.device, /dev/usb/lp*, printer.usb_id). Always answers 200; 'connected' reports the result.",
+                "responses": {
+                    "200": {
+                        "description": "Printer status",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "connected": {
+                                            "type": "boolean"
+                                        },
+                                        "device_path": {
+                                            "type": "string"
+                                        },
+                                        "error": {
+                                            "type": "string"
+                                        },
+                                        "code_page": {
+                                            "type": "string"
+                                        },
+                                        "method": {
+                                            "type": "string"
+                                        },
+                                        "checked": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/system/ai-status": {
+            "get": {
+                "summary": "AI backend status",
+                "operationId": "aiStatus",
+                "tags": [
+                    "System"
+                ],
+                "description": "Connectivity and configuration status of the embedding, chat, OCR, and STT backends plus VSS diagnostics and tier/feature model resolution. Always answers 200; the per-backend 'ok' flags report the result.",
+                "responses": {
+                    "200": {
+                        "description": "AI backend status",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/system/stats": {
+            "get": {
+                "summary": "Server statistics",
+                "operationId": "serverStats",
+                "tags": [
+                    "System"
+                ],
+                "description": "Aggregate statistics: embedding counts, total notes, database file size, media storage usage, MCP tunnel state, and backup info.",
+                "responses": {
+                    "200": {
+                        "description": "Server statistics",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "vss_notes_count": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        },
+                                        "vss_ocr_count": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        },
+                                        "vss_stt_count": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        },
+                                        "vss_available": {
+                                            "type": "boolean"
+                                        },
+                                        "total_notes": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        },
+                                        "db_size_bytes": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        },
+                                        "media_size_bytes": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        },
+                                        "mcp_tunnel": {
+                                            "type": "object"
+                                        },
+                                        "backup_count": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        },
+                                        "backup_size_bytes": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        },
+                                        "backup_error": {
+                                            "type": "string"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                }
+            }
+        },
+        "/ingest/audio": {
+            "post": {
+                "summary": "Ingest audio recording",
+                "operationId": "ingestAudio",
+                "tags": [
+                    "Ingest"
+                ],
+                "description": "Authenticated with the INGEST_TOKEN shared secret (Authorization: Bearer), not a session token. Accepts an audio upload, creates a standard note, attaches the file, and queues a background STT job that appends the transcript to the note body.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "file"
+                                ],
+                                "properties": {
+                                    "file": {
+                                        "type": "string",
+                                        "format": "binary"
+                                    },
+                                    "title": {
+                                        "type": "string"
+                                    },
+                                    "parent_id": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "Alternative to the path parameter."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Note created with the uploaded file attached",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IngestResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Missing file, invalid parent_id, or invalid form data"
+                    },
+                    "401": {
+                        "description": "Missing or wrong ingest token"
+                    },
+                    "404": {
+                        "description": "Unknown flag value (only 'date' is supported)"
+                    },
+                    "413": {
+                        "description": "Upload exceeds the configured size limit"
+                    },
+                    "415": {
+                        "description": "Unsupported file type"
+                    },
+                    "503": {
+                        "description": "Ingest not configured (INGEST_TOKEN unset) or OCR/STT service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                },
+                "security": [
+                    {
+                        "ingestAuth": []
+                    }
+                ]
+            }
+        },
+        "/ingest/audio/{parent_id}": {
+            "post": {
+                "summary": "Ingest audio recording with parent",
+                "operationId": "ingestAudioWithParent",
+                "tags": [
+                    "Ingest"
+                ],
+                "description": "Authenticated with the INGEST_TOKEN shared secret (Authorization: Bearer), not a session token. Like POST /ingest/audio, but files the created note under the given parent note.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "file"
+                                ],
+                                "properties": {
+                                    "file": {
+                                        "type": "string",
+                                        "format": "binary"
+                                    },
+                                    "title": {
+                                        "type": "string"
+                                    },
+                                    "parent_id": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "Alternative to the path parameter."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Note created with the uploaded file attached",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IngestResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Missing file, invalid parent_id, or invalid form data"
+                    },
+                    "401": {
+                        "description": "Missing or wrong ingest token"
+                    },
+                    "404": {
+                        "description": "Unknown flag value (only 'date' is supported)"
+                    },
+                    "413": {
+                        "description": "Upload exceeds the configured size limit"
+                    },
+                    "415": {
+                        "description": "Unsupported file type"
+                    },
+                    "503": {
+                        "description": "Ingest not configured (INGEST_TOKEN unset) or OCR/STT service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "parent_id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Parent note ID for the created note"
+                    }
+                ],
+                "security": [
+                    {
+                        "ingestAuth": []
+                    }
+                ]
+            }
+        },
+        "/ingest/audio/{parent_id}/{flag}": {
+            "post": {
+                "summary": "Ingest audio recording with parent and flag",
+                "operationId": "ingestAudioWithParentFlag",
+                "tags": [
+                    "Ingest"
+                ],
+                "description": "Authenticated with the INGEST_TOKEN shared secret (Authorization: Bearer), not a session token. Like POST /ingest/audio/{parent_id}, with an additional flag segment.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "file"
+                                ],
+                                "properties": {
+                                    "file": {
+                                        "type": "string",
+                                        "format": "binary"
+                                    },
+                                    "title": {
+                                        "type": "string"
+                                    },
+                                    "parent_id": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "Alternative to the path parameter."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Note created with the uploaded file attached",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IngestResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Missing file, invalid parent_id, or invalid form data"
+                    },
+                    "401": {
+                        "description": "Missing or wrong ingest token"
+                    },
+                    "404": {
+                        "description": "Unknown flag value (only 'date' is supported)"
+                    },
+                    "413": {
+                        "description": "Upload exceeds the configured size limit"
+                    },
+                    "415": {
+                        "description": "Unsupported file type"
+                    },
+                    "503": {
+                        "description": "Ingest not configured (INGEST_TOKEN unset) or OCR/STT service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "parent_id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Parent note ID for the created note"
+                    },
+                    {
+                        "name": "flag",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Optional flag; only 'date' is supported (prefixes the appended text with the current date)."
+                    }
+                ],
+                "security": [
+                    {
+                        "ingestAuth": []
+                    }
+                ]
+            }
+        },
+        "/ingest/handwritten": {
+            "post": {
+                "summary": "Ingest handwritten note image",
+                "operationId": "ingestHandwritten",
+                "tags": [
+                    "Ingest"
+                ],
+                "description": "Authenticated with the INGEST_TOKEN shared secret (Authorization: Bearer), not a session token. Accepts a handwritten-note image upload, creates a standard note, attaches the image, and queues a background OCR job that appends the recognized text to the note body.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "file"
+                                ],
+                                "properties": {
+                                    "file": {
+                                        "type": "string",
+                                        "format": "binary"
+                                    },
+                                    "title": {
+                                        "type": "string"
+                                    },
+                                    "parent_id": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "Alternative to the path parameter."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Note created with the uploaded file attached",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IngestResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Missing file, invalid parent_id, or invalid form data"
+                    },
+                    "401": {
+                        "description": "Missing or wrong ingest token"
+                    },
+                    "404": {
+                        "description": "Unknown flag value (only 'date' is supported)"
+                    },
+                    "413": {
+                        "description": "Upload exceeds the configured size limit"
+                    },
+                    "415": {
+                        "description": "Unsupported file type"
+                    },
+                    "503": {
+                        "description": "Ingest not configured (INGEST_TOKEN unset) or OCR/STT service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                },
+                "security": [
+                    {
+                        "ingestAuth": []
+                    }
+                ]
+            }
+        },
+        "/ingest/handwritten/{parent_id}": {
+            "post": {
+                "summary": "Ingest handwritten note image with parent",
+                "operationId": "ingestHandwrittenWithParent",
+                "tags": [
+                    "Ingest"
+                ],
+                "description": "Authenticated with the INGEST_TOKEN shared secret (Authorization: Bearer), not a session token. Like POST /ingest/handwritten, but files the created note under the given parent note.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "file"
+                                ],
+                                "properties": {
+                                    "file": {
+                                        "type": "string",
+                                        "format": "binary"
+                                    },
+                                    "title": {
+                                        "type": "string"
+                                    },
+                                    "parent_id": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "Alternative to the path parameter."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Note created with the uploaded file attached",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IngestResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Missing file, invalid parent_id, or invalid form data"
+                    },
+                    "401": {
+                        "description": "Missing or wrong ingest token"
+                    },
+                    "404": {
+                        "description": "Unknown flag value (only 'date' is supported)"
+                    },
+                    "413": {
+                        "description": "Upload exceeds the configured size limit"
+                    },
+                    "415": {
+                        "description": "Unsupported file type"
+                    },
+                    "503": {
+                        "description": "Ingest not configured (INGEST_TOKEN unset) or OCR/STT service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "parent_id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Parent note ID for the created note"
+                    }
+                ],
+                "security": [
+                    {
+                        "ingestAuth": []
+                    }
+                ]
+            }
+        },
+        "/ingest/handwritten/{parent_id}/{flag}": {
+            "post": {
+                "summary": "Ingest handwritten note image with parent and flag",
+                "operationId": "ingestHandwrittenWithParentFlag",
+                "tags": [
+                    "Ingest"
+                ],
+                "description": "Authenticated with the INGEST_TOKEN shared secret (Authorization: Bearer), not a session token. Like POST /ingest/handwritten/{parent_id}, with an additional flag segment.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "file"
+                                ],
+                                "properties": {
+                                    "file": {
+                                        "type": "string",
+                                        "format": "binary"
+                                    },
+                                    "title": {
+                                        "type": "string"
+                                    },
+                                    "parent_id": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "Alternative to the path parameter."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Note created with the uploaded file attached",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IngestResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Missing file, invalid parent_id, or invalid form data"
+                    },
+                    "401": {
+                        "description": "Missing or wrong ingest token"
+                    },
+                    "404": {
+                        "description": "Unknown flag value (only 'date' is supported)"
+                    },
+                    "413": {
+                        "description": "Upload exceeds the configured size limit"
+                    },
+                    "415": {
+                        "description": "Unsupported file type"
+                    },
+                    "503": {
+                        "description": "Ingest not configured (INGEST_TOKEN unset) or OCR/STT service not configured"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "parent_id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        },
+                        "description": "Parent note ID for the created note"
+                    },
+                    {
+                        "name": "flag",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Optional flag; only 'date' is supported (prefixes the appended text with the current date)."
+                    }
+                ],
+                "security": [
+                    {
+                        "ingestAuth": []
+                    }
+                ]
+            }
+        },
+        "/ingest/web": {
+            "post": {
+                "summary": "Ingest web clip (browser extension)",
+                "operationId": "ingestWeb",
+                "tags": [
+                    "Ingest"
+                ],
+                "description": "Authenticated with the INGEST_TOKEN shared secret (Authorization: Bearer), not a session token. Creates a standard note from browser-extension capture (title, source URL, plain-text content, optional parent/tags). The server never fetches the URL; it is embedded as the note's provenance link. The note is tagged 'web-clip'.",
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/WebIngestRequest"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": {
+                        "description": "Note created",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/NoteDetail"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid URL, missing content, or invalid parent_id"
+                    },
+                    "401": {
+                        "description": "Missing or wrong ingest token"
+                    },
+                    "503": {
+                        "description": "Web ingest not configured (INGEST_TOKEN unset)"
+                    },
+                    "405": {
+                        "description": "Wrong method"
+                    }
+                },
+                "security": [
+                    {
+                        "ingestAuth": []
+                    }
+                ]
+            }
+        },
+        "/ingest/token": {
+            "get": {
+                "summary": "Get the ingest token",
+                "operationId": "getIngestToken",
+                "tags": [
+                    "Ingest"
+                ],
+                "description": "Exposes the ingest bearer token to an authenticated browser session so the in-app audio recorder can POST to /ingest/audio. A session can already create notes and upload files, so this adds no capability.",
+                "responses": {
+                    "200": {
+                        "description": "The ingest token",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IngestTokenResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Ingest not configured (INGEST_TOKEN unset)"
                     }
                 }
             }

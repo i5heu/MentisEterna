@@ -32,6 +32,9 @@ jobs:
       - name: Test
         run: go test ./... -count=1
 
+      - name: Race detector
+        run: make test-race
+
   frontend:
     name: Frontend (test, build)
     runs-on: ubuntu-latest

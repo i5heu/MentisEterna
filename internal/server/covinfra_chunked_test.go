@@ -520,8 +520,9 @@ func TestCovinfraHandleChunkedChunkSuccess(t *testing.T) {
 		// chunk file or double-count chunks_done.
 		uploadID := uuid.NewString()
 		covinfraInsertSession(t, s, noteID, uploadID, covinfraSessionOpts{totalChunks: 2, chunksDone: "[0]"})
+		covinfraWriteChunkFile(t, uploadID, 0, []byte("data"))
 		// No multipart body at all: the short-circuit must fire before the
-		// form is parsed.
+		// form is parsed when the recorded chunk data is actually present.
 		req := httptest.NewRequest(http.MethodPost, "/x?index=0", nil)
 		w := httptest.NewRecorder()
 		s.handleChunkedChunk(w, req, noteID, uploadID)
@@ -775,9 +776,9 @@ func TestCovinfraFinalizeChunkedUploadSessionErrors(t *testing.T) {
 			t.Fatalf("err = %v, want errChunkedUploadAlreadyCompleted", err)
 		}
 	})
-	t.Run("not all chunks received marks failed", func(t *testing.T) {
-		// Failure mode prevented: finishing with missing chunks must fail
-		// the session loudly instead of assembling a truncated file.
+	t.Run("not all chunks received remains retryable", func(t *testing.T) {
+		// Failure mode prevented: finishing with missing chunks must return a
+		// conflict without assembling or terminally poisoning the session.
 		uploadID := uuid.NewString()
 		covinfraInsertSession(t, s, noteID, uploadID, covinfraSessionOpts{totalChunks: 2, chunksDone: "[0]"})
 		covinfraWriteChunkFile(t, uploadID, 0, []byte("hello "))
@@ -785,11 +786,11 @@ func TestCovinfraFinalizeChunkedUploadSessionErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "not all chunks received: 1/2") {
 			t.Fatalf("err = %v, want not-all-chunks", err)
 		}
-		if got := covinfraSessionStatus(t, s, uploadID); got != "failed" {
-			t.Fatalf("status = %q, want failed", got)
+		if got := covinfraSessionStatus(t, s, uploadID); got != "uploading" {
+			t.Fatalf("status = %q, want uploading", got)
 		}
 	})
-	t.Run("missing chunk file marks failed", func(t *testing.T) {
+	t.Run("missing chunk file remains retryable", func(t *testing.T) {
 		uploadID := uuid.NewString()
 		covinfraInsertSession(t, s, noteID, uploadID, covinfraSessionOpts{totalChunks: 2, chunksDone: "[0,1]"})
 		covinfraWriteChunkFile(t, uploadID, 0, []byte("hello ")) // chunk 1 deliberately absent
@@ -797,8 +798,8 @@ func TestCovinfraFinalizeChunkedUploadSessionErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "missing chunk 1") {
 			t.Fatalf("err = %v, want missing-chunk", err)
 		}
-		if got := covinfraSessionStatus(t, s, uploadID); got != "failed" {
-			t.Fatalf("status = %q, want failed", got)
+		if got := covinfraSessionStatus(t, s, uploadID); got != "uploading" {
+			t.Fatalf("status = %q, want uploading", got)
 		}
 	})
 	t.Run("whole-file sha256 mismatch marks failed", func(t *testing.T) {
@@ -880,11 +881,12 @@ func TestCovinfraFinalizeChunkedUploadSessionSuccess(t *testing.T) {
 		}
 		uploadID := uuid.NewString()
 		token := "tok-9"
+		content := fakePNG()
 		covinfraInsertSession(t, s, noteID, uploadID, covinfraSessionOpts{
-			filename: "pic.png", mime: "image/png", totalChunks: 1, chunksDone: "[0]",
+			filename: "pic.png", mime: "image/png", totalSize: int64(len(content)), totalChunks: 1, chunksDone: "[0]",
 			inline: true, placeholderToken: &token,
 		})
-		covinfraWriteChunkFile(t, uploadID, 0, fakePNG())
+		covinfraWriteChunkFile(t, uploadID, 0, content)
 
 		resp, nf, err := s.finalizeChunkedUploadSession(noteID, uploadID)
 		if err != nil {

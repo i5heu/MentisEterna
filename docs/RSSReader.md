@@ -686,7 +686,7 @@ Frontend (`frontend/src/note-types/rss/`):
 | `pkg/notetype/builtins/builtins.go` | blank import `pkg/notetype/rss` (registers both types) |
 | `internal/llm/ollama.go` | export `ChatMessage` + `ChatClient.Complete([]ChatMessage)` (wraps private `complete`) |
 | `internal/llm/tiers.go` | featureSpecs `"rss_classify"` (default tier medium) + `"rss_summarize"` (small) + `NewRSSClassifierClient()` / `NewRSSSummarizerClient()`; usage catalog entries for both |
-| `config.default.toml` | `[llm.features] rss_classify = { tier = "medium" }`, `rss_summarize = { tier = "small" }` |
+| `config.default.toml` | Built-in tiers `rss_classify = medium`, `rss_summarize = small` (shown as commented optional overrides; unset features use these defaults) |
 | `frontend/src/note-types/registry.js` | 2 entries above |
 | `AGENTS.md` | plugin rows in the reference-implementation table + pointer to this doc |
 | `docs/RSSReader.md` | this plan |

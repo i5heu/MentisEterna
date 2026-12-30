@@ -110,7 +110,7 @@ func TestCovDBMigrateLegacyNotesTable(t *testing.T) {
 }
 
 func TestCovDBMigrateLegacyUploadSessions(t *testing.T) {
-	// Pre-migration upload_sessions lacks status, finish_result and
+	// Pre-migration upload_sessions lacks status, finish_result, file_id and
 	// placeholder_token.
 	path := covdbOpenFixture(t,
 		`CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)`,
@@ -142,7 +142,7 @@ func TestCovDBMigrateLegacyUploadSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tableColumns: %v", err)
 	}
-	for _, added := range []string{"status", "finish_result", "placeholder_token"} {
+	for _, added := range []string{"status", "finish_result", "file_id", "placeholder_token"} {
 		if !cols[added] {
 			t.Errorf("column %q should have been added", added)
 		}
@@ -151,15 +151,16 @@ func TestCovDBMigrateLegacyUploadSessions(t *testing.T) {
 	// The pre-existing row survives with the new-column defaults.
 	var status string
 	var finishResult, placeholderToken *string
-	if err := d.QueryRow(`SELECT status, finish_result, placeholder_token FROM upload_sessions WHERE upload_id = 'u1'`).
-		Scan(&status, &finishResult, &placeholderToken); err != nil {
+	var fileID *int64
+	if err := d.QueryRow(`SELECT status, finish_result, file_id, placeholder_token FROM upload_sessions WHERE upload_id = 'u1'`).
+		Scan(&status, &finishResult, &fileID, &placeholderToken); err != nil {
 		t.Fatalf("scan migrated upload session: %v", err)
 	}
 	if status != "uploading" {
 		t.Errorf("status = %q, want %q", status, "uploading")
 	}
-	if finishResult != nil || placeholderToken != nil {
-		t.Errorf("finish_result=%v placeholder_token=%v, want both NULL", finishResult, placeholderToken)
+	if finishResult != nil || fileID != nil || placeholderToken != nil {
+		t.Errorf("finish_result=%v file_id=%v placeholder_token=%v, want all NULL", finishResult, fileID, placeholderToken)
 	}
 }
 

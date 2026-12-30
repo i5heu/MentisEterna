@@ -19,11 +19,17 @@ export function useTaskEventBus() {
      * Broadcast a status change to all listeners.
      * @param {string} noteId  - the note ID whose status changed
      * @param {string} status  - the new status ("todo" | "in_progress" | "done")
+     * @param {object} [metadata] - optional origin/server metadata for listeners
      */
-    function emitStatusChange(noteId, status) {
+    function emitStatusChange(noteId, status, metadata) {
         for (const fn of listeners) {
             try {
-                fn(noteId, status);
+                // Keep the legacy two-argument call shape for existing listeners.
+                if (metadata === undefined) {
+                    fn(noteId, status);
+                } else {
+                    fn(noteId, status, metadata);
+                }
             } catch {
                 // never let one faulty listener break others
             }
@@ -32,7 +38,7 @@ export function useTaskEventBus() {
 
     /**
      * Register a listener for status changes. Returns an unsubscribe function.
-     * @param {(noteId: string, status: string) => void} fn
+     * @param {(noteId: string, status: string, metadata?: object) => void} fn
      * @returns {() => void} unsubscribe
      */
     function onStatusChange(fn) {

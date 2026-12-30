@@ -19,6 +19,7 @@ export function useThreadSidebar({
     updateNoteContent,
     loadNotes,
     afterThreadSave,
+    onCustomDataSync,
     children,
     saveError,
     selectNote,
@@ -216,6 +217,73 @@ export function useThreadSidebar({
         if (remount) {
             threadRendererKey.value += 1;
         }
+    }
+
+    function preserveSubtaskIds(previousData, nextData) {
+        if (!Array.isArray(nextData?.subtasks)) return nextData;
+        const previous = Array.isArray(previousData?.subtasks)
+            ? previousData.subtasks
+            : [];
+        let changed = false;
+        const subtasks = nextData.subtasks.map((subtask, index) => {
+            if (
+                !subtask ||
+                typeof subtask !== "object" ||
+                subtask.id ||
+                !previous[index]?.id
+            ) {
+                return subtask;
+            }
+            changed = true;
+            return { ...subtask, id: previous[index].id };
+        });
+        return changed ? { ...nextData, subtasks } : nextData;
+    }
+
+    function patchThreadCustomData(noteID, data) {
+        if (threadNote.value?.id !== noteID) return false;
+        const current = threadNote.value;
+        const previousConfig =
+            current.plugin && typeof current.plugin === "object"
+                ? current.plugin.config || current.custom_data
+                : current.custom_data;
+        // Task's public payload intentionally omits subtask ids. Retain the
+        // server ids only in this local thread config so a remount cannot turn
+        // an already-saved toggle into the unsupported no-id fallback.
+        const threadData = preserveSubtaskIds(previousConfig, data);
+        const next = { ...current };
+        if (current.plugin && typeof current.plugin === "object") {
+            // Replace the config container rather than mutating a prop-owned
+            // plugin object; derived view data remains untouched.
+            next.plugin = { ...current.plugin, config: threadData };
+        } else {
+            next.custom_data = threadData;
+        }
+        if (Object.prototype.hasOwnProperty.call(current, "custom_data")) {
+            next.custom_data = threadData;
+        }
+        threadNote.value = next;
+        return true;
+    }
+
+    function syncThreadCustomData(noteID, data) {
+        if (!patchThreadCustomData(noteID, data)) return false;
+        threadSaveError.value = "";
+        // The main editor may be showing the same note. Its explicit
+        // customData ref is updated without setting dirty; the action already
+        // persisted on the server.
+        onCustomDataSync?.(noteID, data);
+        return true;
+    }
+
+    function rejectThreadCustomDataUpdate(noteID) {
+        if (threadNote.value?.id !== noteID) return false;
+        // The thread renderer is view-only and has no safe partial metadata
+        // save path. Never acknowledge an update and then drop it silently.
+        threadSaveError.value =
+            "Custom-data edits are supported in the main editor, not the thread preview.";
+        threadRendererKey.value += 1;
+        return true;
     }
 
     function hasReplyDraft(title, body) {
@@ -436,6 +504,8 @@ export function useThreadSidebar({
         cancelThreadEdit,
         saveThreadEdit,
         applyThreadDetail,
+        syncThreadCustomData,
+        rejectThreadCustomDataUpdate,
         loadThreadChildren,
         openThreadSidebar,
         closeThreadSidebar,

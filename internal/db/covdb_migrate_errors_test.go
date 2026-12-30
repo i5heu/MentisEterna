@@ -68,6 +68,7 @@ func TestCovDBMigrateUploadSessionsAlterFailures(t *testing.T) {
 		{"status", "1 AS upload_id", "status"},
 		{"finish_result", "1 AS upload_id, 'x' AS status", "finish_result"},
 		{"placeholder_token", "1 AS upload_id, 'x' AS status, 'y' AS finish_result", "placeholder_token"},
+		{"file_id", "1 AS upload_id, 'x' AS status, 'y' AS finish_result, 'z' AS placeholder_token", "file_id"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

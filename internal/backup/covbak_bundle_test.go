@@ -179,7 +179,7 @@ func (r *covbakErrReadCloser) Close() error { return r.closeErr }
 func TestCovBAKRestorePayloadErrors(t *testing.T) {
 	ctx := context.Background()
 	endpoints := backupTestEndpoints()
-	goodDB := []byte("fake db bytes")
+	goodDB := covbakDBBytes(t, covbakFileS3Schema)
 	manifestV1 := func(media ...bundleMediaEntry) []byte {
 		return covbakManifestJSON(t, bundleManifest{Version: bundleVersion, DBPath: bundleDBPath, Media: media})
 	}
@@ -187,7 +187,7 @@ func TestCovBAKRestorePayloadErrors(t *testing.T) {
 	t.Run("legacy output write failure", func(t *testing.T) {
 		// Payload longer than the magic but not matching it -> legacy path,
 		// and the output directory does not exist.
-		payload := []byte("XXXXXXXXXXXXXXXXXXXXXXXXXXXXlegacy-payload")
+		payload := goodDB
 		out := filepath.Join(t.TempDir(), "no-such-dir", "out.db")
 		_, err := RestorePayload(ctx, bytes.NewReader(payload), out, newFakeBackupStore(), endpoints)
 		if err == nil {
@@ -356,7 +356,7 @@ func TestCovBAKRestorePayloadErrors(t *testing.T) {
 func TestCovBAKRestorePayloadIgnoresUnknownEntries(t *testing.T) {
 	ctx := context.Background()
 	endpoints := backupTestEndpoints()
-	dbBytes := []byte("fake db bytes")
+	dbBytes := covbakDBBytes(t, `CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)`)
 	data := covbakBundleBytes(t,
 		covbakTarEntry{bundleManifestPath, covbakManifestJSON(t, bundleManifest{Version: bundleVersion, DBPath: bundleDBPath})},
 		covbakTarEntry{bundleDBPath, dbBytes},
@@ -501,8 +501,8 @@ func TestCovBAKWriteTarFileError(t *testing.T) {
 
 func TestCovBAKBuildBundleManifestQueryError(t *testing.T) {
 	// A valid SQLite database without a files table.
-	snapshot := covbakDBBytes(t, `CREATE TABLE other (id INTEGER)`)
-	if _, err := buildBundleManifest(snapshot); err == nil {
+	snapshotPath := covbakDBPath(t, `CREATE TABLE other (id INTEGER)`)
+	if _, err := buildBundleManifest(context.Background(), snapshotPath); err == nil {
 		t.Fatal("expected query error for snapshot without files table")
 	} else if !strings.Contains(err.Error(), "manifest") {
 		t.Errorf("unexpected error: %v", err)
@@ -510,7 +510,7 @@ func TestCovBAKBuildBundleManifestQueryError(t *testing.T) {
 }
 
 func TestCovBAKBuildBundleManifestExcludesDeleted(t *testing.T) {
-	snapshot := covbakDBBytes(t,
+	snapshotPath := covbakDBPath(t,
 		`CREATE TABLE files (
 			id                INTEGER PRIMARY KEY,
 			storage_key       TEXT NOT NULL,
@@ -520,7 +520,7 @@ func TestCovBAKBuildBundleManifestExcludesDeleted(t *testing.T) {
 		`INSERT INTO files (id, storage_key, ciphertext_sha256) VALUES (1, 'active', 'sha1')`,
 		`INSERT INTO files (id, storage_key, ciphertext_sha256, deleted_at) VALUES (2, 'deleted', 'sha2', '2026-01-01T00:00:00Z')`,
 	)
-	manifest, err := buildBundleManifest(snapshot)
+	manifest, err := buildBundleManifest(context.Background(), snapshotPath)
 	if err != nil {
 		t.Fatalf("buildBundleManifest: %v", err)
 	}
@@ -535,10 +535,10 @@ func TestCovBAKBuildBundleManifestExcludesDeleted(t *testing.T) {
 	}
 }
 
-// covbakSnapshotWithFile returns a real database snapshot (via the online
-// backup API) containing one active files row with the given storage key and
-// ciphertext hash.
-func covbakSnapshotWithFile(t *testing.T, storageKey, sha string) []byte {
+// covbakSnapshotWithFile returns the path of a real database snapshot (via the
+// online backup API) containing one active files row with the given storage
+// key and ciphertext hash.
+func covbakSnapshotWithFile(t *testing.T, storageKey, sha string) string {
 	t.Helper()
 	d := openBackupTestDB(t)
 	if _, err := d.Exec(`INSERT INTO files (storage_key, filename, mime_type, size_bytes, ciphertext_sha256, aes_key, aes_nonce)
@@ -546,11 +546,12 @@ func covbakSnapshotWithFile(t *testing.T, storageKey, sha string) []byte {
 		t.Fatalf("insert file: %v", err)
 	}
 	svc := NewService(d.DB, newFakeBackupStore(), backupTestEndpoints(), covbakTestKey(21))
-	snapshot, err := svc.snapshot()
+	snapshotPath, err := svc.snapshot(context.Background())
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
-	return snapshot
+	t.Cleanup(func() { removeDatabaseTemp(snapshotPath) })
+	return snapshotPath
 }
 
 func TestCovBAKBuildBundleToPathErrors(t *testing.T) {
@@ -559,8 +560,12 @@ func TestCovBAKBuildBundleToPathErrors(t *testing.T) {
 	key := covbakTestKey(22)
 
 	t.Run("garbage snapshot", func(t *testing.T) {
+		snapshotPath := filepath.Join(t.TempDir(), "garbage.db")
+		if err := os.WriteFile(snapshotPath, []byte("not a sqlite database"), 0o600); err != nil {
+			t.Fatalf("write garbage snapshot: %v", err)
+		}
 		svc := NewService(nil, newFakeBackupStore(), endpoints, key)
-		if _, _, err := svc.buildBundleToPath(ctx, []byte("not a sqlite database")); err == nil {
+		if _, _, err := svc.buildBundleToPath(ctx, snapshotPath); err == nil {
 			t.Fatal("expected manifest error for garbage snapshot")
 		}
 	})
@@ -593,14 +598,14 @@ func TestCovBAKBuildBundleToPathSuccess(t *testing.T) {
 	endpoints := backupTestEndpoints()
 	key := covbakTestKey(23)
 	mediaBody := []byte("media ciphertext bytes")
-	snapshot := covbakSnapshotWithFile(t, "key-ok", covbakSha256Hex(mediaBody))
+	snapshotPath := covbakSnapshotWithFile(t, "key-ok", covbakSha256Hex(mediaBody))
 
 	store := newFakeBackupStore()
 	for _, ep := range endpoints {
 		store.objects[ep.ID+"/key-ok"] = mediaBody
 	}
 	svc := NewService(nil, store, endpoints, key)
-	bundlePath, mediaCount, err := svc.buildBundleToPath(ctx, snapshot)
+	bundlePath, mediaCount, err := svc.buildBundleToPath(ctx, snapshotPath)
 	if err != nil {
 		t.Fatalf("buildBundleToPath: %v", err)
 	}
@@ -641,7 +646,11 @@ func TestCovBAKBuildBundleToPathSuccess(t *testing.T) {
 	if !bytes.Equal(entries[bundleMediaPrefix+"key-ok"], mediaBody) {
 		t.Error("bundled media content mismatch")
 	}
-	if !bytes.Equal(entries[bundleDBPath], snapshot) {
+	expectedSnapshot, err := os.ReadFile(snapshotPath)
+	if err != nil {
+		t.Fatalf("read source snapshot: %v", err)
+	}
+	if !bytes.Equal(entries[bundleDBPath], expectedSnapshot) {
 		t.Error("bundled database does not match the snapshot")
 	}
 	var manifest bundleManifest

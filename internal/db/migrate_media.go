@@ -68,6 +68,7 @@ func (d *DB) ensureUploadSessions() error {
 			chunks_done TEXT NOT NULL DEFAULT '[]',
 			status      TEXT NOT NULL DEFAULT 'uploading',
 			finish_result TEXT DEFAULT NULL,
+			file_id     INTEGER REFERENCES files(id) ON DELETE SET NULL,
 			placeholder_token TEXT DEFAULT NULL,
 			created_at  DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
 			expires_at  DATETIME NOT NULL
@@ -99,6 +100,15 @@ func (d *DB) ensureUploadSessions() error {
 		if err != nil {
 			return err
 		}
+	}
+	if !cols["file_id"] {
+		_, err = d.Exec(`ALTER TABLE upload_sessions ADD COLUMN file_id INTEGER REFERENCES files(id) ON DELETE SET NULL`)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err = d.Exec(`CREATE INDEX IF NOT EXISTS idx_upload_sessions_file_id ON upload_sessions(file_id)`); err != nil {
+		return err
 	}
 	return nil
 }

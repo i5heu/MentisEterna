@@ -641,7 +641,7 @@ func (s *Server) handleDeleteUnknownS3Files(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	result, err := s.mediaService.DeleteUnknownS3Files(context.Background())
+	result, err := s.mediaService.DeleteUnknownS3Files(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
