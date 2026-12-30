@@ -1765,6 +1765,7 @@ const { editingElsewhere, threadEditingElsewhere, liveRefreshPending } =
         threadEditNoteID,
         threadEditBody,
         threadEditActive,
+        threadDirty,
         threadSaving,
         isEditing,
         editBody,

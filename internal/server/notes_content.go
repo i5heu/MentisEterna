@@ -62,7 +62,7 @@ func (s *Server) updateNoteContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	effects := noteWriteEffects{
-		vssIndex: true, generateTitle: !userProvidedTitle, titleBody: resolvedBody,
+		vssIndex: true, generateTitle: !userProvidedTitle,
 		autoTags: true, liveReason: "updated", liveNoteIDs: []int64{id}, liveIncludeParent: true,
 	}
 	if err := s.recordNoteEffectsTx(ctx, tx, id, effects); err != nil {

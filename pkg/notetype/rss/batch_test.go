@@ -727,3 +727,88 @@ func batchResultJSON(t *testing.T, itemID int64, statusCode int, content string)
 	}
 	return string(out)
 }
+
+// TestApplyBatchResultsScopesCustomIDToJobNote pins the B.12 fix: the batch
+// provider controls custom_id, so apply-path writes must be scoped to the
+// job's own reader note. A result row naming another reader's item — whether
+// carrying a classification or an error — must not touch that item.
+func TestApplyBatchResultsScopesCustomIDToJobNote(t *testing.T) {
+	st := newRSSMistralStub(t)
+	p := notetype.Registry[PluginID].(*Plugin)
+	d := plugintest.DB(t, p)
+
+	newReaderWithItem := func(title string) (int64, int64) {
+		t.Helper()
+		noteID := plugintest.CreateNote(t, d, title, p)
+		tx, err := d.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.SaveConfig(context.Background(), tx, 0, noteID,
+			jsonRaw(`{"feeds":[{"url":"https://a.example/rss","name":"A","enabled":true}]}`)); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("SaveConfig: %v", err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		var feedID int64
+		if err := d.QueryRow(`SELECT id FROM ct_rss_feeds WHERE note_id = ?`, noteID).Scan(&feedID); err != nil {
+			t.Fatal(err)
+		}
+		res, err := d.Exec(
+			`INSERT INTO ct_rss_items (feed_id, item_key, title, fetched_at, feed_content, classify_status, summary_status)
+			 VALUES (?, 'k', 'T', ?, 'C', 'queued', 'queued')`, feedID, nowStr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		itemID, _ := res.LastInsertId()
+		return noteID, itemID
+	}
+	noteA, itemA := newReaderWithItem("Reader A")
+	_, itemB := newReaderWithItem("Reader B")
+
+	stubBatchSeams(t, st.client(), st.client(), st.client())
+	seedBatchJob(t, d, noteA, batchKindClassify, "job-1", 0)
+	st.jobStatus = llm.BatchStatusSuccess
+
+	// One in-note result and one cross-note result (provider-controlled id),
+	// plus a cross-note row-level error.
+	crossNoteErr := func() string {
+		row := map[string]any{
+			"id":        "row-err",
+			"custom_id": strconv.FormatInt(itemB, 10),
+			"response":  nil,
+			"error":     map[string]any{"message": "attacker-chosen error text"},
+		}
+		out, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	st.results = strings.Join([]string{
+		batchResultJSON(t, itemA, http.StatusOK, stubClassifyJSON),
+		batchResultJSON(t, itemB, http.StatusOK, stubClassifyJSON),
+		crossNoteErr(),
+	}, "\n")
+
+	if applied := applyDueBatchJobs(d.DB, noteA); applied != 1 {
+		t.Errorf("applied = %d, want 1 (only the in-note item)", applied)
+	}
+	status, msg := itemClassifyStatus(t, d, itemB)
+	if status != "queued" || msg != "" {
+		t.Errorf("cross-note item was modified: status=%q error=%q, want untouched queued/\"\"", status, msg)
+	}
+	var evaluated int
+	if err := d.QueryRow(`SELECT evaluated FROM ct_rss_items WHERE id = ?`, itemB).Scan(&evaluated); err != nil {
+		t.Fatal(err)
+	}
+	if evaluated != 0 {
+		t.Errorf("cross-note item was evaluated by another note's job (evaluated=%d)", evaluated)
+	}
+	// The in-note item applied normally.
+	if status, _ := itemClassifyStatus(t, d, itemA); status == "queued" || status == "error" {
+		t.Errorf("in-note item status = %q, want an applied classification", status)
+	}
+}

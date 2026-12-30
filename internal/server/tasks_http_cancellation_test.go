@@ -83,6 +83,7 @@ func TestSyncEmbeddingTaskCancelAbortsInFlightHTTPRequest(t *testing.T) {
 	client := llm.NewEmbeddingClient()
 	client.BaseURL = srv.URL
 	client.Model = "embed-model"
+	client.ExpectedDim = 3 // the probe server returns 3-dimension toy vectors
 	s.llm = client
 
 	ctx, cancel := context.WithCancel(context.Background())

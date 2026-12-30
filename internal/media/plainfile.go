@@ -17,6 +17,9 @@ const (
 	MaxSTTWholeFileBytes int64 = 64 << 20
 	// MaxSTTChunkBytes is a defensive bound for every ffmpeg-produced chunk.
 	MaxSTTChunkBytes int64 = 8 << 20
+	// maxSTTChunkIterations caps the chunked-transcription loop: each
+	// iteration is one ffmpeg exec plus one STT request.
+	maxSTTChunkIterations = 2000
 )
 
 func checkPlaintextSize(size, limit int64, kind string) error {

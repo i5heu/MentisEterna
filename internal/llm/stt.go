@@ -7,6 +7,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 // STTer defines the interface for Speech-to-Text transcription on audio files.
@@ -35,13 +37,31 @@ func NewSTTClient(baseURL, model, apiKey string) *STTClient {
 		BaseURL: baseURL,
 		Model:   model,
 		APIKey:  apiKey,
-		http:    newLLMHTTPClient(),
+		http:    newLLMHTTPClientFor(baseURL),
 	}
 }
 
 // OpenAI-compatible transcription response type.
 type transcriptionResponse struct {
 	Text string `json:"text"`
+}
+
+// safeExtPattern allowlists audio file extensions derived from client-
+// controlled filenames. mime/multipart's CreateFormFile escapes quotes and
+// backslashes but NOT CR/LF, so a filename whose extension carries control
+// characters would inject headers into the multipart request sent to the
+// speech backend; the extension also lands in a temp-file path.
+var safeExtPattern = regexp.MustCompile(`^\.[A-Za-z0-9]{1,12}$`)
+
+// SafeAudioExt returns the filename's extension when it is a plain
+// alphanumeric extension (".wav", ".mp3", ...), otherwise fallback. The
+// result is safe for both multipart part names and temp-file paths.
+func SafeAudioExt(filename, fallback string) string {
+	ext := filepath.Ext(strings.TrimSpace(filename))
+	if safeExtPattern.MatchString(ext) {
+		return ext
+	}
+	return fallback
 }
 
 // RunSTT sends audio bytes to the LocalAI /v1/audio/transcriptions endpoint
@@ -51,10 +71,7 @@ func (c *STTClient) RunSTT(audioData []byte, filename string) (string, error) {
 	writer := multipart.NewWriter(&buf)
 
 	// Add the file part.
-	ext := filepath.Ext(filename)
-	if ext == "" {
-		ext = ".wav" // default fallback
-	}
+	ext := SafeAudioExt(filename, ".wav")
 	part, err := writer.CreateFormFile("file", "audio"+ext)
 	if err != nil {
 		return "", fmt.Errorf("create form file: %w", err)

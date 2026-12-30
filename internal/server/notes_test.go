@@ -1091,8 +1091,10 @@ func TestSearchTypeFilter(t *testing.T) {
 	s := newTestServerWithEmbedder(t)
 
 	standard := helperCreateNoteSync(t, s, "Standard Match", "shared filter phrase", nil)
-	recipe := helperCreateNoteRaw(t, s, `{"title":"Recipe Match","body":"shared filter phrase","type":"custom_type"}`)
-	helperSyncSearchIndex(t, s, recipe.ID)
+	// §3.24: note types are validated against the registry, so the second
+	// note uses a registered non-standard type ("task") for the filter.
+	taskNote := helperCreateNoteRaw(t, s, `{"title":"Task Match","body":"shared filter phrase","type":"task"}`)
+	helperSyncSearchIndex(t, s, taskNote.ID)
 
 	searchIDs := func(url string) []int64 {
 		t.Helper()
@@ -1115,8 +1117,8 @@ func TestSearchTypeFilter(t *testing.T) {
 
 	standardOnly := searchIDs("/notes/search?q=shared+filter+phrase&types=standard")
 	for _, id := range standardOnly {
-		if id == recipe.ID {
-			t.Fatalf("recipe note %d should be excluded from standard filter", recipe.ID)
+		if id == taskNote.ID {
+			t.Fatalf("task note %d should be excluded from standard filter", taskNote.ID)
 		}
 	}
 	foundStandard := false
@@ -1130,21 +1132,21 @@ func TestSearchTypeFilter(t *testing.T) {
 		t.Fatalf("standard note %d not found in standard-only results: %+v", standard.ID, standardOnly)
 	}
 
-	recipeOnly := searchIDs("/notes/search?q=shared+filter+phrase&types=custom_type")
-	for _, id := range recipeOnly {
+	taskOnly := searchIDs("/notes/search?q=shared+filter+phrase&types=task")
+	for _, id := range taskOnly {
 		if id == standard.ID {
-			t.Fatalf("standard note %d should be excluded from recipe filter", standard.ID)
+			t.Fatalf("standard note %d should be excluded from task filter", standard.ID)
 		}
 	}
-	foundRecipe := false
-	for _, id := range recipeOnly {
-		if id == recipe.ID {
-			foundRecipe = true
+	foundTask := false
+	for _, id := range taskOnly {
+		if id == taskNote.ID {
+			foundTask = true
 			break
 		}
 	}
-	if !foundRecipe {
-		t.Fatalf("recipe note %d not found in recipe-only results: %+v", recipe.ID, recipeOnly)
+	if !foundTask {
+		t.Fatalf("task note %d not found in task-only results: %+v", taskNote.ID, taskOnly)
 	}
 }
 

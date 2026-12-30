@@ -115,14 +115,31 @@ type DB struct {
 func (d *DB) VSSAvailable() bool { return d.vssAvailable }
 
 func Open(path string) (*DB, error) {
-	return openAndMigrate(path + "?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
+	// Create the database file with owner-only permissions BEFORE SQLite
+	// opens it: the file holds all notes, session tokens, and per-file media
+	// keys, and must not be readable by other local accounts (§3.6). SQLite
+	// sidecar files (-wal/-shm) inherit the main file's mode. The explicit
+	// Chmod additionally tightens files that already existed with a looser
+	// mode; a chmod failure is logged loudly but does not abort the boot
+	// (filesystems without POSIX modes would otherwise become unusable).
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	} else {
+		_ = f.Close()
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		log.Printf("SECURITY: cannot restrict database file mode on %s: %v", path, err)
+	}
+	// secure_delete=on overwrites deleted content with zeros (§3.23); the
+	// DSN parameter applies to every pooled connection.
+	return openAndMigrate(path + "?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_secure_delete=on")
 }
 
 // OpenInMemory opens a fresh SQLite database entirely in RAM.
 // This is significantly faster than opening on-disk databases.
 // The connection pool is pinned to 1 so all operations share the same in-memory database.
 func OpenInMemory() (*DB, error) {
-	d, err := openAndMigrate(":memory:?_foreign_keys=on")
+	d, err := openAndMigrate(":memory:?_foreign_keys=on&_secure_delete=on")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite in-memory: %w", err)
 	}

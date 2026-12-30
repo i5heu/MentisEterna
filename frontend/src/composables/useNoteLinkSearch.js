@@ -40,6 +40,18 @@ const LINK_HINT_DIGITS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
  */
 
 /**
+ * Escape a note title for splicing into a markdown link label. `]`, `[` and
+ * `\` would otherwise restructure the link (a title like `x](https://evil)`
+ * turns the inserted link into an attacker-chosen target), and newlines would
+ * break its shape.
+ */
+export function escapeMarkdownLinkText(title) {
+    return String(title ?? "")
+        .replace(/[\r\n]+/g, " ")
+        .replace(/([[\]\\])/g, "\\$1");
+}
+
+/**
  * Measures the caret position inside a textarea by mirroring its styles in
  * an off-DOM div. Returns coordinates relative to the textarea's origin,
  * adjusted for its current scroll.
@@ -718,7 +730,7 @@ export function useNoteLinkSearch({
         const position = context.getOffset();
         const textBefore = context.text.value.slice(0, position);
         const textAfter = context.text.value.slice(position);
-        const linkText = `[${note.title || "Untitled"}](/note/${note.id})`;
+        const linkText = `[${escapeMarkdownLinkText(note.title || "Untitled")}](/note/${note.id})`;
 
         let replaceStart = -1;
         if (linkSearchTriggerType.value === "wiki") {

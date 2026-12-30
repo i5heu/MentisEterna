@@ -221,8 +221,8 @@ func TestCovauthSecurityHeadersRecordAudioAndFilePaths(t *testing.T) {
 	r = httptest.NewRequest(http.MethodGet, "/static/app.js", nil)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if csp := w.Header().Get("Content-Security-Policy"); csp != appContentSecurityPolicy {
-		t.Fatalf("app path must get the app CSP, got %q", csp)
+	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'self'") || strings.Contains(csp, "ws: wss:") {
+		t.Fatalf("app path must get the scoped app CSP (no bare ws:/wss: schemes), got %q", csp)
 	}
 	if cc := w.Header().Get("Cache-Control"); cc != "" {
 		t.Fatalf("non-sensitive path must not be no-store, got %q", cc)

@@ -105,6 +105,15 @@ func (s *Server) handleAutoTags(w http.ResponseWriter, r *http.Request) {
 	if autoTags == nil {
 		autoTags = []string{}
 	}
+	if errors.Is(err, errPrivateNoteRemoteEndpoint) {
+		// The note is high_private and the configured auto-tag endpoint is
+		// remote: refuse honestly instead of sending the content out.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"auto_tags": autoTags,
+			"skipped":   "note is marked highly private and the configured LLM endpoint is remote",
+		})
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return

@@ -439,6 +439,6 @@ func (s *Server) routes() *http.ServeMux {
 // catch-all and the security middleware around the API router.
 func (s *Server) handler() http.Handler {
 	mux := s.routes()
-	mux.Handle("/", newSPAHandler("./FrontEndDist"))
+	mux.Handle("/", newSPAHandler("./FrontEndDist", s.appCSP()))
 	return s.withSecurityHeaders(s.requireTrustedRequest(mux))
 }

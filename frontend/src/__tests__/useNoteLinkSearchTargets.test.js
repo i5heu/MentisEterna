@@ -3,6 +3,7 @@ import { ref, shallowRef } from "vue";
 import {
     createMonacoLinkTarget,
     createTextareaLinkTarget,
+    escapeMarkdownLinkText,
 } from "../composables/useNoteLinkSearch.js";
 
 // The link-search targets adapt the two editable surfaces (Monaco body
@@ -142,5 +143,35 @@ describe("createMonacoLinkTarget", () => {
         });
         target.applyText("replaced", 9);
         expect(applyText).toHaveBeenCalledWith("replaced", 9);
+    });
+});
+
+describe("escapeMarkdownLinkText", () => {
+    it("leaves plain titles untouched", () => {
+        expect(escapeMarkdownLinkText("Shopping list")).toBe("Shopping list");
+    });
+
+    it("escapes brackets so a title cannot restructure the link", () => {
+        // A title like this would otherwise turn [x](https://evil)](/note/5)
+        // into a link to the attacker's target.
+        expect(escapeMarkdownLinkText("x](https://evil.example)")).toBe(
+            "x\\](https://evil.example)",
+        );
+        expect(escapeMarkdownLinkText("a[b]c")).toBe("a\\[b\\]c");
+    });
+
+    it("escapes backslashes", () => {
+        expect(escapeMarkdownLinkText("a\\]b")).toBe("a\\\\\\]b");
+    });
+
+    it("flattens newlines that would break the link shape", () => {
+        expect(escapeMarkdownLinkText("line one\nline two\r\nline three")).toBe(
+            "line one line two line three",
+        );
+    });
+
+    it("handles null/undefined titles", () => {
+        expect(escapeMarkdownLinkText(null)).toBe("");
+        expect(escapeMarkdownLinkText(undefined)).toBe("");
     });
 });

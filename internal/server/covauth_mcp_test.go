@@ -421,15 +421,19 @@ func TestCovauthMCPTaskActionWrongTypeAndMissing(t *testing.T) {
 		t.Fatalf("missing note: err = %T %v", err, err)
 	}
 
-	// A note of the wrong type is refused before any plugin dispatch.
+	// A note of the wrong type is refused before any plugin dispatch — with
+	// the SAME error as a missing note (L-7: no type/existence oracle).
 	res, err := s.db.Exec(`INSERT INTO notes (title, type) VALUES ('Plain', 'standard')`)
 	if err != nil {
 		t.Fatalf("insert standard note: %v", err)
 	}
 	standardID, _ := res.LastInsertId()
 	_, err = s.mcpTaskAction(context.Background(), standardID, "set_status", json.RawMessage(`{"status":"done"}`))
-	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "not task") {
-		t.Fatalf("wrong-type note: err = %T %v", err, err)
+	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("wrong-type note: err = %T %v, want uniform not-found", err, err)
+	}
+	if strings.Contains(err.Error(), "not task") || strings.Contains(err.Error(), "standard") {
+		t.Fatalf("wrong-type note: error discloses the type: %v", err)
 	}
 }
 

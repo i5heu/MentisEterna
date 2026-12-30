@@ -27,6 +27,14 @@ const chunkTempDirName = "mentis-chunked"
 const uploadSessionTTL = 12 * time.Hour
 const uploadLockStripes = 64
 const maxChunkedUploadChunks = 10000
+
+// maxChunkedUploadChunkSize caps a single declared chunk independently of
+// max_upload_bytes (see validateChunkedUploadDeclaration).
+const maxChunkedUploadChunkSize = 64 << 20
+
+// maxActiveChunkedUploadSessionsPerNote caps concurrently open upload
+// sessions per note (each can pin up to max_upload_bytes in temp storage).
+const maxActiveChunkedUploadSessionsPerNote = 32
 const uploadStatusFinishFailed = "finish_failed"
 const uploadStatusCancelled = "cancelled"
 
@@ -53,6 +61,14 @@ func validateChunkedUploadDeclaration(totalSize, chunkSize, totalChunks, maxByte
 	}
 	if totalSize > maxBytes || chunkSize > maxBytes {
 		return fmt.Errorf("%w: total_size and chunk_size must not exceed %d bytes", errChunkedUploadTooLarge, maxBytes)
+	}
+	// Absolute per-chunk cap independent of max_upload_bytes: each chunk POST
+	// buffers row.ChunkSize bytes in RAM, so a deployment with a multi-GB
+	// max_upload_bytes would otherwise allow a single multi-GB allocation per
+	// request. The frontend uses 1 MiB chunks; 64 MiB is far above any
+	// legitimate chunk.
+	if chunkSize > maxChunkedUploadChunkSize {
+		return fmt.Errorf("%w: chunk_size must not exceed %d bytes", errChunkedUploadTooLarge, maxChunkedUploadChunkSize)
 	}
 	if totalChunks > maxChunkedUploadChunks {
 		return fmt.Errorf("%w: total_chunks exceeds %d", errInvalidChunkedUploadDeclaration, maxChunkedUploadChunks)
@@ -212,8 +228,17 @@ func (s *Server) handleChunkedStart(w http.ResponseWriter, r *http.Request, note
 		Inline           bool   `json:"inline"`
 		PlaceholderToken string `json:"placeholder_token,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
+	// Body cap: this endpoint previously decoded with a raw json.Decoder —
+	// the only JSON endpoint without http.MaxBytesReader — so a single
+	// authenticated request with a multi-GB string field OOM-killed the
+	// process (live-proven at +1.16 GB for a 500 MB body).
+	if !s.decodeJSONBody(w, r, &req) {
+		return
+	}
+	// Field-length caps: oversized declarations were persisted and replayed
+	// in every pending/status poll.
+	if len(req.Filename) > 255 || len(req.MimeType) > 128 || len(req.FileSHA256) > 64 || len(req.PlaceholderToken) > 128 {
+		http.Error(w, "filename, mime_type, file_sha256 or placeholder_token too long", http.StatusBadRequest)
 		return
 	}
 	if req.Filename == "" {
@@ -280,6 +305,24 @@ func (s *Server) handleChunkedStart(w http.ResponseWriter, r *http.Request, note
 			writeJSON(w, http.StatusOK, buildChunkedStartResponse(existing))
 			return
 		}
+	}
+
+	// Concurrency cap: each open session can pin up to max_upload_bytes in
+	// os.TempDir plus a DB row, and the janitor only collects EXPIRED rows —
+	// without a cap, hundreds of sessions pin hundreds of GB in minutes.
+	// The per-note start lock held above makes the count-then-insert atomic
+	// against other starts for the same note.
+	var activeSessions int
+	if err := s.db.QueryRowContext(r.Context(), `
+		SELECT COUNT(*) FROM upload_sessions
+		WHERE note_id = ? AND status IN ('', 'uploading', 'finish_failed')
+		  AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')`, noteID).Scan(&activeSessions); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if activeSessions >= maxActiveChunkedUploadSessionsPerNote {
+		http.Error(w, "too many active upload sessions for this note", http.StatusTooManyRequests)
+		return
 	}
 
 	uploadID := uuid.New().String()
@@ -448,11 +491,31 @@ func (s *Server) handleChunkedChunk(w http.ResponseWriter, r *http.Request, note
 		http.Error(w, errChunkedUploadFinishRetryable.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	// Terminal-state guard: chunk POSTs are only accepted while the session
+	// is still collecting chunks ("" / uploading, plus the legacy
+	// finish_failed retry without a durable file identity handled above).
+	// Previously done/failed/processing/assembling/verifying sessions accepted
+	// chunks — recreating deleted chunk directories and renewing expires_at,
+	// which pinned disk forever (live-proven).
+	if row.Status != "" && row.Status != "uploading" && row.Status != uploadStatusFinishFailed {
+		http.Error(w, "upload session is not accepting chunks (status: "+row.Status+")", http.StatusConflict)
+		return
+	}
 
-	// Parse chunk index from the query string or form value — this does not
-	// require reading the multipart body, so we can short-circuit early for
-	// chunks that are already done.
-	indexStr := r.FormValue("index")
+	// Install the body limit BEFORE any form parsing: r.FormValue triggers
+	// ParseMultipartForm, which reads the ENTIRE body (RAM + temp-disk spill)
+	// — a limit installed afterwards governs nothing (live-proven: a 200 MB
+	// multipart body was fully read before the 413 answer).
+	s.setLongWriteDeadline(w)
+	limitUploadBody(w, r, row.ChunkSize+1<<20) // allow ~1MB overhead for multipart framing
+
+	// Parse chunk index from the query string or form value (the form parse
+	// is now bounded by the limit installed above), so we can short-circuit
+	// early for chunks that are already done.
+	indexStr := r.URL.Query().Get("index")
+	if indexStr == "" {
+		indexStr = r.FormValue("index")
+	}
 	chunkIndex, err := strconv.Atoi(indexStr)
 	if err != nil || chunkIndex < 0 || chunkIndex >= row.TotalChunks {
 		http.Error(w, "invalid or out-of-range chunk index", http.StatusBadRequest)
@@ -487,11 +550,8 @@ func (s *Server) handleChunkedChunk(w http.ResponseWriter, r *http.Request, note
 		}
 	}
 
-	// Read multipart form.
-	// The chunk body is limited to chunk_size + some overhead.
-	s.setLongWriteDeadline(w)
-	limitUploadBody(w, r, row.ChunkSize+1<<20) // allow ~1MB overhead for multipart framing
-
+	// Read multipart form (the body limit was installed above, before any
+	// form parsing).
 	chunkReader, _, err := r.FormFile("chunk")
 	if err != nil {
 		http.Error(w, "missing chunk in form field 'chunk'", http.StatusBadRequest)
@@ -922,9 +982,9 @@ func (s *Server) finalizeChunkedUploadSessionContext(ctx context.Context, noteID
 	markdown := ""
 	if row.Inline {
 		if media.AllowsInline(rec.MimeType) && (media.IsImage(rec.MimeType) || media.IsVideo(rec.MimeType) || media.IsAudio(rec.MimeType)) {
-			markdown = fmt.Sprintf("![%s](%s)", rec.Filename, url)
+			markdown = renderResolvedUploadMarkdown(rec.Filename, rec.Filename, url, true)
 		} else {
-			markdown = fmt.Sprintf("[%s](%s)", rec.Filename, url)
+			markdown = renderResolvedUploadMarkdown(rec.Filename, rec.Filename, url, false)
 		}
 		resp["markdown"] = markdown
 	}
@@ -1155,9 +1215,9 @@ func (s *Server) reconstructChunkedFinishResult(ctx context.Context, row *upload
 	}
 	resp := map[string]interface{}{"file": nf, "results": []media.ReplicaResult{}}
 	if row.Inline {
-		markdown := fmt.Sprintf("[%s](%s)", filename, url)
+		markdown := renderResolvedUploadMarkdown(filename, filename, url, false)
 		if media.AllowsInline(mime) && (media.IsImage(mime) || media.IsVideo(mime) || media.IsAudio(mime)) {
-			markdown = fmt.Sprintf("![%s](%s)", filename, url)
+			markdown = renderResolvedUploadMarkdown(filename, filename, url, true)
 		}
 		resp["markdown"] = markdown
 	}

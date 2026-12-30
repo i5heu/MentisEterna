@@ -6,18 +6,23 @@ Works on a non-empty database — does not delete existing data and uses unique
 titles (timestamped) to avoid collisions.
 
 Usage:
-    python3 test_search.py [--base-url http://localhost:8080] [--db mentis.db]
+    python3 test_search.py [--base-url http://localhost:8080] [--password SECRET]
 
 Requirements:
     - MentisEterna server must be running
     - Python 3.6+ (stdlib only)
+
+The admin password is supplied via --password, the MENTIS_PASSWORD environment
+variable, or an interactive prompt. This script never modifies the database
+directly (an earlier version reset the admin password to a committed value via
+SQL — that credential-reset hazard has been removed).
 """
 
 import argparse
-import hashlib
+import getpass
 import http.client
 import json
-import sqlite3
+import os
 import sys
 import time
 import urllib.error
@@ -173,43 +178,17 @@ def fail(text: str):
     print("  \u2716 FAIL: %s" % text)
 
 
-def ensure_admin_password(db_path: str, password: str = "testpass123"):
-    """Reset admin password to a known value via direct DB access.
-    Works on non-empty databases — does not delete any data."""
-    try:
-        conn = sqlite3.connect(db_path)
-        cur = conn.execute("SELECT password_hash FROM auth WHERE username = 'admin'")
-        row = cur.fetchone()
-        conn.close()
+def resolve_admin_password(args):
+    """Obtain the admin password from the operator — never from the DB.
 
-        if row is None:
-            print("No admin user in DB yet.")
-            print(
-                "Start the server once so it creates the admin user, then re-run this script."
-            )
-            sys.exit(1)
-
-        print("Admin user exists (hash prefix: %s...)" % row[0][:16])
-    except Exception as e:
-        print("Cannot read DB: %s" % e)
-        sys.exit(1)
-
-    new_hash = hashlib.sha512(password.encode()).hexdigest()
-
-    try:
-        conn = sqlite3.connect(db_path)
-        conn.execute(
-            "UPDATE auth SET password_hash = ? WHERE username = 'admin'",
-            (new_hash,),
-        )
-        conn.commit()
-        conn.close()
-        print("Reset admin password to '%s'." % password)
-    except Exception as e:
-        print("Cannot reset password: %s" % e)
-        sys.exit(1)
-
-    return password
+    Priority: --password flag, MENTIS_PASSWORD env var, interactive prompt.
+    """
+    if args.password:
+        return args.password
+    env_pw = os.environ.get("MENTIS_PASSWORD")
+    if env_pw:
+        return env_pw
+    return getpass.getpass("Admin password: ")
 
 
 # ── Test data builder --------------------------------------------------------
@@ -704,13 +683,17 @@ def main():
     parser.add_argument(
         "--base-url", default="http://localhost:8080", help="Server base URL"
     )
-    parser.add_argument("--db", default="mentis.db", help="Path to the SQLite database")
+    parser.add_argument(
+        "--password",
+        default=None,
+        help="Admin password (alternatively: MENTIS_PASSWORD env var or prompt)",
+    )
     args = parser.parse_args()
 
-    # ── Step 1: Login (reset admin password to known value) ──
+    # ── Step 1: Login ──
     banner("Step 1: Login")
     c = MentisClient(args.base_url)
-    pw = ensure_admin_password(args.db)
+    pw = resolve_admin_password(args)
     try:
         c.login("admin", pw)
         ok("Logged in successfully")

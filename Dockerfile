@@ -39,7 +39,8 @@ RUN apt-get update \
         ca-certificates \
         sqlite3 \
         ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin mentis
 
 COPY --from=go-builder /out/mentis-server /app/mentis-server
 COPY --from=go-builder /src/FrontEndDist /app/FrontEndDist
@@ -48,6 +49,12 @@ COPY --from=go-builder /src/lib /app/lib
 COPY config.container.toml /app/config.toml
 # Overridable copy of the fully-documented template for reference.
 COPY config.default.toml /app/config.default.toml
+
+# The server runs as an unprivileged user; /data holds the database and media
+# cache. Bind-mounts must be writable by uid 10001 (see compose.yaml).
+RUN mkdir -p /data && chown -R mentis:mentis /app /data
+
+USER mentis
 
 EXPOSE 8080
 VOLUME ["/data"]

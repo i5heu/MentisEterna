@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/i5heu/MentisEterna/internal/notebody"
 	"github.com/i5heu/MentisEterna/pkg/notetype"
@@ -367,6 +368,7 @@ func actionGetItem(db *sql.DB, noteID int64, params json.RawMessage) (any, error
 	// Legacy rows may predate the persist-time guard: only an http(s) URL
 	// may reach the UI (the modal binds :href verbatim).
 	it.URL = safeURL(it.URL)
+	it.FeedName = clipFeedName(it.FeedName) // legacy rows may predate the name cap
 	it.Tags = parseTagsJSON(tagsJSON)
 	it.Penalty = json.RawMessage(penaltyJSON)
 	it.Banned = banned != 0
@@ -502,6 +504,44 @@ func savedNoteTitle(it *itemForSave) string {
 	return it.Title
 }
 
+// capBytesRuneSafe truncates s to at most maxBytes bytes without cutting a
+// multi-byte rune — a plain byte-slice can persist invalid UTF-8 into the
+// notes/updates tables.
+func capBytesRuneSafe(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	s = s[:maxBytes]
+	for !utf8.ValidString(s) {
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
+	}
+	return s
+}
+
+// markdownText sanitizes feed-controlled text for embedding in generated
+// markdown: newlines are flattened (a feed title must not inject document
+// structure into the saved note) and label metacharacters are escaped.
+func markdownText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `[`, `\[`)
+	s = strings.ReplaceAll(s, `]`, `\]`)
+	return s
+}
+
+// markdownLinkURL renders a feed-controlled URL as a markdown link
+// destination: the angle-bracket form (which permits spaces and parentheses)
+// with angle brackets percent-encoded so the destination cannot break out and
+// splice attacker-controlled markdown after the link.
+func markdownLinkURL(u string) string {
+	u = strings.ReplaceAll(u, "<", "%3C")
+	u = strings.ReplaceAll(u, ">", "%3E")
+	return "<" + u + ">"
+}
+
 // saveAsNoteBody renders the article as markdown for the created note. The
 // heading is the generated factual headline when present (the original feed
 // title is kept as a meta line so provenance is never lost).
@@ -516,27 +556,27 @@ func saveAsNoteBody(it *itemForSave) string {
 	}
 
 	title := savedNoteTitle(it)
-	fmt.Fprintf(&b, "# %s\n\n", title)
+	fmt.Fprintf(&b, "# %s\n\n", markdownText(title))
 	if it.URL != "" {
-		fmt.Fprintf(&b, "[Open original](%s)\n\n", it.URL)
+		fmt.Fprintf(&b, "[Open original](%s)\n\n", markdownLinkURL(it.URL))
 	}
 	meta := make([]string, 0, 5)
 	if title != it.Title && it.Title != "" {
-		meta = append(meta, fmt.Sprintf("**Original title:** %s", it.Title))
+		meta = append(meta, fmt.Sprintf("**Original title:** %s", markdownText(it.Title)))
 	}
 	if it.FeedName != "" {
-		meta = append(meta, fmt.Sprintf("**Feed:** %s", it.FeedName))
+		meta = append(meta, fmt.Sprintf("**Feed:** %s", markdownText(it.FeedName)))
 	}
 	if it.Author != "" {
-		meta = append(meta, fmt.Sprintf("**Author:** %s", it.Author))
+		meta = append(meta, fmt.Sprintf("**Author:** %s", markdownText(it.Author)))
 	}
 	if it.PublishedAt != "" {
-		meta = append(meta, fmt.Sprintf("**Published:** %s", it.PublishedAt))
+		meta = append(meta, fmt.Sprintf("**Published:** %s", markdownText(it.PublishedAt)))
 	}
 	if it.Category != "" && it.Quality > 0 {
-		meta = append(meta, fmt.Sprintf("**Classification:** %s (quality %d/10)", it.Category, it.Quality))
+		meta = append(meta, fmt.Sprintf("**Classification:** %s (quality %d/10)", markdownText(it.Category), it.Quality))
 	} else if it.Category != "" {
-		meta = append(meta, fmt.Sprintf("**Classification:** %s", it.Category))
+		meta = append(meta, fmt.Sprintf("**Classification:** %s", markdownText(it.Category)))
 	}
 	if it.Evaluated {
 		meta = append(meta, fmt.Sprintf("**Evaluation:** significance %.2f · negativity %.2f · personal relevance %.2f",
@@ -605,9 +645,9 @@ func (p *Plugin) actionSaveAsNote(ctx context.Context, db *sql.DB, noteID int64,
 	}
 
 	body := saveAsNoteBody(it)
-	if len(body) > defaultFeedLength {
-		body = body[:defaultFeedLength]
-	}
+	// Rune-safe byte cap: a plain byte-slice can cut mid-rune and persist
+	// invalid UTF-8 into updates.body.
+	body = capBytesRuneSafe(body, defaultFeedLength)
 	// The note's title is the summarizer's factual headline when one is
 	// stored (the anti-clickbait rewrite travels with the saved article);
 	// the original feed title survives in the body's meta lines.
@@ -615,10 +655,11 @@ func (p *Plugin) actionSaveAsNote(ctx context.Context, db *sql.DB, noteID int64,
 	if title == "" {
 		title = "RSS article"
 	}
-	if len(title) > 300 {
-		title = title[:300] + "…"
+	// Rune-safe cap: guard on the rune count (a byte-length guard panics on
+	// multi-byte titles and a byte-slice cuts mid-rune).
+	if r := []rune(title); len(r) > 300 {
+		title = string(r[:300]) + "…"
 	}
-
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("rss: begin save-as-note tx: %w", err)

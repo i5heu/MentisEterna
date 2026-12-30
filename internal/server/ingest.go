@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -22,6 +23,53 @@ import (
 	internaltags "github.com/i5heu/MentisEterna/internal/tags"
 )
 
+const (
+	// ingestThrottleFreeFailures is the number of wrong ingest-token attempts
+	// tolerated per client IP before exponential backoff kicks in.
+	ingestThrottleFreeFailures = 5
+	// ingestThrottleMaxDelay caps the block window per client IP.
+	ingestThrottleMaxDelay = 60 * time.Second
+)
+
+// ingestTokenEqual compares a provided ingest token against the configured
+// one in constant time WITHOUT leaking the secret's length: both sides are
+// hashed to fixed-size digests first, because subtle.ConstantTimeCompare
+// returns immediately on a length mismatch (§3.8).
+func ingestTokenEqual(provided, configured string) bool {
+	if configured == "" {
+		return false
+	}
+	providedSum := sha256.Sum256([]byte(provided))
+	configuredSum := sha256.Sum256([]byte(configured))
+	return subtle.ConstantTimeCompare(providedSum[:], configuredSum[:]) == 1
+}
+
+// authorizeIngest enforces the ingest bearer token with per-IP throttling
+// and the length-hiding constant-time compare. It writes the error response
+// itself and returns false when the request is not authorized. Callers check
+// s.ingestToken != "" (the 503 "not configured" case) before calling.
+func (s *Server) authorizeIngest(w http.ResponseWriter, r *http.Request) bool {
+	ip := clientIPFromRequest(r)
+	if s.ingestThrottle != nil {
+		if wait, ok := s.ingestThrottle.allow(ip); !ok {
+			w.Header().Set("Retry-After", formatRetryAfter(wait))
+			http.Error(w, "too many attempts", http.StatusTooManyRequests)
+			return false
+		}
+	}
+	if !ingestTokenEqual(extractBearerToken(r), s.ingestToken) {
+		if s.ingestThrottle != nil {
+			s.ingestThrottle.recordFailure(ip)
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	if s.ingestThrottle != nil {
+		s.ingestThrottle.recordSuccess(ip)
+	}
+	return true
+}
+
 // handleAudioIngest accepts an audio file upload over HTTP, creates a standard
 // note, attaches the file, and queues a background job that runs the STT
 // pipeline and appends the transcript to the note body. It is secured by a
@@ -33,9 +81,7 @@ func (s *Server) handleAudioIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	provided := extractBearerToken(r)
-	if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(s.ingestToken)) != 1 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if !s.authorizeIngest(w, r) {
 		return
 	}
 
@@ -200,9 +246,7 @@ func (s *Server) handleHandwrittenIngest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	provided := extractBearerToken(r)
-	if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(s.ingestToken)) != 1 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if !s.authorizeIngest(w, r) {
 		return
 	}
 

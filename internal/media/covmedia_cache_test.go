@@ -14,9 +14,27 @@ import (
 
 func TestCovmediaCachePathFor(t *testing.T) {
 	c := Cache{Root: "/root"}
-	want := filepath.Join("/root", "42-abc123.enc")
-	if got := c.PathFor(42, "abc123"); got != want {
+	const hash = "6ca13d52ca70c883e0f0bb101e425a89e8624de51db2d2392593af6a84118090"
+	want := filepath.Join("/root", "42-"+hash+".enc")
+	if got := c.PathFor(42, hash); got != want {
 		t.Errorf("PathFor = %q, want %q", got, want)
+	}
+}
+
+// Regression (security L-10): the ciphertext hash comes from a DB column, so
+// a hostile/restored database could store "../../..." and escape the cache
+// root on read/delete. Non-conforming values must be neutralized.
+func TestCovmediaCachePathForNeutralizesTraversal(t *testing.T) {
+	root := t.TempDir()
+	c := Cache{Root: root}
+	for _, evil := range []string{"../../etc/passwd", "..\\..\\x", "/abs/path", "abc123", ""} {
+		got := c.PathFor(7, evil)
+		if !strings.HasPrefix(got, root+string(os.PathSeparator)) {
+			t.Errorf("PathFor(7, %q) = %q escapes the cache root", evil, got)
+		}
+		if strings.Contains(got, "..") {
+			t.Errorf("PathFor(7, %q) = %q still contains traversal segments", evil, got)
+		}
 	}
 }
 

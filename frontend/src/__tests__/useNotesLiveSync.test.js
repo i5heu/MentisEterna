@@ -33,6 +33,7 @@ function setup() {
         threadEditNoteID,
         threadEditBody: ref(""),
         threadEditActive: computed(() => threadEditNoteID.value !== null),
+        threadDirty: ref(false),
         threadSaving: ref(false),
         isEditing: ref(false),
         editBody: ref(""),
@@ -149,5 +150,71 @@ describe("useNotesLiveSync thread inline editing", () => {
         expect(h.sendLiveMessage).not.toHaveBeenCalledWith(
             expect.objectContaining({ type: "edit.body" }),
         );
+    });
+});
+
+describe("useNotesLiveSync remote-frame data-loss guard", () => {
+    it("never overwrites a locally-dirty main-editor draft with a remote frame", async () => {
+        const h = setup();
+        h.isEditing.value = true;
+        h.editBody.value = "my unsaved draft";
+        h.dirty.value = true;
+        await nextTick();
+
+        mockHandlers.editBody({ note_id: 1, body: "remote typing", device_id: "other-device" });
+        expect(h.editBody.value).toBe("my unsaved draft");
+        expect(h.dirty.value).toBe(true);
+    });
+
+    it("applies remote frames to a clean editor and keeps applying across frames", async () => {
+        const h = setup();
+        h.isEditing.value = true;
+        h.editBody.value = "saved body";
+        h.dirty.value = false;
+        await nextTick();
+
+        mockHandlers.editBody({ note_id: 1, body: "remote part 1", device_id: "other-device" });
+        expect(h.editBody.value).toBe("remote part 1");
+        // The first remote frame marked the draft dirty; the second frame
+        // must still apply because the content is remote-sourced.
+        expect(h.dirty.value).toBe(true);
+        mockHandlers.editBody({ note_id: 1, body: "remote part 1 plus", device_id: "other-device" });
+        expect(h.editBody.value).toBe("remote part 1 plus");
+    });
+
+    it("ignores remote body frames while not editing", async () => {
+        const h = setup();
+        h.isEditing.value = false;
+        h.editBody.value = "viewed body";
+        await nextTick();
+
+        mockHandlers.editBody({ note_id: 1, body: "remote typing", device_id: "other-device" });
+        expect(h.editBody.value).toBe("viewed body");
+        expect(h.dirty.value).toBe(false);
+    });
+
+    it("never overwrites a locally-dirty thread draft with a remote frame", async () => {
+        const h = setup();
+        h.threadEditNoteID.value = 2;
+        h.threadEditBody.value = "my thread draft";
+        h.threadDirty.value = true;
+        await nextTick();
+
+        mockHandlers.editBody({ note_id: 2, body: "remote thread typing", device_id: "other-device" });
+        expect(h.threadEditBody.value).toBe("my thread draft");
+    });
+
+    it("keeps applying remote thread frames to remote-sourced content", async () => {
+        const h = setup();
+        h.threadEditNoteID.value = 2;
+        h.threadEditBody.value = "";
+        h.threadDirty.value = false;
+        await nextTick();
+
+        mockHandlers.editBody({ note_id: 2, body: "remote one", device_id: "other-device" });
+        expect(h.threadEditBody.value).toBe("remote one");
+        h.threadDirty.value = true; // remote content differs from the original
+        mockHandlers.editBody({ note_id: 2, body: "remote one two", device_id: "other-device" });
+        expect(h.threadEditBody.value).toBe("remote one two");
     });
 });

@@ -423,6 +423,21 @@ func applyBatchResults(db *sql.DB, row batchJobRow, results []llm.BatchResult) i
 	return 0
 }
 
+// batchItemInNote reports whether itemID belongs to a feed of noteID. The
+// batch provider controls custom_id, so every apply-path write is scoped to
+// the job's own reader note: a hostile or compromised provider must not be
+// able to write classification, summary, or error text into another
+// reader's items.
+func batchItemInNote(db *sql.DB, noteID, itemID int64) bool {
+	var n int
+	err := db.QueryRow(
+		`SELECT COUNT(*) FROM ct_rss_items i
+		 JOIN ct_rss_feeds f ON f.id = i.feed_id
+		 WHERE i.id = ? AND f.note_id = ?`, itemID, noteID,
+	).Scan(&n)
+	return err == nil && n > 0
+}
+
 func applyClassifyBatchResults(db *sql.DB, row batchJobRow, results []llm.BatchResult) int {
 	scoring := classificationScoring(db, row.NoteID)
 	applied := 0
@@ -430,6 +445,9 @@ func applyClassifyBatchResults(db *sql.DB, row batchJobRow, results []llm.BatchR
 		itemID, err := strconv.ParseInt(r.CustomID, 10, 64)
 		if err != nil {
 			continue // not one of ours (should not happen) — ignore
+		}
+		if !batchItemInNote(db, row.NoteID, itemID) {
+			continue // provider-controlled id outside the job's note
 		}
 		if r.Err != "" {
 			setBatchItemError(db, batchKindClassify, itemID, r.Err)
@@ -459,6 +477,9 @@ func applySummarizeBatchResults(db *sql.DB, row batchJobRow, results []llm.Batch
 		itemID, err := strconv.ParseInt(r.CustomID, 10, 64)
 		if err != nil {
 			continue
+		}
+		if !batchItemInNote(db, row.NoteID, itemID) {
+			continue // provider-controlled id outside the job's note
 		}
 		if r.Err != "" {
 			setBatchItemError(db, batchKindSummarize, itemID, r.Err)

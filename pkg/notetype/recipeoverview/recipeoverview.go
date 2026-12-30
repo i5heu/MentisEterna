@@ -143,7 +143,37 @@ func extractFirstMarkdownImageURL(body string) string {
 	if idx := strings.IndexAny(url, " \t\n"); idx >= 0 {
 		url = url[:idx]
 	}
-	return strings.Trim(url, "<>")
+	url = strings.Trim(url, "<>")
+	// The value is bound to <img :src> in the overview: only absolute
+	// http(s) URLs and the app's own /file/<note>/<id> attachment paths may
+	// pass — javascript:/data:/protocol-relative/arbitrary-relative
+	// references are dropped. The client re-checks at the render boundary
+	// (safeThumbnailSrc).
+	if !isThumbnailURL(url) {
+		return ""
+	}
+	return url
+}
+
+var thumbnailFilePathPattern = regexp.MustCompile(`^/file/\d+/\d+$`)
+
+// isThumbnailURL reports whether u is a bindable thumbnail URL: an absolute
+// http(s) URL or a same-origin /file/<note>/<id> attachment path, free of
+// control characters and length-capped.
+func isThumbnailURL(u string) bool {
+	if len(u) == 0 || len(u) > 2048 {
+		return false
+	}
+	for _, r := range u {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	lower := strings.ToLower(u)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return true
+	}
+	return thumbnailFilePathPattern.MatchString(u)
 }
 
 func (p *RecipeOverviewPlugin) CronJobs() []notetype.CronJob {
@@ -397,14 +427,14 @@ func (p *RecipeOverviewPlugin) HandleAction(ctx context.Context, db *sql.DB, use
 	case "generate_grocery_list":
 		return generateGroceryList(db, noteID, params)
 	case "delete_grocery_list":
-		return deleteGroceryList(db, params)
+		return deleteGroceryList(db, noteID, params)
 	case "list_grocery_lists":
 		return listGroceryLists(db, noteID)
 	case "print_grocery_list":
 		if db == nil {
 			return nil, fmt.Errorf("no database available")
 		}
-		return printGroceryListAction(db, params)
+		return printGroceryListAction(db, noteID, params)
 	case "update_grocery_list":
 		if db == nil {
 			return nil, fmt.Errorf("no database available")

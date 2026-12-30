@@ -6,13 +6,20 @@ services:
         container_name: mentisetterna
         restart: unless-stopped
         ports:
-            - "${MENTIS_HTTP_PORT:-8080}:8080"
+            # Localhost-only by default: the app is single-user with password
+            # auth, and an unspecified bind exposes it to the LAN. Set
+            # MENTIS_HTTP_BIND=0.0.0.0 (and configure public_base_url + TLS)
+            # only when remote access is intended.
+            - "${MENTIS_HTTP_BIND:-127.0.0.1}:${MENTIS_HTTP_PORT:-8080}:8080"
         environment:
             # Secrets only — all non-secret config lives in config.toml.
             BACKUP_ENCRYPTION_KEY: "${BACKUP_ENCRYPTION_KEY:-}"
             MEDIA_S3_PRIMARY_ACCESS_KEY_ID: "${MEDIA_S3_PRIMARY_ACCESS_KEY_ID:-}"
             MEDIA_S3_PRIMARY_SECRET_ACCESS_KEY: "${MEDIA_S3_PRIMARY_SECRET_ACCESS_KEY:-}"
         volumes:
+            # The container runs as uid 10001 (unprivileged "mentis" user).
+            # The host directory must be writable by that uid:
+            #   mkdir -p mentis-data && sudo chown -R 10001:10001 mentis-data
             - ./mentis-data:/data
             # Optional override of the baked /app/config.toml (config.container.toml
             # defaults; see comment below). Create config.toml first by copying

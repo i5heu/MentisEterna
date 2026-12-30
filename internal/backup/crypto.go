@@ -115,12 +115,16 @@ func GenerateKey() (string, error) {
 //
 // Version 1 ends at EOF. Version 2, written for all new backups, ends with an
 // authenticated zero-length final marker binding the chunk count; decryption
-// rejects a missing marker and trailing bytes. Nonempty version 1 objects stay
-// readable for backward compatibility; ambiguous header-only v1 payloads are
-// rejected because real backups are never empty. The base nonce is part of the object (self-contained,
-// unlike media's container whose nonce lives in the DB), and each chunk's nonce
-// is the base nonce with the chunk index XOR-ed into its last 8 bytes. Memory
-// use is bounded by a fixed number of chunk buffers, independent of backup size.
+// rejects a missing marker and trailing bytes. Version 1 objects stay readable
+// for backward compatibility ONLY when they consist of a single chunk: v1 has
+// no final marker, so a multi-chunk v1 object is indistinguishable from its
+// own truncation and every strict prefix ending on a chunk boundary would
+// restore "successfully" with the tail silently gone. Ambiguous header-only
+// v1 payloads are rejected because real backups are never empty. The base
+// nonce is part of the object (self-contained, unlike media's container whose
+// nonce lives in the DB), and each chunk's nonce is the base nonce with the
+// chunk index XOR-ed into its last 8 bytes. Memory use is bounded by a fixed
+// number of chunk buffers, independent of backup size.
 
 const (
 	streamMagic          = "MEB1"
@@ -130,6 +134,13 @@ const (
 
 	streamChunkLabel = "mentis-eterna-backup-stream-chunk"
 	streamFinalLabel = "mentis-eterna-backup-stream-final-v2"
+
+	// maxLegacyOneShotBytes bounds the in-memory read of the legacy one-shot
+	// format, whose single authentication tag covers the whole object and
+	// therefore requires the complete ciphertext in RAM. Current backups use
+	// the chunked streaming format; this cap only guards legacy restores
+	// against unbounded allocation.
+	maxLegacyOneShotBytes = 512 << 20
 )
 
 // EncryptToWriterStream encrypts src into dst using the chunked streaming
@@ -270,11 +281,10 @@ func DecryptToPath(ctx context.Context, src io.Reader, key []byte, dstPath strin
 			return err
 		}
 	} else {
-		data, err := io.ReadAll(&contextReader{ctx: ctx, reader: io.MultiReader(bytes.NewReader(head), src)})
+		// The legacy one-shot tag covers the whole object, so the complete
+		// ciphertext must be read before authentication.
+		data, err := readLegacyOneShot(ctx, io.MultiReader(bytes.NewReader(head), src), maxLegacyOneShotBytes)
 		if err != nil {
-			return fmt.Errorf("read legacy backup: %w", err)
-		}
-		if err := ctx.Err(); err != nil {
 			return err
 		}
 		plaintext, err := Decrypt(data, key)
@@ -297,10 +307,30 @@ func DecryptToPath(ctx context.Context, src io.Reader, key []byte, dstPath strin
 	return nil
 }
 
+// readLegacyOneShot reads a legacy one-shot backup object in full, bounded by
+// limit: the format's single authentication tag covers the whole object, so
+// the complete ciphertext must be in memory before it can be verified. The
+// bound prevents a hostile or corrupt object from forcing an unbounded
+// allocation during a legacy restore.
+func readLegacyOneShot(ctx context.Context, src io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(&contextReader{ctx: ctx, reader: io.LimitReader(src, limit+1)})
+	if err != nil {
+		return nil, fmt.Errorf("read legacy backup: %w", err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("legacy one-shot backup exceeds size limit %d bytes", limit)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // decryptStreamToWriter reads the chunked streaming format and writes the
 // plaintext to dst. Chunks are authenticated before being written; version 2
-// also verifies the final chunk-count marker and rejects trailing data. ctx is
-// checked before each chunk.
+// also verifies the final chunk-count marker and rejects trailing data, while
+// version 1 is accepted only as a single chunk (multi-chunk v1 truncation is
+// undetectable). ctx is checked before each chunk.
 func decryptStreamToWriter(ctx context.Context, src io.Reader, key []byte, dst io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -346,14 +376,23 @@ func decryptStreamToWriter(ctx context.Context, src io.Reader, key []byte, dst i
 					// are never empty, so reject this ambiguous legacy shape.
 					return fmt.Errorf("empty version 1 stream: %w", io.ErrUnexpectedEOF)
 				}
-				// Nonempty version 1 objects had no final marker; retain their
-				// historical EOF behavior for backward-compatible restores.
+				// A single-chunk version 1 object is complete at EOF; retain
+				// its historical behavior for backward-compatible restores.
 				return nil
 			}
 			return fmt.Errorf("read final marker after chunk %d: %w", chunkIdx, io.ErrUnexpectedEOF)
 		}
 		if err != nil {
 			return fmt.Errorf("read chunk %d len: %w", chunkIdx, err)
+		}
+		if version == streamVersion1 && chunkIdx > 0 {
+			// Version 1 has no final chunk-count marker, so a multi-chunk v1
+			// object cannot be distinguished from its own truncation: every
+			// strict prefix ending on a chunk boundary would restore
+			// "successfully" with the tail silently gone. Accept single-chunk
+			// v1 objects only; larger legacy payloads must be re-encrypted in
+			// the current format before they can be restored.
+			return fmt.Errorf("multi-chunk version 1 stream refused after chunk %d: truncation is undetectable without a final marker", chunkIdx)
 		}
 		if err := ctx.Err(); err != nil {
 			return err

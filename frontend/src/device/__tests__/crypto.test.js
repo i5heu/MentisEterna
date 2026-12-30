@@ -107,12 +107,29 @@ describe("device ECDH + AES-GCM primitives", () => {
         expect(
             await verifyPayload(a.publicKeyJwk, request, "AAAA"),
         ).toBe(false);
+        // Security (L-7): kind, request_id and accepted ARE part of the
+        // signed identity — a captured request signature must not replay as
+        // a forged response (cross-ceremony replay).
         expect(
             await verifyPayload(
                 a.publicKeyJwk,
                 { ...request, kind: "pair.response" },
                 sig,
             ),
-        ).toBe(true); // kind/request_id are not part of the signed identity
+        ).toBe(false);
+        expect(
+            await verifyPayload(
+                a.publicKeyJwk,
+                { ...request, request_id: "another-ceremony" },
+                sig,
+            ),
+        ).toBe(false);
+        expect(
+            await verifyPayload(
+                a.publicKeyJwk,
+                { ...request, kind: "pair.response", accepted: true },
+                sig,
+            ),
+        ).toBe(false);
     });
 });

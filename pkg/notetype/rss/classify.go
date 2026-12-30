@@ -310,7 +310,7 @@ func classifyUserMessage(title, feedName, url, content string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Article title: %s\n", title)
 	if feedName != "" {
-		fmt.Fprintf(&b, "Feed: %s\n", feedName)
+		fmt.Fprintf(&b, "Feed: %s\n", clipFeedName(feedName))
 	}
 	if url != "" {
 		fmt.Fprintf(&b, "URL: %s\n", url)

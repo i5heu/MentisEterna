@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/i5heu/MentisEterna/internal/llm"
 )
 
 const (
@@ -56,16 +58,23 @@ func newFetchClient() *http.Client {
 			if ip == nil {
 				return fmt.Errorf("rss: refuse dial to %s: unparseable address", address)
 			}
-			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-				ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-				return fmt.Errorf("rss: refuse dial to private address %s (SSRF guard)", ip)
+			// Unified with the LLM guard (llm.IsPublicIP): also refuses
+			// CGNAT/Tailscale 100.64.0.0/10 and general multicast, which the
+			// previous inline predicate missed.
+			if !llm.IsPublicIP(ip) {
+				return fmt.Errorf("rss: refuse dial to non-public address %s (SSRF guard)", ip)
 			}
 			return nil
 		},
 	}
 
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		// Proxy deliberately nil: with ProxyFromEnvironment the Control hook
+		// would see the PROXY's dial, not the target's — the per-dial guard
+		// would be bypassed for every feed URL whenever HTTP(S)_PROXY is set.
+		// Self-hosters have the documented MENTIS_RSS_ALLOW_PRIVATE_HOSTS
+		// escape hatch instead.
+		Proxy:                 nil,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          16,

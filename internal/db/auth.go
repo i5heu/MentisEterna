@@ -22,6 +22,28 @@ func (d *DB) HasAdminPassword() (bool, error) {
 	return hash != "", nil
 }
 
+// HasLegacyPasswordHash reports whether any auth row still carries a legacy
+// unsalted single-iteration SHA-512 hash — trivially crackable offline if the
+// DB file ever leaks. Successful logins upgrade rows in place; this exists so
+// the server can warn loudly at boot while any legacy row remains.
+func (d *DB) HasLegacyPasswordHash() (bool, error) {
+	rows, err := d.Query(`SELECT password_hash FROM auth`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return false, err
+		}
+		if isLegacySHA512Hash(h) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 // SetAdminPassword stores a modern password hash for 'admin'.
 func (d *DB) SetAdminPassword(plaintext string) error {
 	hash, err := hashPassword(plaintext)
@@ -36,12 +58,41 @@ func (d *DB) SetAdminPassword(plaintext string) error {
 	return err
 }
 
+// NonAdminAccounts returns the usernames of every auth row that is not the
+// single built-in 'admin' account. MentisEterna is single-account by
+// construction (there is no user-creation route); any other row means the
+// database was hand-edited or restored from a foreign bundle, and the latent
+// multi-user gaps (account-blind live broadcast/replay, the global device
+// registry) would activate. The server refuses to boot while any exist
+// (L-22).
+func (d *DB) NonAdminAccounts() ([]string, error) {
+	rows, err := d.Query(`SELECT username FROM auth WHERE username != 'admin' ORDER BY username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
 // CheckPassword returns true if plaintext matches the stored password hash for username.
 // Legacy SHA-512 hashes are upgraded in-place after a successful login.
+// Unknown usernames verify against a dummy hash so the timing side channel
+// does not enumerate valid usernames.
 func (d *DB) CheckPassword(username, plaintext string) (bool, error) {
 	var stored string
 	err := d.QueryRow(`SELECT password_hash FROM auth WHERE username = ?`, username).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
+		if h := dummyPasswordHash(); h != "" {
+			_, _, _ = verifyPasswordHash(h, plaintext)
+		}
 		return false, nil
 	}
 	if err != nil {

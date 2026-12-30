@@ -56,10 +56,26 @@ func TestValidateChunkedUploadDeclarationBoundaries(t *testing.T) {
 			totalSize: 1, chunkSize: 0, totalChunks: 1, maxBytes: 100,
 			wantErr: errInvalidChunkedUploadDeclaration,
 		},
-		// This would overflow the naive totalSize+chunkSize-1 formula; the
-		// subtraction-first ceiling must still accept the correct two chunks.
+		// This would overflow the naive totalSize+chunkSize-1 formula. Huge
+		// declarations are now refused by the absolute per-chunk cap before
+		// the ceiling arithmetic is reached; the subtraction-first ceiling
+		// itself remains overflow-safe by construction (covered by the
+		// in-range cases above).
 		"ceiling does not overflow": {
 			totalSize: math.MaxInt64, chunkSize: math.MaxInt64 - 1, totalChunks: 2, maxBytes: math.MaxInt64,
+			wantErr: errChunkedUploadTooLarge,
+		},
+		// The absolute per-chunk cap applies independently of max_bytes: a
+		// deployment with a multi-GB max_upload_bytes must not allow a
+		// single multi-GB in-RAM chunk buffer per request.
+		"chunk size over absolute cap": {
+			totalSize: maxChunkedUploadChunkSize + 1, chunkSize: maxChunkedUploadChunkSize + 1, totalChunks: 1,
+			maxBytes: math.MaxInt64,
+			wantErr:  errChunkedUploadTooLarge,
+		},
+		"chunk size at absolute cap": {
+			totalSize: maxChunkedUploadChunkSize, chunkSize: maxChunkedUploadChunkSize, totalChunks: 1,
+			maxBytes: math.MaxInt64,
 		},
 	}
 	for name, tc := range cases {

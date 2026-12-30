@@ -115,8 +115,14 @@ func TestCovauthWebAuthnSessionStoreExpiredEntry(t *testing.T) {
 }
 
 func TestCovauthGenerateWebAuthnToken(t *testing.T) {
-	tok1 := generateWebAuthnToken()
-	tok2 := generateWebAuthnToken()
+	tok1, err := generateWebAuthnToken()
+	if err != nil {
+		t.Fatalf("generateWebAuthnToken: %v", err)
+	}
+	tok2, err := generateWebAuthnToken()
+	if err != nil {
+		t.Fatalf("generateWebAuthnToken: %v", err)
+	}
 	if len(tok1) != 64 {
 		t.Fatalf("token length = %d, want 64 hex chars", len(tok1))
 	}
@@ -125,6 +131,79 @@ func TestCovauthGenerateWebAuthnToken(t *testing.T) {
 	}
 	if tok1 == tok2 {
 		t.Fatal("two generated tokens must differ")
+	}
+}
+
+// Regression: the public /webauthn/login/begin endpoint grew the ceremony
+// store without bound (measured ~0.9 kB per abandoned begin, never
+// reclaimed). The store must now cap its size and sweep expired entries.
+func TestCovauthWebAuthnSessionStoreCappedAndSwept(t *testing.T) {
+	store := newWebAuthnSessionStore()
+	data := webauthn.SessionData{Challenge: "abc"}
+
+	// Fill far past the cap: the store must never exceed maxWebAuthnSessions.
+	for i := 0; i < maxWebAuthnSessions*2; i++ {
+		store.Set(fmt.Sprintf("tok-%d", i), data)
+	}
+	store.mu.Lock()
+	n := len(store.sessions)
+	store.mu.Unlock()
+	if n > maxWebAuthnSessions {
+		t.Fatalf("store holds %d entries, cap is %d", n, maxWebAuthnSessions)
+	}
+
+	// Expired entries are swept on Set, not only lazily on Get.
+	store2 := newWebAuthnSessionStore()
+	store2.Set("old", data)
+	store2.mu.Lock()
+	entry := store2.sessions["old"]
+	entry.Expires = time.Now().Add(-time.Minute)
+	store2.sessions["old"] = entry
+	store2.mu.Unlock()
+	store2.Set("new", data)
+	store2.mu.Lock()
+	_, stillThere := store2.sessions["old"]
+	store2.mu.Unlock()
+	if stillThere {
+		t.Fatal("expired entry must be swept on Set")
+	}
+}
+
+// Regression: the public begin endpoint needs a per-IP rate limit on top of
+// the store cap.
+func TestCovauthWebAuthnBeginLimiter(t *testing.T) {
+	lim := newWebAuthnBeginLimiter()
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	lim.now = func() time.Time { return now }
+
+	for i := 0; i < webAuthnBeginMaxPerWindow; i++ {
+		if !lim.allow("203.0.113.1") {
+			t.Fatalf("request %d within the window must be allowed", i+1)
+		}
+	}
+	if lim.allow("203.0.113.1") {
+		t.Fatal("requests beyond the per-window cap must be refused")
+	}
+	// Other IPs are unaffected.
+	if !lim.allow("198.51.100.9") {
+		t.Fatal("other IPs must be unaffected")
+	}
+	// The window resets after its size elapses.
+	now = now.Add(webAuthnBeginWindowSize + time.Second)
+	if !lim.allow("203.0.113.1") {
+		t.Fatal("the window must reset after webAuthnBeginWindowSize")
+	}
+	// The map itself is capped against IP-spray growth.
+	lim2 := newWebAuthnBeginLimiter()
+	lim2.now = func() time.Time { return now }
+	for i := 0; i < webAuthnBeginMaxKeys*2; i++ {
+		lim2.allow(fmt.Sprintf("10.%d.%d.%d", i/65536, (i/256)%256, i%256))
+	}
+	lim2.mu.Lock()
+	n := len(lim2.windows)
+	lim2.mu.Unlock()
+	if n > webAuthnBeginMaxKeys {
+		t.Fatalf("limiter map holds %d keys, cap is %d", n, webAuthnBeginMaxKeys)
 	}
 }
 

@@ -181,11 +181,38 @@ func (m *Manager) lookupDefinition(jobID int64) jobDefMeta {
 // mid-run) and marks planned runs as errored whose definition has no
 // registered task (leftovers from a removed plugin, or runs enqueued
 // before a code fix).
+// maxZombieResets bounds how many times a single run may be crash-recovered
+// (reset from "running" back to "planned" at startup). A job that kills the
+// server — e.g. a memory bomb that OOMs the process — would otherwise be
+// re-planned on every boot and re-kill it forever (boot crash-loop). Each
+// reset increments the run's retry_count; a run already at the cap is marked
+// errored instead. Routine restarts are unaffected (the cap is per run, and
+// errored runs can still be retried manually via POST /jobs/:id/retry).
+const maxZombieResets = 3
+
 func (m *Manager) zombieRecovery() error {
-	// 1. Reset runs stuck in "running" back to "planned".
+	// 1a. Runs that have already been crash-reset maxZombieResets times are
+	// marked errored instead of re-planned (boot crash-loop guard).
 	res, err := m.db.Exec(
 		`UPDATE job_runs
+		 SET status = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+		     error = 'Previous server instance crashed repeatedly; giving up after ' || ? || ' crash recoveries'
+		 WHERE status = ? AND retry_count >= ?`,
+		StatusErrored, maxZombieResets, StatusRunning, maxZombieResets,
+	)
+	if err != nil {
+		return fmt.Errorf("zombie recovery: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		log.Printf("jobs: zombie recovery gave up on %d repeatedly-crashing job(s)", n)
+	}
+
+	// 1b. Reset the remaining runs stuck in "running" back to "planned" (a
+	// previous server instance crashed mid-run), counting the recovery.
+	res, err = m.db.Exec(
+		`UPDATE job_runs
 		 SET status = ?, started_at = NULL, progress_at = NULL, worker_id = NULL,
+		     retry_count = retry_count + 1,
 		     error = 'Previous server instance crashed'
 		 WHERE status = ?`,
 		StatusPlanned, StatusRunning,

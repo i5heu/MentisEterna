@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/i5heu/MentisEterna/internal/config"
 	"github.com/i5heu/MentisEterna/internal/db"
+	"github.com/i5heu/MentisEterna/internal/sqliteutil"
 )
 
 // Device-to-device pending-message queue (see live.go for the relay).
@@ -143,39 +145,66 @@ func (q *deviceQueue) ownerOf(deviceID string) (string, error) {
 // sequence). Expired rows are swept first so they no longer count towards the
 // caps. ErrDeviceQueueFull is returned when either cap would be exceeded;
 // ErrDeviceQueueUnavailable wraps transient DB failures.
+//
+// The sweep + cap check + insert run inside one BEGIN IMMEDIATE transaction:
+// previously the count and the insert were separate statements, so two
+// concurrent sends could both observe count = cap−1 and both insert,
+// exceeding queue_max_messages / queue_max_bytes (cap TOCTOU).
 func (q *deviceQueue) enqueue(username, fromDeviceID, toDeviceID, channel, clientMsgID, data string) (int64, error) {
 	now := time.Now().UTC()
 	nowStr := now.Format(deviceQueueTimeLayout)
 	expiresStr := now.Add(q.cfg.TTL).Format(deviceQueueTimeLayout)
 
-	if err := q.sweepExpiredAt(nowStr); err != nil {
-		return 0, err
-	}
+	var id int64
+	err := sqliteutil.WithImmediate(context.Background(), q.db, func(tx sqliteutil.DBTX) error {
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM device_queue WHERE expires_at <= ?`, nowStr); err != nil {
+			return fmt.Errorf("%w: sweep: %v", ErrDeviceQueueUnavailable, err)
+		}
+		// Registry sweep is folded in too (same transaction, same cutoff
+		// logic as sweepExpiredAt).
+		if now2, perr := time.Parse(deviceQueueTimeLayout, nowStr); perr == nil {
+			cutoff := now2.Add(-deviceRegistryTTL).Format(deviceQueueTimeLayout)
+			if _, err := tx.ExecContext(context.Background(), `DELETE FROM device_registry WHERE last_seen_at <= ?`, cutoff); err != nil {
+				return fmt.Errorf("%w: registry sweep: %v", ErrDeviceQueueUnavailable, err)
+			}
+		}
 
-	var count, bytes int64
-	err := q.db.QueryRow(`
-		SELECT COUNT(*), COALESCE(SUM(LENGTH(COALESCE(data, ''))), 0)
-		FROM device_queue
-		WHERE username = ? AND to_device_id = ? AND expires_at > ?
-	`, username, toDeviceID, nowStr).Scan(&count, &bytes)
-	if err != nil {
-		return 0, fmt.Errorf("%w: count: %v", ErrDeviceQueueUnavailable, err)
-	}
-	if count+1 > int64(q.cfg.MaxMessages) || bytes+int64(len(data)) > q.cfg.MaxBytes {
-		return 0, ErrDeviceQueueFull
-	}
+		var count, bytes int64
+		err := tx.QueryRowContext(context.Background(), `
+			SELECT COUNT(*), COALESCE(SUM(LENGTH(COALESCE(data, ''))), 0)
+			FROM device_queue
+			WHERE username = ? AND to_device_id = ? AND expires_at > ?
+		`, username, toDeviceID, nowStr).Scan(&count, &bytes)
+		if err != nil {
+			return fmt.Errorf("%w: count: %v", ErrDeviceQueueUnavailable, err)
+		}
+		if count+1 > int64(q.cfg.MaxMessages) || bytes+int64(len(data)) > q.cfg.MaxBytes {
+			return ErrDeviceQueueFull
+		}
 
-	res, err := q.db.Exec(`
-		INSERT INTO device_queue
-			(username, to_device_id, from_device_id, channel, client_msg_id, data, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, username, toDeviceID, fromDeviceID, channel, clientMsgID, data, nowStr, expiresStr)
+		res, err := tx.ExecContext(context.Background(), `
+			INSERT INTO device_queue
+				(username, to_device_id, from_device_id, channel, client_msg_id, data, created_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, username, toDeviceID, fromDeviceID, channel, clientMsgID, data, nowStr, expiresStr)
+		if err != nil {
+			return fmt.Errorf("%w: insert: %v", ErrDeviceQueueUnavailable, err)
+		}
+		id, err = res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("%w: insert id: %v", ErrDeviceQueueUnavailable, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("%w: insert: %v", ErrDeviceQueueUnavailable, err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("%w: insert id: %v", ErrDeviceQueueUnavailable, err)
+		// Callback errors already wrap ErrDeviceQueueUnavailable (or are the
+		// ErrDeviceQueueFull sentinel); errors from the transaction begin or
+		// commit itself (e.g. a closed database) arrive unwrapped from
+		// WithImmediate and must map to "unavailable" for callers.
+		if errors.Is(err, ErrDeviceQueueFull) || errors.Is(err, ErrDeviceQueueUnavailable) {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%w: %v", ErrDeviceQueueUnavailable, err)
 	}
 	return id, nil
 }
@@ -226,6 +255,12 @@ func (q *deviceQueue) ack(username, toDeviceID string, queueID int64) error {
 	return nil
 }
 
+// deviceRegistryTTL bounds device_registry growth: rows not re-announced
+// within this window are swept by the janitor. The registry previously grew
+// forever — every device.hello persisted a row and nothing ever removed them
+// (unlike device_queue, which has caps and a TTL).
+const deviceRegistryTTL = 30 * 24 * time.Hour
+
 // sweepExpired removes TTL-past rows; called opportunistically on enqueue and
 // periodically by the janitor.
 func (q *deviceQueue) sweepExpired() error {
@@ -235,6 +270,14 @@ func (q *deviceQueue) sweepExpired() error {
 func (q *deviceQueue) sweepExpiredAt(nowStr string) error {
 	if _, err := q.db.Exec(`DELETE FROM device_queue WHERE expires_at <= ?`, nowStr); err != nil {
 		return fmt.Errorf("%w: sweep: %v", ErrDeviceQueueUnavailable, err)
+	}
+	// Registry rows idle beyond the TTL are swept as well. The cutoff uses
+	// the same fixed-width timestamp layout, so string comparison is valid.
+	if now, err := time.Parse(deviceQueueTimeLayout, nowStr); err == nil {
+		cutoff := now.Add(-deviceRegistryTTL).Format(deviceQueueTimeLayout)
+		if _, err := q.db.Exec(`DELETE FROM device_registry WHERE last_seen_at <= ?`, cutoff); err != nil {
+			return fmt.Errorf("%w: registry sweep: %v", ErrDeviceQueueUnavailable, err)
+		}
 	}
 	return nil
 }

@@ -205,7 +205,7 @@ func TestCovro_DeleteAndUpdate_DatabaseErrors(t *testing.T) {
 		if _, err := d.Exec(`DROP TABLE ct_recipe_overview_grocery_lists`); err != nil {
 			t.Fatalf("drop: %v", err)
 		}
-		_, err := deleteGroceryList(d.DB, []byte(`{"list_id":1}`))
+		_, err := deleteGroceryList(d.DB, 0, []byte(`{"list_id":1}`))
 		if err == nil || !strings.Contains(err.Error(), "delete grocery list") {
 			t.Fatalf("expected delete error, got: %v", err)
 		}

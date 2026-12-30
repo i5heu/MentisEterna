@@ -33,7 +33,7 @@ func covinfraSPADir(t *testing.T, files map[string]string) string {
 // frontend build as a working app).
 func TestCovinfraSPAserveHTMLFileMissingIndex(t *testing.T) {
 	dir := covinfraSPADir(t, map[string]string{"app.js": "console.log(1)"})
-	h := newSPAHandler(dir)
+	h := newSPAHandler(dir, appContentSecurityPolicy)
 
 	// Unknown path -> fallback to index.html -> index.html missing -> 404.
 	w := httptest.NewRecorder()
@@ -62,7 +62,7 @@ func TestCovinfraSPAserveHTMLFileReadError(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "does-not-exist"), filepath.Join(dir, "index.html")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	h := newSPAHandler(dir)
+	h := newSPAHandler(dir, appContentSecurityPolicy)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/index.html", nil))
 	if w.Code != http.StatusNotFound {

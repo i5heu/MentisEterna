@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -71,6 +72,17 @@ func probeAudioDuration(ctx context.Context, srcPath string) (float64, error) {
 	dur, err := parseSTTDuration(string(out))
 	if err != nil {
 		return 0, fmt.Errorf("stt: probe duration: %w", err)
+	}
+	// Plausibility check against the file's byte size: a container-declared
+	// duration far beyond what the bytes can carry is forged metadata
+	// (live-proven: a 0.2 s file declaring 1,000,000 s drove ~37,000
+	// ffmpeg+STT iterations). Even the lowest real speech codecs need well
+	// over 25 bytes/second; the flat grace covers header-only tiny files.
+	if info, statErr := os.Stat(srcPath); statErr == nil && info.Size() >= 0 {
+		maxPlausible := float64(info.Size())/25 + 300
+		if dur > maxPlausible {
+			return 0, fmt.Errorf("stt: probed duration %.1fs is implausible for a %d-byte file (forged container metadata?)", dur, info.Size())
+		}
 	}
 	return dur, nil
 }

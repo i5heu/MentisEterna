@@ -167,6 +167,40 @@ test("input and textarea selections are captured through their selection offsets
     assert.equal(content.capture("selection", env).content, "world");
 });
 
+// Regression (security H-4): selecting text inside a password input and
+// capturing must never store the real password characters as note content.
+test("password and hidden input values are never captured", () => {
+    for (const type of ["password", "hidden"]) {
+        const env = selectionEnv("", {
+            activeElement: {
+                tagName: "INPUT",
+                type,
+                value: "SuperSecret123",
+                selectionStart: 0,
+                selectionEnd: 14,
+            },
+        });
+        // Selection mode: no capturable selection → honest error, no leak.
+        assert.throws(() => content.capture("selection", env), /Select text on the page first/);
+        // Auto mode must not fall back to the field value either.
+        const autoEnv = selectionEnv("", {
+            activeElement: {
+                tagName: "INPUT",
+                type,
+                value: "SuperSecret123",
+                selectionStart: 0,
+                selectionEnd: 14,
+            },
+            body: element("body", [element("p", [textNode("public page text")])]),
+            documentElement: element("html", [element("body", [element("p", [textNode("public page text")])])]),
+            querySelector: () => null,
+            querySelectorAll: () => [],
+        });
+        const captured = content.capture("auto", autoEnv).content;
+        assert.ok(!captured.includes("SuperSecret123"), `${type} field value leaked into capture`);
+    }
+});
+
 test("capture rejects unknown modes", () => {
     assert.throws(() => content.capture("unknown", selectionEnv("text")), /Unknown capture mode/);
 });

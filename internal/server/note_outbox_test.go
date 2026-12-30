@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/i5heu/MentisEterna/internal/jobs"
 )
@@ -173,4 +174,65 @@ func assertNoteOutboxJobRuns(t *testing.T, s *Server, name string, want int) {
 	if got != want {
 		t.Fatalf("%s runs = %d, want %d", name, got, want)
 	}
+}
+
+// TestNoteOutboxRearmsIntentOnDuplicateRun pins M-23: when the job enqueue
+// dedupes against an identical active run, the intent must be RE-ARMED, not
+// deleted — otherwise a save landing while a run is in flight loses its
+// re-index/re-tag intent forever and the search index stays stale.
+func TestNoteOutboxRearmsIntentOnDuplicateRun(t *testing.T) {
+	s := newTestServer(t)
+	dispatcher := newNoteOutboxDispatcher(s.db.DB, s.jobManager, s.liveHub)
+	if err := s.jobManager.RegisterAdHoc("_system", []jobs.CronJob{{Name: "vss_index", Task: func(context.Context, *jobs.RunContext) (string, error) { return "ok", nil }}}); err != nil {
+		t.Fatalf("register job: %v", err)
+	}
+	payload := []byte(`{"note_id":42}`)
+
+	// The in-flight run from the previous save (no workers run in tests, so
+	// the planned row stays active).
+	if _, err := s.jobManager.Enqueue("_system", "vss_index", payload); err != nil {
+		t.Fatalf("enqueue in-flight run: %v", err)
+	}
+	assertNoteOutboxJobRuns(t, s, "vss_index", 1)
+
+	// The re-save intent with the identical payload.
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := dispatcher.recordJobTx(context.Background(), tx, 42, "_system", "vss_index", payload); err != nil {
+		t.Fatalf("record job intent: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit intent: %v", err)
+	}
+
+	// The drain dedupes against the active run: the intent must be re-armed,
+	// not deleted, and no second run may be created.
+	if err := dispatcher.drain(context.Background()); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	assertNoteOutboxCount(t, s, 1)
+	assertNoteOutboxJobRuns(t, s, "vss_index", 1)
+	var nextAttempt string
+	if err := s.db.QueryRow(`SELECT next_attempt_at FROM note_outbox`).Scan(&nextAttempt); err != nil {
+		t.Fatalf("load re-armed intent: %v", err)
+	}
+	if nextAttempt <= time.Now().UTC().Format("2006-01-02T15:04:05.000Z") {
+		t.Fatalf("re-armed next_attempt_at = %q, want a future timestamp", nextAttempt)
+	}
+
+	// Once the active run reaches a terminal state, the re-armed intent
+	// enqueues a fresh run and retires.
+	if _, err := s.db.Exec(`UPDATE job_runs SET status = 'done' WHERE status = 'planned'`); err != nil {
+		t.Fatalf("complete in-flight run: %v", err)
+	}
+	if _, err := s.db.Exec(`UPDATE note_outbox SET next_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`); err != nil {
+		t.Fatalf("due the intent: %v", err)
+	}
+	if err := dispatcher.drain(context.Background()); err != nil {
+		t.Fatalf("second drain: %v", err)
+	}
+	assertNoteOutboxCount(t, s, 0)
+	assertNoteOutboxJobRuns(t, s, "vss_index", 2)
 }

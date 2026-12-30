@@ -20,21 +20,24 @@ const (
 // then each additional failure blocks the key with exponentially growing
 // delays; an authenticated success clears the key's counter entirely.
 //
-// Used for unauthenticated /mcp attempts, keyed by client IP. Requests relayed
-// through the MCP proxy tunnel have no RemoteAddr, so they all share the
-// "<unknown>" bucket — deliberate: a proxy that relays a brute force is
-// throttled as a single aggregate source, while the first successful relay
-// lifts the block again.
+// Used for unauthenticated /mcp attempts and /ingest/* bearer-token attempts,
+// both keyed by client IP. Requests relayed through the MCP proxy tunnel
+// carry a synthetic RemoteAddr ("mentis-tunnel"), so they are throttled in
+// their own bucket, separate from LAN clients.
 type keyThrottle struct {
-	mu   sync.Mutex
-	now  func() time.Time
-	keys map[string]throttleState
+	mu           sync.Mutex
+	now          func() time.Time
+	keys         map[string]throttleState
+	freeFailures int
+	maxDelay     time.Duration
 }
 
-func newKeyThrottle() *keyThrottle {
+func newKeyThrottle(freeFailures int, maxDelay time.Duration) *keyThrottle {
 	return &keyThrottle{
-		now:  time.Now,
-		keys: make(map[string]throttleState),
+		now:          time.Now,
+		keys:         make(map[string]throttleState),
+		freeFailures: freeFailures,
+		maxDelay:     maxDelay,
 	}
 }
 
@@ -47,7 +50,7 @@ func (k *keyThrottle) allow(key string) (time.Duration, bool) {
 	now := k.now()
 	k.prune(now)
 
-	if wait, blocked := remainingDelay(k.keys[key], now); blocked {
+	if wait, blocked := remainingDelay(k.keys[boundThrottleKey(key)], now); blocked {
 		return wait, false
 	}
 	return 0, true
@@ -60,7 +63,8 @@ func (k *keyThrottle) recordFailure(key string) {
 
 	now := k.now()
 	k.prune(now)
-	k.keys[key] = nextThrottleState(k.keys[key], now, mcpThrottleFreeFailures, mcpThrottleMaxDelay)
+	key = boundThrottleKey(key)
+	putThrottleState(k.keys, key, nextThrottleState(k.keys[key], now, k.freeFailures, k.maxDelay), now)
 }
 
 // recordSuccess clears the key's failure history after a successful
@@ -68,7 +72,7 @@ func (k *keyThrottle) recordFailure(key string) {
 func (k *keyThrottle) recordSuccess(key string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	delete(k.keys, key)
+	delete(k.keys, boundThrottleKey(key))
 }
 
 func (k *keyThrottle) prune(now time.Time) {

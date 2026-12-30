@@ -52,13 +52,25 @@ const PAIR_REQUEST_TIMEOUT_MS = 60 * 1000;
 const STATUS_TIMEOUT_MS = 15 * 1000;
 const MAX_PENDING_PAIR_REQUESTS = 5;
 
-const transfers = new Map(); // transfer_id -> { kind, name, mime, size, total, chunks }
+const transfers = new Map(); // transfer_id -> { kind, name, mime, size, total, chunks, peerId, startedAt }
 // Recently completed transfer ids: the server redelivers unacked queue rows
 // on reconnect (at-least-once), so a fully assembled transfer can arrive a
 // second time — drop those duplicates instead of double-delivering to the
 // inbox. Bounded; insertion-ordered (oldest evicted first).
 const COMPLETED_TRANSFERS_MAX = 100;
 const completedTransfers = new Map(); // transfer_id -> true
+
+// Reassembly bounds (security M-7/L-12/B.16): a malicious paired peer
+// controls size/total/seq inside the E2E-encrypted frame — GCM authenticates
+// the peer's identity, not the honesty of the plaintext fields. Previously a
+// single small frame claiming size=256 MiB made the receiver allocate 256 MiB
+// (live-proven), and total=5,000,000 forced a 5M-iteration coverage scan per
+// frame. The merged buffer is now allocated from RECEIVED bytes (never the
+// claimed size), every field is bounds-checked, and live transfers are
+// capped. 1024 chunks × 256 KiB = 256 MiB per transfer.
+const MAX_TRANSFER_CHUNKS = 1024;
+const MAX_TRANSFER_BYTES = MAX_TRANSFER_CHUNKS * CHUNK_BYTES;
+const MAX_LIVE_TRANSFERS = 64;
 let incomingHandler = null; // fn({ kind, name, mime, size, text?, bytes? })
 let progressHandler = null; // fn({ peerId, transfer_id, sent, total })
 let sweepTimer = null;
@@ -491,6 +503,12 @@ async function sendChunk(peer, frame) {
 }
 
 async function sendBytes(peer, meta, bytes) {
+    // Match the receiver's reassembly cap (MAX_TRANSFER_BYTES): an oversized
+    // send must fail here with an honest error instead of starting a
+    // transfer the receiver will refuse mid-flight.
+    if (bytes.length > MAX_TRANSFER_BYTES) {
+        throw new Error(`Transfer too large: ${bytes.length} bytes exceeds the ${MAX_TRANSFER_BYTES}-byte limit`);
+    }
     const transferId = crypto.randomUUID();
     const total = Math.ceil(bytes.length / CHUNK_BYTES);
     let sent = 0;
@@ -553,6 +571,17 @@ export async function sendFile(peer, file) {
     );
 }
 
+// Marks a teleport frame that failed decryption (tampered or unkeyed
+// ciphertext). handleDeviceMsg refuses to ack these queue rows: acking would
+// retire the row and let a tampering relay silently destroy a delivery the
+// sender saw as delivered.
+class TeleportDecryptError extends Error {
+    constructor(cause) {
+        super("teleport frame decryption failed", { cause });
+        this.name = "TeleportDecryptError";
+    }
+}
+
 /**
  * Handle an inbound device.msg relayed by the server. Pairing messages are
  * processed (they must work from unpaired senders); teleport frames are only
@@ -562,16 +591,22 @@ export async function sendFile(peer, file) {
  * progress. Throws on teleport decryption failure (tampered/unkeyed payload).
  *
  * Queued frames (relayed from the server's offline queue) carry a queue_id:
- * whatever happens during processing, the frame is acked afterwards so the
- * server retires the row — an unprocessable frame must not clog the queue
- * forever (redelivery is idempotent, so a lost ack only causes a harmless
- * duplicate).
+ * processable frames are acked afterwards so the server retires the row. A
+ * frame that FAILED DECRYPTION is deliberately not acked — it stays queued
+ * for idempotent redelivery (bounded by the queue TTL) instead of being
+ * silently destroyed by a tampering relay.
  */
 export async function handleDeviceMsg(payload) {
+    let decryptFailed = false;
     try {
         return await dispatchDeviceMsg(payload);
+    } catch (err) {
+        decryptFailed = err instanceof TeleportDecryptError;
+        throw err;
     } finally {
-        ackDeviceMsg(payload);
+        if (!decryptFailed) {
+            ackDeviceMsg(payload);
+        }
     }
 }
 
@@ -600,34 +635,77 @@ async function dispatchDeviceMsg(payload) {
     if (!peer) {
         return null; // unpaired sender: ignore
     }
-    const frame = await decryptJSON(await sessionKeyForPeer(peer), payload.data);
+    const key = await sessionKeyForPeer(peer);
+    let frame;
+    try {
+        frame = await decryptJSON(key, payload.data);
+    } catch (err) {
+        throw new TeleportDecryptError(err);
+    }
     if (frame.op !== "chunk") {
         return null;
     }
+    // Bounds-check every peer-controlled field before using it (see
+    // MAX_TRANSFER_* above): NaN/Infinity/negative/oversized values are
+    // refused, and seq must be within [0, total).
+    const total = Number(frame.total);
+    const seq = Number(frame.seq);
+    const size = Number(frame.size);
+    if (!Number.isInteger(total) || total < 1 || total > MAX_TRANSFER_CHUNKS) {
+        return null;
+    }
+    if (!Number.isInteger(seq) || seq < 0 || seq >= total) {
+        return null;
+    }
+    if (!Number.isInteger(size) || size < 0 || size > MAX_TRANSFER_BYTES) {
+        return null;
+    }
+    // The stale sweep runs on every incoming frame, not only while the
+    // teleport modal is mounted — otherwise the transfers map grows for the
+    // whole session when the modal is never opened.
+    sweepStaleTransfers();
     if (completedTransfers.has(frame.transfer_id)) {
         return null; // duplicate redelivery of an already-assembled transfer
     }
     let entry = transfers.get(frame.transfer_id);
     if (!entry) {
+        // Cap live transfers: a peer spamming unique transfer_ids must not
+        // grow the map without bound.
+        if (transfers.size >= MAX_LIVE_TRANSFERS) {
+            return null;
+        }
         entry = {
             kind: frame.kind,
             name: frame.name || "",
             mime: frame.mime || "",
-            size: frame.size || 0,
-            total: frame.total || 0,
+            size,
+            total,
             chunks: [],
+            peerId: payload.from_device_id,
             startedAt: Date.now(),
         };
         transfers.set(frame.transfer_id, entry);
     }
-    entry.chunks[frame.seq] = b64ToBuf(frame.data);
+    // A transfer id is owned by the peer that started it: a different peer
+    // must not be able to inject chunks into an in-flight transfer.
+    if (entry.peerId !== payload.from_device_id) {
+        return null;
+    }
+    if (entry.total !== total || entry.size !== size) {
+        return null; // inconsistent re-declaration mid-transfer
+    }
+    const chunkBuf = b64ToBuf(frame.data);
+    if (chunkBuf.length > CHUNK_BYTES) {
+        return null;
+    }
+    entry.chunks[seq] = chunkBuf;
     // Completion requires full coverage of [0, total): a transfer that was
     // interrupted (peer went offline mid-send) resumes from the server queue
     // when the peer returns, and redelivered chunks just overwrite their
     // slots — but a hole means the transfer can never assemble correctly.
     // (Indexed access, not Array#every: array iteration skips holes in
     // sparse arrays, and out-of-order chunk arrival leaves holes.)
-    let complete = entry.total > 0 && entry.chunks.length >= entry.total;
+    let complete = entry.chunks.length >= entry.total;
     for (let i = 0; complete && i < entry.total; i++) {
         complete = Boolean(entry.chunks[i]);
     }
@@ -638,7 +716,18 @@ async function dispatchDeviceMsg(payload) {
             const oldest = completedTransfers.keys().next().value;
             completedTransfers.delete(oldest);
         }
-        const merged = new Uint8Array(entry.size);
+        // Allocate from the RECEIVED byte count, never the claimed size, and
+        // verify the sum matches the declaration — a peer that lied about
+        // size produces a corrupt transfer that is dropped, not a huge
+        // allocation or silently truncated content.
+        let received = 0;
+        for (let i = 0; i < entry.total; i++) {
+            received += entry.chunks[i].length;
+        }
+        if (received !== entry.size) {
+            return null;
+        }
+        const merged = new Uint8Array(received);
         let offset = 0;
         for (let i = 0; i < entry.total; i++) {
             const chunk = entry.chunks[i];

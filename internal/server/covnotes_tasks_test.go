@@ -695,7 +695,7 @@ func TestCovnotesEnqueueHelpers(t *testing.T) {
 	// All nil-subsystem guards are no-ops (no panic, no job row).
 	s.enqueueOCREmbedding(1)
 	s.enqueueSTTEmbedding(1)
-	s.enqueueTitleGeneration(1, "body")
+	s.enqueueTitleGeneration(1)
 	s.enqueueOCR(1)
 	s.enqueueSTT(1)
 	if got := covnotesJobRunCount(t, s, "sync_ocr_embedding"); got != 0 {
@@ -741,12 +741,12 @@ func TestCovnotesEnqueueHelpers(t *testing.T) {
 	}
 
 	// Title generation requires a title client.
-	s.enqueueTitleGeneration(5, "body")
+	s.enqueueTitleGeneration(5)
 	if got := covnotesJobRunCount(t, s, "generate_title"); got != 0 {
 		t.Fatalf("title enqueue without client created %d jobs", got)
 	}
 	s.titleClient = &covnotesStubGenerator{title: "T"}
-	s.enqueueTitleGeneration(5, "body")
+	s.enqueueTitleGeneration(5)
 	if got := covnotesJobRunCount(t, s, "generate_title"); got != 1 {
 		t.Fatalf("generate_title runs = %d, want 1", got)
 	}

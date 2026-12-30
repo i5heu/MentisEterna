@@ -105,7 +105,9 @@ func TestCovauthIsAPIPathExtended(t *testing.T) {
 		{"/oauth/mastodon/callback", false}, // not an API path (HTML page)
 		{"/login", false},
 		{"/recordaudio/", false},
-		{"/ingest/audio", false},
+		{"/ingest/audio", true}, // bearer-token endpoints: no-store, never cached
+		{"/ingest/web", true},
+		{"/devices", true},
 		{"/healthz", false},
 	}
 	for _, tc := range cases {

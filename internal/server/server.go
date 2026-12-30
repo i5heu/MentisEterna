@@ -46,17 +46,26 @@ type Server struct {
 	sessionStore  *webAuthnSessionStore
 	loginThrottle *loginThrottle
 	mcpThrottle   *keyThrottle
-	jobManager    *jobs.Manager
-	mediaService  *media.Service
-	backupService *backup.Service
-	liveHub       *liveHub
-	outbox        *noteOutboxDispatcher
-	outboxOnce    sync.Once
-	ingestToken   string
-	mcpToken      string
-	mcpServer     *mcp.Server
-	mcpTunnel     *mcptunnel.Client
-	uploadLocks   chunkedUploadLocks
+	// ingestThrottle rate-limits /ingest/* bearer-token failures per client
+	// IP so the shared ingest secret cannot be guessed online without bound.
+	ingestThrottle *keyThrottle
+	// pwVerifySem bounds concurrent argon2id verifications (64 MiB each) so an
+	// unauthenticated concurrent-login burst cannot amplify memory without
+	// bound; excess attempts are answered 429 before any KDF work runs.
+	pwVerifySem chan struct{}
+	// webauthnBeginLim rate-limits the public /webauthn/login/begin endpoint.
+	webauthnBeginLim *webAuthnBeginLimiter
+	jobManager       *jobs.Manager
+	mediaService     *media.Service
+	backupService    *backup.Service
+	liveHub          *liveHub
+	outbox           *noteOutboxDispatcher
+	outboxOnce       sync.Once
+	ingestToken      string
+	mcpToken         string
+	mcpServer        *mcp.Server
+	mcpTunnel        *mcptunnel.Client
+	uploadLocks      chunkedUploadLocks
 	// Upload resolution hooks are optional deterministic, per-server test seams.
 	beforeUploadResolutionInsert func()
 	afterUploadResolutionInsert  func()
@@ -230,27 +239,30 @@ func NewWithDependencies(d *db.DB, addr string, deps Dependencies) *Server {
 	}
 
 	s := &Server{
-		db:            d,
-		addr:          addr,
-		cfg:           cfg,
-		appConfig:     appConfig,
-		plugins:       plugins,
-		llm:           llmClient,
-		titleClient:   titleClient,
-		autoTagger:    autoTagger,
-		subtaskGen:    subtaskGen,
-		ocrClient:     ocrClient,
-		sttClient:     sttClient,
-		webauthn:      w,
-		sessionStore:  newWebAuthnSessionStore(),
-		loginThrottle: newLoginThrottle(),
-		mcpThrottle:   newKeyThrottle(),
-		jobManager:    jobMgr,
-		mediaService:  mediaSvc,
-		backupService: backupSvc,
-		liveHub:       liveHub,
-		ingestToken:   os.Getenv("INGEST_TOKEN"),
-		mcpToken:      os.Getenv("MCP_TOKEN"),
+		db:               d,
+		addr:             addr,
+		cfg:              cfg,
+		appConfig:        appConfig,
+		plugins:          plugins,
+		llm:              llmClient,
+		titleClient:      titleClient,
+		autoTagger:       autoTagger,
+		subtaskGen:       subtaskGen,
+		ocrClient:        ocrClient,
+		sttClient:        sttClient,
+		webauthn:         w,
+		sessionStore:     newWebAuthnSessionStore(),
+		loginThrottle:    newLoginThrottle(),
+		mcpThrottle:      newKeyThrottle(mcpThrottleFreeFailures, mcpThrottleMaxDelay),
+		ingestThrottle:   newKeyThrottle(ingestThrottleFreeFailures, ingestThrottleMaxDelay),
+		pwVerifySem:      make(chan struct{}, 4),
+		webauthnBeginLim: newWebAuthnBeginLimiter(),
+		jobManager:       jobMgr,
+		mediaService:     mediaSvc,
+		backupService:    backupSvc,
+		liveHub:          liveHub,
+		ingestToken:      os.Getenv("INGEST_TOKEN"),
+		mcpToken:         os.Getenv("MCP_TOKEN"),
 	}
 	s.outbox = newNoteOutboxDispatcher(d.DB, jobMgr, liveHub)
 	s.mcpServer = newMCPRegistry(s)
@@ -369,6 +381,18 @@ func (s *Server) initialize(ctx context.Context) error {
 	}
 	if err := initAdminPassword(s.db); err != nil {
 		return err
+	}
+
+	// L-22: enforce the single-account invariant at boot. The live hub's
+	// broadcast/replay log and the device registry are account-blind by
+	// design; a second account would activate those latent cross-user gaps.
+	nonAdmin, err := s.db.NonAdminAccounts()
+	if err != nil {
+		return fmt.Errorf("auth: check single-account invariant: %w", err)
+	}
+	if len(nonAdmin) > 0 {
+		return fmt.Errorf("security: database contains non-admin auth rows (%s); MentisEterna is single-account — remove them to boot",
+			strings.Join(nonAdmin, ", "))
 	}
 
 	plugins := make([]notetype.Plugin, 0, len(s.pluginRegistry()))

@@ -192,8 +192,9 @@ func (p *Plugin) actionClearStats(ctx context.Context, db *sql.DB) (any, error) 
 func fetchProviderModels(baseURL, key string) ([]ModelEntry, int, error) {
 	url := llm.OpenAIEndpoint(baseURL, "models")
 	// The base URL comes from note config (untrusted input): dial through
-	// the SSRF guard like the chat clients do.
-	client := llm.NewGuardedHTTPClient(15 * time.Second)
+	// the SSRF guard like the chat clients do, with the TLS policy scoped to
+	// this endpoint (not the local backend's).
+	client := llm.NewGuardedHTTPClientFor(baseURL, 15*time.Second)
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, 0, err

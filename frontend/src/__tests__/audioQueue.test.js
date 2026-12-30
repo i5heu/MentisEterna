@@ -287,4 +287,28 @@ describe("audioQueue", () => {
             expect(AudioQueue.ingestTokenFromURL("?token=a%2Bb%20c")).toBe("a+b c");
         });
     });
+
+    describe("scrubIngestTokenFromURL", () => {
+        test("removes the token and keeps other params and the hash", () => {
+            expect(
+                AudioQueue.scrubIngestTokenFromURL(
+                    "https://app.example/recordaudio/5/date?token=abc123&x=1#frag",
+                ),
+            ).toBe("/recordaudio/5/date?x=1#frag");
+        });
+
+        test("drops the query string entirely when the token was the only param", () => {
+            expect(
+                AudioQueue.scrubIngestTokenFromURL("https://app.example/recordaudio/5?token=abc123"),
+            ).toBe("/recordaudio/5");
+        });
+
+        test("returns null when no token is present", () => {
+            expect(AudioQueue.scrubIngestTokenFromURL("https://app.example/recordaudio/5?x=1")).toBeNull();
+        });
+
+        test("returns null for an unparseable URL", () => {
+            expect(AudioQueue.scrubIngestTokenFromURL("not a url")).toBeNull();
+        });
+    });
 });

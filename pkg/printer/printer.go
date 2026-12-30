@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -648,6 +649,30 @@ type Printer interface {
 
 // FilePrinter wraps an *os.File as a Printer (e.g., /dev/usb/lp0).
 type FilePrinter struct{ f *os.File }
+
+// devicePathPattern allowlists thermal-printer device nodes. Print actions
+// accept a client-supplied device path (the recipe print_recipe action's
+// device_path param); without an allowlist that is an arbitrary-file-overwrite
+// primitive — any file writable by the server user (mentis.db, config.toml,
+// ~/.bashrc, FrontEndDist/index.html → stored XSS) could be overwritten from
+// offset 0 with semi-controlled receipt bytes.
+var devicePathPattern = regexp.MustCompile(`^/dev/(usb/)?(lp|usblp)[0-9]+$`)
+
+// ValidateDevicePath reports whether path is an allowable printer device
+// target: a /dev/lpN, /dev/usb/lpN or /dev/usblpN device node, or exactly the
+// operator-configured [printer] device. Everything else is refused.
+func ValidateDevicePath(path string) error {
+	if path == "" {
+		return fmt.Errorf("printer: empty device path")
+	}
+	if devicePathPattern.MatchString(path) {
+		return nil
+	}
+	if configured := strings.TrimSpace(config.Get().Printer.Device); configured != "" && path == configured {
+		return nil
+	}
+	return fmt.Errorf("printer: refusing device path %q: only /dev/lpN, /dev/usb/lpN, /dev/usblpN or the configured [printer] device are allowable", path)
+}
 
 // NewFilePrinter opens a printer device file.
 func NewFilePrinter(devicePath string) (*FilePrinter, error) {

@@ -44,8 +44,8 @@ func TestSecurityHeadersMiddlewareSetsAppHeaders(t *testing.T) {
 	if got := w.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("expected no-store cache control, got %q", got)
 	}
-	if got := w.Header().Get("Content-Security-Policy"); got != appContentSecurityPolicy {
-		t.Fatalf("expected app CSP, got %q", got)
+	if got := w.Header().Get("Content-Security-Policy"); !strings.Contains(got, "connect-src 'self'") || strings.Contains(got, "ws: wss:") {
+		t.Fatalf("expected scoped app CSP (no bare ws:/wss: schemes), got %q", got)
 	}
 }
 
@@ -152,5 +152,40 @@ func TestRequireTrustedRequestRejectsCrossSiteCookieMutationOnArbitraryPath(t *t
 
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d", w.Code)
+	}
+}
+
+// Regression (security L-15/§3.26): the app CSP previously carried bare
+// `ws: wss:` scheme sources, allowing WebSocket connections to ANY host — a
+// ready-made exfiltration channel for any future XSS. connect-src must be
+// scoped to 'self' plus the config-derived trusted hosts only.
+func TestAppCSPScopesConnectSrcToTrustedHosts(t *testing.T) {
+	s := newTestServer(t)
+	s.cfg.TrustedHosts = map[string]struct{}{"notes.example.com:8443": {}, "localhost:8080": {}}
+
+	csp := s.appCSP()
+	// No bare scheme sources may remain once the valid ws://host / wss://host
+	// sources are stripped ("ws:" is a prefix of "ws://", so strip first).
+	stripped := strings.ReplaceAll(csp, "ws://", "")
+	stripped = strings.ReplaceAll(stripped, "wss://", "")
+	if strings.Contains(stripped, "ws:") {
+		t.Fatalf("bare ws:/wss: scheme sources must be gone, got %q", csp)
+	}
+	if !strings.Contains(csp, "connect-src 'self'") {
+		t.Fatalf("connect-src must keep 'self', got %q", csp)
+	}
+	for _, want := range []string{"ws://notes.example.com:8443", "wss://notes.example.com:8443", "ws://localhost:8080", "wss://localhost:8080"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("scoped CSP missing %q: %q", want, csp)
+		}
+	}
+	if strings.Contains(csp, "ws://evil.example.com") {
+		t.Fatalf("untrusted host leaked into CSP: %q", csp)
+	}
+
+	// No trusted hosts → base policy unchanged.
+	s.cfg.TrustedHosts = map[string]struct{}{}
+	if got := s.appCSP(); got != appContentSecurityPolicy {
+		t.Fatalf("empty trusted hosts must yield the base policy, got %q", got)
 	}
 }

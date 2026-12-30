@@ -1,6 +1,8 @@
 package server
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -138,7 +140,7 @@ func TestCovauthLoginThrottleBlocksAfterFreeFailures(t *testing.T) {
 		t.Fatal("still within free failures — must be allowed")
 	}
 
-	// The next failure blocks both the username and the IP for 1s.
+	// The next failure blocks both the (username, IP) pair and the IP for 1s.
 	l.recordFailure("admin", "203.0.113.1")
 	wait, ok := l.allow("admin", "203.0.113.1")
 	if ok {
@@ -148,13 +150,15 @@ func TestCovauthLoginThrottleBlocksAfterFreeFailures(t *testing.T) {
 		t.Fatalf("wait = %v, want (0, 1s]", wait)
 	}
 
-	// The username key blocks other IPs too, and the IP key blocks other
-	// usernames — both dimensions are throttled independently.
-	if _, ok := l.allow("admin", "198.51.100.9"); ok {
-		t.Fatal("blocked username must block from any IP")
+	// The pair block is scoped to the client that earned it: the same
+	// username from a DIFFERENT IP is not locked out (an attacker can no
+	// longer deny the owner login from afar).
+	if _, ok := l.allow("admin", "198.51.100.9"); !ok {
+		t.Fatal("pair-scoped block must not lock the username out from other IPs")
 	}
+	// The IP key still blocks other usernames from the blocked IP.
 	if _, ok := l.allow("other", "203.0.113.1"); ok {
-		t.Fatal("blocked IP must block any username")
+		t.Fatal("blocked IP must block any username from that IP")
 	}
 	// An unrelated pair is unaffected.
 	if _, ok := l.allow("other", "198.51.100.9"); !ok {
@@ -208,15 +212,15 @@ func TestCovauthLoginThrottlePrunesStaleState(t *testing.T) {
 	if _, ok := l.allow("admin", "203.0.113.1"); !ok {
 		t.Fatal("stale state must be pruned after the TTL")
 	}
-	if len(l.username) != 0 || len(l.ip) != 0 {
-		t.Fatalf("prune must drop stale entries, have username=%d ip=%d", len(l.username), len(l.ip))
+	if len(l.pair) != 0 || len(l.ip) != 0 {
+		t.Fatalf("prune must drop stale entries, have pair=%d ip=%d", len(l.pair), len(l.ip))
 	}
 }
 
 func TestCovauthKeyThrottleFreeFailuresAndBackoff(t *testing.T) {
 	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	clock, nowPtr := covauthFakeClock(now)
-	k := newKeyThrottle()
+	k := newKeyThrottle(mcpThrottleFreeFailures, mcpThrottleMaxDelay)
 	k.now = clock
 
 	if _, ok := k.allow("203.0.113.1"); !ok {
@@ -264,7 +268,7 @@ func TestCovauthKeyThrottleFreeFailuresAndBackoff(t *testing.T) {
 func TestCovauthKeyThrottlePrunesStaleKeys(t *testing.T) {
 	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	clock, nowPtr := covauthFakeClock(now)
-	k := newKeyThrottle()
+	k := newKeyThrottle(mcpThrottleFreeFailures, mcpThrottleMaxDelay)
 	k.now = clock
 
 	k.recordFailure("203.0.113.1")
@@ -281,7 +285,7 @@ func TestCovauthThrottlesAreConcurrencySafe(t *testing.T) {
 	// The throttles guard every login/MCP attempt, so concurrent use must
 	// not race or corrupt the maps.
 	l := newLoginThrottle()
-	k := newKeyThrottle()
+	k := newKeyThrottle(mcpThrottleFreeFailures, mcpThrottleMaxDelay)
 	done := make(chan struct{}, 8)
 	for i := 0; i < 8; i++ {
 		go func() {
@@ -298,5 +302,80 @@ func TestCovauthThrottlesAreConcurrencySafe(t *testing.T) {
 	}
 	for i := 0; i < 8; i++ {
 		<-done
+	}
+}
+
+// Regression: the backoff computation overflowed int64 for exponent >= 34
+// (negative delay => block silently never engages) and wrapped to exactly 0
+// for exponent >= 55 (throttle permanently disabled). Every large exponent
+// must now clamp to maxDelay.
+func TestCovauthNextThrottleStateOverflowClampsToMaxDelay(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, failures := range []int{38, 59, 60, 100, 1000, 1000000} {
+		state := throttleState{Failures: failures - 1}
+		state = nextThrottleState(state, now, loginThrottleFreeFailures, loginThrottleMaxDelay)
+		if want := now.Add(loginThrottleMaxDelay); !state.BlockedUntil.Equal(want) {
+			t.Errorf("failures=%d: BlockedUntil = %v, want capped %v (overflow reintroduced?)",
+				failures, state.BlockedUntil, want)
+		}
+		// And the block must actually engage.
+		if _, blocked := remainingDelay(state, now); !blocked {
+			t.Errorf("failures=%d: throttle must still block after huge failure counts", failures)
+		}
+	}
+	// Same for the MCP throttle constants.
+	state := throttleState{Failures: 10000}
+	state = nextThrottleState(state, now, mcpThrottleFreeFailures, mcpThrottleMaxDelay)
+	if want := now.Add(mcpThrottleMaxDelay); !state.BlockedUntil.Equal(want) {
+		t.Errorf("mcp: BlockedUntil = %v, want capped %v", state.BlockedUntil, want)
+	}
+}
+
+// Regression: attacker-chosen keys (username spray) must not grow the maps
+// without bound.
+func TestCovauthThrottleMapsAreCapped(t *testing.T) {
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	clock, _ := covauthFakeClock(now)
+	l := newLoginThrottle()
+	l.now = clock
+	k := newKeyThrottle(mcpThrottleFreeFailures, mcpThrottleMaxDelay)
+	k.now = clock
+
+	for i := 0; i < throttleMaxKeys*2; i++ {
+		name := fmt.Sprintf("user-%d", i)
+		ip := fmt.Sprintf("10.0.%d.%d", i/256, i%256)
+		l.recordFailure(name, ip)
+		k.recordFailure(ip)
+	}
+	if len(l.pair) > throttleMaxKeys || len(l.ip) > throttleMaxKeys {
+		t.Fatalf("login throttle maps exceeded cap: pair=%d ip=%d (cap %d)",
+			len(l.pair), len(l.ip), throttleMaxKeys)
+	}
+	if len(k.keys) > throttleMaxKeys {
+		t.Fatalf("key throttle map exceeded cap: %d (cap %d)", len(k.keys), throttleMaxKeys)
+	}
+}
+
+// Regression: a single oversized key (e.g. a 1 MB username) must not pin
+// megabytes in a map entry; long keys are stored as fixed-size digests.
+func TestCovauthThrottleKeysAreLengthBounded(t *testing.T) {
+	long := strings.Repeat("a", 100000)
+	if got := boundThrottleKey(long); len(got) > throttleMaxKeyLen {
+		t.Fatalf("boundThrottleKey left a %d-char key (cap %d)", len(got), throttleMaxKeyLen)
+	}
+	short := "admin"
+	if got := boundThrottleKey(short); got != short {
+		t.Fatalf("boundThrottleKey changed a short key: %q", got)
+	}
+	// Throttling still applies to the digested key.
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	clock, _ := covauthFakeClock(now)
+	l := newLoginThrottle()
+	l.now = clock
+	for i := 0; i < loginThrottleFreeFailures+1; i++ {
+		l.recordFailure(long, "203.0.113.1")
+	}
+	if _, ok := l.allow(long, "203.0.113.1"); ok {
+		t.Fatal("long keys must still be throttled after bounding")
 	}
 }

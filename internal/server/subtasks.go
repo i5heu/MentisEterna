@@ -6,10 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/i5heu/MentisEterna/internal/jobs"
 	"github.com/i5heu/MentisEterna/internal/llm"
+)
+
+// M-24: caps for LLM-generated subtask fields (and the shared ct_task_subtasks
+// columns). Generous — far above any real subtask text.
+const (
+	maxSubtaskLabelRunes       = 500
+	maxSubtaskDescriptionRunes = 2000
 )
 
 // generateSubTasksTask is the job task handler for LLM-planned task subtasks.
@@ -31,6 +39,9 @@ func (s *Server) generateSubTasksTask(ctx context.Context, rt *jobs.RunContext) 
 	}
 
 	added, err := s.generateAndPersistSubTasks(ctx, db, p.NoteID)
+	if errors.Is(err, errPrivateNoteRemoteEndpoint) {
+		return fmt.Sprintf("Skipped subtask generation for high_private note %d (remote endpoint)", p.NoteID), nil
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Sprintf("Skipped subtask generation for missing note %d", p.NoteID), nil
 	}
@@ -49,6 +60,15 @@ func (s *Server) generateSubTasksTask(ctx context.Context, rt *jobs.RunContext) 
 // appends non-duplicate generated rows to ct_task_subtasks. Returns the
 // number of rows added.
 func (s *Server) generateAndPersistSubTasks(ctx context.Context, db *sql.DB, noteID int64) (int, error) {
+	if s.subtaskGen == nil {
+		return 0, fmt.Errorf("generate_subtasks: no subtask generator configured")
+	}
+	// Privacy guard: high_private note content never goes to a remote
+	// subtask endpoint.
+	if s.noteContentBlockedFromClient(ctx, db, noteID, s.subtaskGen) {
+		log.Printf("subtasks: skipping generation for high_private note %d (remote endpoint)", noteID)
+		return 0, errPrivateNoteRemoteEndpoint
+	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -118,7 +138,9 @@ func (s *Server) generateAndPersistSubTasks(ctx context.Context, db *sql.DB, not
 		if added >= 20 {
 			break
 		}
-		label := strings.TrimSpace(item.Label)
+		// M-24: cap LLM output lengths — a hostile provider must not persist
+		// megabyte labels/descriptions that every task view then materializes.
+		label := truncateRunes(strings.TrimSpace(item.Label), maxSubtaskLabelRunes)
 		if label == "" {
 			continue
 		}
@@ -129,7 +151,7 @@ func (s *Server) generateAndPersistSubTasks(ctx context.Context, db *sql.DB, not
 		existing[key] = true
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO ct_task_subtasks (note_id, label, checked, description) VALUES (?, ?, 0, ?)`,
-			noteID, label, strings.TrimSpace(item.Description),
+			noteID, label, truncateRunes(strings.TrimSpace(item.Description), maxSubtaskDescriptionRunes),
 		); err != nil {
 			return added, fmt.Errorf("generate_subtasks: insert subtask: %w", err)
 		}

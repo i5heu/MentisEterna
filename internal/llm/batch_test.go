@@ -378,3 +378,31 @@ func TestNewBatchClientFromChatCarriesTags(t *testing.T) {
 		t.Errorf("NewBatchClientFromChat(nil) = %+v, want nil", got)
 	}
 }
+
+func TestBatchResultsReadCap(t *testing.T) {
+	// A hostile provider must not be able to force an unbounded results
+	// read; the cap is lowered for the test.
+	old := maxBatchResultsBytes
+	maxBatchResultsBytes = 64
+	defer func() { maxBatchResultsBytes = old }()
+
+	st := newMistralStub(t)
+	st.results = strings.Repeat("x", 128)
+	c := st.newClient()
+	if _, err := c.Results(context.Background(), "file-out"); err == nil || !strings.Contains(err.Error(), "exceeds limit") {
+		t.Errorf("Results error = %v, want a size-limit refusal", err)
+	}
+}
+
+func TestBatchErrorPreviewIsBounded(t *testing.T) {
+	// Error bodies are read through a bounded preview: a multi-megabyte
+	// error page must not be read into memory in full.
+	big := strings.Repeat("y", 256<<10)
+	got := readErrorPreview(strings.NewReader(big))
+	if int64(len(got)) > maxMediaErrorResponseBytes {
+		t.Errorf("preview read %d bytes, cap is %d", len(got), maxMediaErrorResponseBytes)
+	}
+	if len(got) == len(big) {
+		t.Errorf("preview read the whole %d-byte body", len(big))
+	}
+}

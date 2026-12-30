@@ -578,6 +578,12 @@ func (c *Client) handleReq(ctx context.Context, f reqFrame) resFrame {
 			ContentType: "text/plain; charset=utf-8", Body: "bad request",
 		}
 	}
+	// Synthetic RemoteAddr: relayed requests have no real peer address, and
+	// without this they would all share the "<unknown>" throttle bucket with
+	// each other (and pool with LAN clients). A distinct value gives tunnel
+	// traffic its own bucket. This is set by our own client code, never by
+	// the proxy, so it is not attacker-controlled.
+	r.RemoteAddr = "mentis-tunnel:0"
 	for key, values := range f.Headers {
 		for _, value := range values {
 			r.Header.Add(key, value)

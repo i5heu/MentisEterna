@@ -488,10 +488,19 @@ func (s *Service) cleanupFailedUpload(fileID int64, storageKey string) {
 }
 
 // CanReadFile checks whether the encrypted source is available from cache or a replica.
+// ErrFileDeleted is returned when a file row is soft-deleted: serving must
+// stop at the deleted_at boundary, not when the async replica deletion
+// eventually drains cache and S3 (which may never happen if it keeps
+// failing).
+var ErrFileDeleted = errors.New("media: file is soft-deleted")
+
 func (s *Service) CanReadFile(ctx context.Context, fileID int64) (FileRecord, error) {
 	rec, err := s.loadFileRecordContext(ctx, fileID)
 	if err != nil {
 		return FileRecord{}, err
+	}
+	if rec.DeletedAt != nil {
+		return FileRecord{}, ErrFileDeleted
 	}
 	if ctReader, cacheErr := s.Cache.Open(fileID, rec.CiphertextSHA256); cacheErr == nil {
 		_ = ctReader.Close()

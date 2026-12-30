@@ -46,7 +46,9 @@ func embeddingServer(t *testing.T, failCount int32) (*httptest.Server, *atomic.I
 func newEmbeddingClientFor(t *testing.T, srv *httptest.Server) *EmbeddingClient {
 	t.Helper()
 	config.Get().LLM.BaseURL = srv.URL
-	return NewEmbeddingClient()
+	c := NewEmbeddingClient()
+	c.ExpectedDim = 3 // the mock server returns 3-dimension toy vectors
+	return c
 }
 
 func TestNewEmbeddingClientRetriesOn5xx(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -72,6 +73,18 @@ type argon2Params struct {
 	parallelism uint8
 }
 
+// Upper bounds for argon2 parameters read back from a DB row. The parameters
+// are stored beside the hash, so a hostile/restored database could otherwise
+// declare m=4 GiB or t=1e6 and OOM/hang the first login (parameters are
+// attacker-controlled input at that trust boundary). Legitimate hashes use
+// the constants above (64 MiB, t=3, p=2); anything beyond these caps is
+// rejected.
+const (
+	argon2MaxMemoryKiB   = 256 * 1024
+	argon2MaxIterations  = 10
+	argon2MaxParallelism = 16
+)
+
 func parseArgon2Params(raw string) (argon2Params, error) {
 	var params argon2Params
 	for _, part := range strings.Split(raw, ",") {
@@ -85,17 +98,26 @@ func parseArgon2Params(raw string) (argon2Params, error) {
 			if err != nil {
 				return argon2Params{}, fmt.Errorf("parse argon2 memory: %w", err)
 			}
+			if n > argon2MaxMemoryKiB {
+				return argon2Params{}, fmt.Errorf("argon2 memory %d KiB exceeds the %d KiB safety cap", n, argon2MaxMemoryKiB)
+			}
 			params.memory = uint32(n)
 		case "t":
 			n, err := strconv.ParseUint(kv[1], 10, 32)
 			if err != nil {
 				return argon2Params{}, fmt.Errorf("parse argon2 iterations: %w", err)
 			}
+			if n > argon2MaxIterations {
+				return argon2Params{}, fmt.Errorf("argon2 iterations %d exceeds the %d safety cap", n, argon2MaxIterations)
+			}
 			params.iterations = uint32(n)
 		case "p":
 			n, err := strconv.ParseUint(kv[1], 10, 8)
 			if err != nil {
 				return argon2Params{}, fmt.Errorf("parse argon2 parallelism: %w", err)
+			}
+			if n > argon2MaxParallelism {
+				return argon2Params{}, fmt.Errorf("argon2 parallelism %d exceeds the %d safety cap", n, argon2MaxParallelism)
 			}
 			params.parallelism = uint8(n)
 		}
@@ -116,6 +138,26 @@ func isLegacySHA512Hash(stored string) bool {
 		}
 	}
 	return true
+}
+
+// dummyPasswordHash is a valid argon2id hash of an unknown placeholder,
+// computed once per process. CheckPassword verifies a plaintext against it
+// when the username does not exist, so the no-such-user path performs the
+// same KDF work as a real verification — otherwise response latency
+// enumerates valid usernames (measured ~17 µs unknown vs ~61 ms existing).
+var (
+	dummyHashOnce sync.Once
+	dummyHash     string
+)
+
+func dummyPasswordHash() string {
+	dummyHashOnce.Do(func() {
+		h, err := hashPassword("mentis-dummy-placeholder-not-a-credential-7f3a9c21")
+		if err == nil {
+			dummyHash = h
+		}
+	})
+	return dummyHash
 }
 
 func randomBytes(size int) ([]byte, error) {

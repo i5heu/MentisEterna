@@ -29,7 +29,7 @@ func TestIsPublicIP(t *testing.T) {
 		{"192.168.1.20", false},       // RFC1918
 		{"169.254.169.254", false},    // link-local (cloud metadata)
 		{"100.64.0.1", false},         // CGNAT range start
-		{"100.111.10.89", false},      // Tailscale address
+		{"100.96.0.1", false},         // CGNAT mid-range (Tailscale space)
 		{"100.127.255.254", false},    // CGNAT range end
 		{"224.0.0.1", false},          // multicast
 		{"0.0.0.0", false},            // unspecified

@@ -137,7 +137,17 @@ func (s *Server) archiveChat(w http.ResponseWriter, r *http.Request) {
 		client = llminferencer.NewConfigChatClient(s.db.DB, "chat")
 		res = llminferencer.ResolvedChat{Usage: "chat", Source: llminferencer.SourceConfig}
 	}
-	remote := res.Source == llminferencer.SourceNote
+	// Privacy fails toward EXCLUDING private notes. A note-sourced binding
+	// (the llm_inferencer note's provider) is treated as remote per the
+	// documented contract; ADDITIONALLY any destination that is actually
+	// remote counts, regardless of label — a config.toml client can point at
+	// a hosted provider (SourceConfig is not necessarily local), and the
+	// resolver-error fallback must not silently include private notes when
+	// that fallback endpoint is remote.
+	remote := res.Source == llminferencer.SourceNote || llm.BaseURLIsRemote(res.BaseURL)
+	if client != nil && llm.BaseURLIsRemote(client.EndpointBaseURL()) {
+		remote = true
+	}
 	routing := chatRouting{
 		Source:   res.Source,
 		Provider: res.Provider,

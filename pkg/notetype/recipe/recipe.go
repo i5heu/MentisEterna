@@ -264,8 +264,8 @@ func (p *RecipePlugin) Manifest() notetype.Manifest {
 				ID:              "print_recipe",
 				Label:           "Print Recipe",
 				Description:     "Format and print this recipe on the thermal receipt printer",
-				ParamsSchema:    json.RawMessage(`{"type":"object","properties":{"device_path":{"type":"string","description":"Optional path to the printer device (e.g. /dev/usb/lp0)"},"display_servings":{"oneOf":[{"type":"string"},{"type":"number"}],"description":"Optional serving count used to scale printed ingredient amounts."}},"additionalProperties":false}`),
-				Dangerous:       false,
+				ParamsSchema:    json.RawMessage(`{"type":"object","properties":{"device_path":{"type":"string","description":"Optional printer device node (allowlisted: /dev/usb/lpN, /dev/lpN, /dev/usblpN, or the configured [printer] device)"},"display_servings":{"oneOf":[{"type":"string"},{"type":"number"}],"description":"Optional serving count used to scale printed ingredient amounts."}},"additionalProperties":false}`),
+				Dangerous:       true,
 				RefreshStrategy: "none",
 				SuccessMessage:  "Recipe printed",
 			},
@@ -459,9 +459,14 @@ func (p *RecipePlugin) printRecipe(ctx context.Context, db *sql.DB, userID int, 
 		return PrintNoteImage(ctx, b, db, fileID)
 	})
 
-	// Connect to the printer.
+	// Connect to the printer. A client-supplied device_path is allowlisted to
+	// real printer device nodes (or the operator-configured device): without
+	// this check the parameter was an arbitrary-file-overwrite primitive.
 	var prDev printer.Printer
 	if pr.DevicePath != "" {
+		if err := printer.ValidateDevicePath(pr.DevicePath); err != nil {
+			return nil, err
+		}
 		prDev, err = printer.NewFilePrinter(pr.DevicePath)
 	} else {
 		prDev, err = printer.FindPrinter()

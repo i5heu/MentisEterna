@@ -93,15 +93,20 @@ func TestCovro_ExtractFirstMarkdownImageURL(t *testing.T) {
 		body string
 		want string
 	}{
-		"empty":            {body: "", want: ""},
-		"blank":            {body: "   ", want: ""},
-		"no image":         {body: "just text", want: ""},
-		"simple":           {body: "![Alt](/file/1/2)", want: "/file/1/2"},
-		"with title":       {body: `![Alt](/file/1/2 "Title")`, want: "/file/1/2"},
-		"angle brackets":   {body: "![Alt](</file/1/2>)", want: "/file/1/2"},
-		"first of several": {body: "![A](/file/1/2) and ![B](/file/1/3)", want: "/file/1/2"},
-		"surrounding text": {body: "before\n\n![A](/file/9/99)\n\nafter", want: "/file/9/99"},
-		"external url":     {body: "![A](https://example.com/x.png)", want: "https://example.com/x.png"},
+		"empty":                      {body: "", want: ""},
+		"blank":                      {body: "   ", want: ""},
+		"no image":                   {body: "just text", want: ""},
+		"simple":                     {body: "![Alt](/file/1/2)", want: "/file/1/2"},
+		"with title":                 {body: `![Alt](/file/1/2 "Title")`, want: "/file/1/2"},
+		"angle brackets":             {body: "![Alt](</file/1/2>)", want: "/file/1/2"},
+		"first of several":           {body: "![A](/file/1/2) and ![B](/file/1/3)", want: "/file/1/2"},
+		"surrounding text":           {body: "before\n\n![A](/file/9/99)\n\nafter", want: "/file/9/99"},
+		"external url":               {body: "![A](https://example.com/x.png)", want: "https://example.com/x.png"},
+		"javascript scheme dropped":  {body: "![A](javascript:alert(1))", want: ""},
+		"data scheme dropped":        {body: "![A](data:image/svg+xml;base64,PHN2Zz4=)", want: ""},
+		"protocol-relative dropped":  {body: "![A](//evil.example/pixel.png)", want: ""},
+		"arbitrary relative dropped": {body: "![A](images/x.png)", want: ""},
+		"control char dropped":       {body: "![A](https://example.com/\x00x.png)", want: ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

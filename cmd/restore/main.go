@@ -211,6 +211,10 @@ func runRestoreContext(ctx context.Context, args []string, deps restoreDeps) int
 
 		writef(deps.stdout, "Successfully restored %s (%d DB bytes, %d media file(s), %d media upload(s)) to %s\n",
 			result.Format, result.DBBytes, result.MediaFiles, result.MediaCopies, outputPath)
+		if result.CreatedAt != "" {
+			writef(deps.stdout, "Backup created at: %s\n", result.CreatedAt)
+		}
+		writef(deps.stdout, "Restored databases are data-only: sessions, passkeys, secrets, and pending jobs were cleared; log in again after starting the server.\n")
 		return 0
 	}
 

@@ -19,6 +19,7 @@ export function useNotesLiveSync({
     threadEditNoteID,
     threadEditBody,
     threadEditActive,
+    threadDirty,
     threadSaving,
     isEditing,
     editBody,
@@ -62,6 +63,11 @@ export function useNotesLiveSync({
     let lastEditBodySent = {};
     let threadEditBodySendTimer = null;
     let lastThreadEditBodySent = {};
+    // Last body applied from a remote edit.body frame, per note. Remote
+    // frames may only overwrite content that is clean or that they
+    // themselves produced — never a locally-typed unsaved draft.
+    const lastRemoteBody = {};
+    const lastRemoteThreadBody = {};
 
     watch([isEditing, () => selected.value?.id], ([editing, noteID]) => {
         if (!noteID) return;
@@ -130,8 +136,16 @@ export function useNotesLiveSync({
     function applyRemoteBody(noteID, body, fromDeviceID) {
         const target = selected.value;
         if (!target || target.id !== noteID || fromDeviceID === deviceId) return;
+        if (!isEditing.value) return;
         if (editBody.value === body) return;
-        lastEditBodySent[String(noteID)] = body;
+        // Data-loss guard: never clobber a locally-typed unsaved draft with
+        // a remote live-typing frame. Content that came from remote frames
+        // itself (editBody still equals the last remote-applied body) may be
+        // updated so live typing continues across frames.
+        const key = String(noteID);
+        if (dirty.value && editBody.value !== lastRemoteBody[key]) return;
+        lastRemoteBody[key] = body;
+        lastEditBodySent[key] = body;
         editBody.value = body;
         dirty.value = true;
     }
@@ -139,7 +153,12 @@ export function useNotesLiveSync({
     function applyRemoteThreadBody(noteID, body, fromDeviceID) {
         if (threadEditNoteID.value !== noteID || fromDeviceID === deviceId) return;
         if (threadEditBody.value === body) return;
-        lastThreadEditBodySent[String(noteID)] = body;
+        // Same data-loss guard as the main editor: a locally-edited thread
+        // draft is never overwritten by a remote frame.
+        const key = String(noteID);
+        if (threadDirty.value && threadEditBody.value !== lastRemoteThreadBody[key]) return;
+        lastRemoteThreadBody[key] = body;
+        lastThreadEditBodySent[key] = body;
         threadEditBody.value = body;
     }
 

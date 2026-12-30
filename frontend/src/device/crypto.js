@@ -102,15 +102,26 @@ export function b64ToBuf(b64) {
 }
 
 /**
- * Canonical bytes a pairing payload is signed over: UTF-8 of
- * JSON.stringify({ v, name, id, pub }). Both sides rebuild that exact object
- * from the parsed fields, so key order is deterministic regardless of the
- * wire representation (and unknown extra fields are excluded).
+ * Canonical bytes a pairing payload is signed over. Both sides rebuild that
+ * exact object from the parsed fields, so key order is deterministic
+ * regardless of the wire representation (and unknown extra fields are
+ * excluded).
+ *
+ * Security (L-7): the signed set includes kind, request_id and accepted, not
+ * just {v, name, id, pub}. Previously a captured pair.request signature
+ * verified byte-identically for a forged pair.response{accepted:true} with a
+ * fresh request_id — cross-ceremony signature replay (live-proven). With the
+ * ceremony fields signed, a request signature can no longer replay as a
+ * response (kind differs), nor across request ids, nor as an accept vs a
+ * decline (accepted differs). Old-format signatures simply fail verification.
  */
 function pairingCanonicalBytes(payload) {
     return new TextEncoder().encode(
         JSON.stringify({
             v: payload.v,
+            kind: payload.kind,
+            request_id: payload.request_id,
+            accepted: payload.accepted === true,
             name: payload.name,
             id: payload.id,
             pub: payload.pub,

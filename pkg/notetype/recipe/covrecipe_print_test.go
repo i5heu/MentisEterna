@@ -726,6 +726,11 @@ func TestCovrecipe_PrintRecipe_Action(t *testing.T) {
 		if err := os.WriteFile(devicePath, nil, 0o600); err != nil {
 			t.Fatalf("create device file: %v", err)
 		}
+		// The allowlist permits the operator-configured [printer] device;
+		// tests route their temp device file through that trusted path.
+		oldDevice := config.Get().Printer.Device
+		config.Get().Printer.Device = devicePath
+		t.Cleanup(func() { config.Get().Printer.Device = oldDevice })
 		params := json.RawMessage(`{"device_path":"` + devicePath + `"}`)
 		result, err := plugin.HandleAction(ctx, d.DB, 0, noteID, "print_recipe", params)
 		if err != nil {
@@ -750,9 +755,43 @@ func TestCovrecipe_PrintRecipe_Action(t *testing.T) {
 		}
 	})
 
+	// Regression (security H-1): a client-supplied device_path that is neither
+	// a printer device node nor the configured device must be refused, and the
+	// target file must remain untouched — previously this was an arbitrary
+	// file-overwrite primitive.
+	t.Run("arbitrary device path is refused without touching the file", func(t *testing.T) {
+		d, noteID := seed(t)
+		defer func() { _ = d.Close() }()
+		target := filepath.Join(t.TempDir(), "victim.txt")
+		const original = "ORIGINAL-CONTENT-DO-NOT-TOUCH"
+		if err := os.WriteFile(target, []byte(original), 0o600); err != nil {
+			t.Fatalf("create target: %v", err)
+		}
+		for _, path := range []string{target, "/etc/passwd", "../../etc/passwd", "/tmp/evil", "/dev/full"} {
+			params := json.RawMessage(`{"device_path":"` + path + `"}`)
+			if _, err := plugin.HandleAction(ctx, d.DB, 0, noteID, "print_recipe", params); err == nil {
+				t.Fatalf("device_path %q must be refused by the allowlist", path)
+			} else if !strings.Contains(err.Error(), "refusing device path") {
+				t.Fatalf("device_path %q: expected allowlist refusal, got: %v", path, err)
+			}
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("read target: %v", err)
+		}
+		if string(got) != original {
+			t.Fatalf("target file was modified: %q", got)
+		}
+	})
+
 	t.Run("unwritable device path returns preview", func(t *testing.T) {
 		d, noteID := seed(t)
 		defer func() { _ = d.Close() }()
+		// Route the nonexistent path through the configured device so it
+		// passes the allowlist and exercises the open-failure preview fallback.
+		oldDevice := config.Get().Printer.Device
+		config.Get().Printer.Device = "/nonexistent/covrecipe-printer"
+		t.Cleanup(func() { config.Get().Printer.Device = oldDevice })
 		params := json.RawMessage(`{"device_path":"/nonexistent/covrecipe-printer"}`)
 		result, err := plugin.HandleAction(ctx, d.DB, 0, noteID, "print_recipe", params)
 		if err != nil {
@@ -804,10 +843,14 @@ func TestCovrecipe_PrintRecipe_Action(t *testing.T) {
 
 	t.Run("send failure surfaces as error", func(t *testing.T) {
 		// /dev/full opens successfully but every write fails with ENOSPC,
-		// exercising the post-connect send error branch hermetically.
+		// exercising the post-connect send error branch hermetically. It is
+		// routed through the configured device so it passes the allowlist.
 		if _, err := os.Stat("/dev/full"); err != nil {
 			t.Skip("/dev/full not available")
 		}
+		oldDevice := config.Get().Printer.Device
+		config.Get().Printer.Device = "/dev/full"
+		t.Cleanup(func() { config.Get().Printer.Device = oldDevice })
 		d, noteID := seed(t)
 		defer func() { _ = d.Close() }()
 		params := json.RawMessage(`{"device_path":"/dev/full"}`)
@@ -834,6 +877,9 @@ func TestCovrecipe_PrintRecipe_Action(t *testing.T) {
 		if err := os.WriteFile(devicePath, nil, 0o600); err != nil {
 			t.Fatalf("create device file: %v", err)
 		}
+		oldDevice := config.Get().Printer.Device
+		config.Get().Printer.Device = devicePath
+		t.Cleanup(func() { config.Get().Printer.Device = oldDevice })
 		params := json.RawMessage(`{"device_path":"` + devicePath + `"}`)
 		result, err := plugin.HandleAction(ctx, d.DB, 0, noteID, "print_recipe", params)
 		if err != nil {
@@ -854,6 +900,9 @@ func TestCovrecipe_PrintRecipe_Action(t *testing.T) {
 	t.Run("display servings scales preview amounts", func(t *testing.T) {
 		d, noteID := seed(t)
 		defer func() { _ = d.Close() }()
+		oldDevice := config.Get().Printer.Device
+		config.Get().Printer.Device = "/nonexistent/covrecipe-printer"
+		t.Cleanup(func() { config.Get().Printer.Device = oldDevice })
 		params := json.RawMessage(`{"device_path":"/nonexistent/covrecipe-printer","display_servings":"4"}`)
 		result, err := plugin.HandleAction(ctx, d.DB, 0, noteID, "print_recipe", params)
 		if err != nil {

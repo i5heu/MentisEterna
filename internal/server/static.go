@@ -15,12 +15,20 @@ var inlineScriptTagPattern = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</sc
 type spaHandler struct {
 	root string
 	fs   http.Handler
+	// csp is the server's scoped app CSP (see Server.appCSP); the nonce
+	// variant derives from it so inline-script pages keep the same
+	// connect-src scoping.
+	csp string
 }
 
-func newSPAHandler(root string) http.Handler {
+func newSPAHandler(root, csp string) http.Handler {
+	if strings.TrimSpace(csp) == "" {
+		csp = appContentSecurityPolicy
+	}
 	return &spaHandler{
 		root: root,
 		fs:   http.FileServer(http.Dir(root)),
+		csp:  csp,
 	}
 }
 
@@ -50,7 +58,7 @@ func (h *spaHandler) serveHTMLFile(w http.ResponseWriter, r *http.Request, path 
 	}
 	body, nonce, changed := applyInlineScriptNonce(string(content))
 	if changed {
-		w.Header().Set("Content-Security-Policy", appContentSecurityPolicyWithNonce(nonce))
+		w.Header().Set("Content-Security-Policy", h.cspWithNonce(nonce))
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(body))
@@ -77,10 +85,21 @@ func applyInlineScriptNonce(html string) (string, string, bool) {
 }
 
 func appContentSecurityPolicyWithNonce(nonce string) string {
+	return cspWithNonce(appContentSecurityPolicy, nonce)
+}
+
+// cspWithNonce embeds a per-request nonce into the script-src directive of
+// the given base policy.
+func cspWithNonce(base, nonce string) string {
 	if strings.TrimSpace(nonce) == "" {
-		return appContentSecurityPolicy
+		return base
 	}
-	return strings.Replace(appContentSecurityPolicy, "script-src 'self'", "script-src 'self' 'nonce-"+nonce+"'", 1)
+	return strings.Replace(base, "script-src 'self'", "script-src 'self' 'nonce-"+nonce+"'", 1)
+}
+
+// cspWithNonce derives the nonce variant from the handler's scoped policy.
+func (h *spaHandler) cspWithNonce(nonce string) string {
+	return cspWithNonce(h.csp, nonce)
 }
 
 func generateCSPNonce() string {

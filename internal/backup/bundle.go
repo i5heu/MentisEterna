@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/i5heu/MentisEterna/internal/media"
@@ -51,6 +53,10 @@ type RestoreResult struct {
 	DBBytes     int
 	MediaFiles  int
 	MediaCopies int
+	// CreatedAt is the backup manifest's creation timestamp, surfaced so the
+	// operator can confirm which backup was restored (empty for legacy
+	// bare-database payloads, which carry no manifest).
+	CreatedAt string
 }
 
 // buildBundleToPath builds the self-contained backup bundle (DB snapshot plus
@@ -344,6 +350,14 @@ func RestorePayload(ctx context.Context, bundle io.Reader, outputPath string, st
 	var dbBytes int64
 	defer func() { removeDatabaseTemp(dbTempPath) }()
 	mediaSeen := map[string]bool{}
+	// mediaTemps holds each spooled media object until the database has
+	// passed the restore gate; nothing is uploaded to S3 before that.
+	mediaTemps := map[string]string{}
+	defer func() {
+		for _, p := range mediaTemps {
+			_ = os.Remove(p)
+		}
+	}()
 	uploadETags := map[string]map[string]string{}
 	mediaSizes := map[string]int64{}
 
@@ -361,6 +375,12 @@ func RestorePayload(ctx context.Context, bundle io.Reader, outputPath string, st
 
 		switch hdr.Name {
 		case bundleManifestPath:
+			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+				return RestoreResult{}, fmt.Errorf("bundle manifest entry is not a regular file (typeflag %d)", hdr.Typeflag)
+			}
+			if haveManifest {
+				return RestoreResult{}, fmt.Errorf("bundle contains duplicate manifest entries")
+			}
 			if hdr.Size > maxBundleManifestBytes {
 				return RestoreResult{}, fmt.Errorf("read bundle manifest: %w: size %d exceeds limit %d", errBundleManifestTooLarge, hdr.Size, maxBundleManifestBytes)
 			}
@@ -379,8 +399,12 @@ func RestorePayload(ctx context.Context, bundle io.Reader, outputPath string, st
 			}
 			haveManifest = true
 		case bundleDBPath:
-			removeDatabaseTemp(dbTempPath)
-			dbTempPath = ""
+			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+				return RestoreResult{}, fmt.Errorf("bundle database entry is not a regular file (typeflag %d)", hdr.Typeflag)
+			}
+			if dbTempPath != "" {
+				return RestoreResult{}, fmt.Errorf("bundle contains duplicate database payloads")
+			}
 			tmp, err := os.CreateTemp("", "mentis-restore-db-*")
 			if err != nil {
 				return RestoreResult{}, fmt.Errorf("create database temp: %w", err)
@@ -400,47 +424,33 @@ func RestorePayload(ctx context.Context, bundle io.Reader, outputPath string, st
 				if !haveManifest {
 					return RestoreResult{}, fmt.Errorf("bundle media entry %s encountered before manifest", hdr.Name)
 				}
+				if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+					return RestoreResult{}, fmt.Errorf("bundle media entry %s is not a regular file (typeflag %d)", hdr.Name, hdr.Typeflag)
+				}
 				storageKey := hdr.Name[len(bundleMediaPrefix):]
+				if mediaSeen[storageKey] {
+					return RestoreResult{}, fmt.Errorf("bundle contains duplicate media entry %s", storageKey)
+				}
 				expectedSHA, ok := manifestMediaHash(manifest, storageKey)
 				if !ok {
 					return RestoreResult{}, fmt.Errorf("bundle media entry %s not declared in manifest", storageKey)
 				}
+				if !validRestoreSHA256(expectedSHA) {
+					// An empty or malformed expected hash would skip content
+					// verification entirely; fail closed instead.
+					return RestoreResult{}, fmt.Errorf("bundle media entry %s has no valid ciphertext_sha256 in manifest", storageKey)
+				}
 
+				// Spool only: the object is uploaded to the endpoints after
+				// the database has passed the restore gate, so a hostile
+				// bundle causes no S3 side effects before validation.
 				tmpPath, size, err := spoolRestoreMedia(ctx, tr, storageKey, expectedSHA)
 				if err != nil {
 					return RestoreResult{}, err
 				}
 				mediaSeen[storageKey] = true
 				mediaSizes[storageKey] = size
-				err = func() error { // scope the open file
-					f, err := os.Open(tmpPath)
-					if err != nil {
-						return fmt.Errorf("reopen bundled media %s: %w", storageKey, err)
-					}
-					defer func() { _ = f.Close() }()
-					src := &contextReadSeeker{ctx: ctx, reader: f}
-					for _, ep := range endpoints {
-						if err := ctx.Err(); err != nil {
-							return fmt.Errorf("restore media %s: %w", storageKey, err)
-						}
-						etag, err := store.Put(ctx, ep, storageKey, src, size)
-						if err != nil {
-							return fmt.Errorf("restore media %s to %s: %w", storageKey, ep.ID, err)
-						}
-						if _, err := src.Seek(0, io.SeekStart); err != nil {
-							return fmt.Errorf("rewind bundled media %s: %w", storageKey, err)
-						}
-						if uploadETags[storageKey] == nil {
-							uploadETags[storageKey] = map[string]string{}
-						}
-						uploadETags[storageKey][ep.ID] = etag
-					}
-					return nil
-				}()
-				_ = os.Remove(tmpPath)
-				if err != nil {
-					return RestoreResult{}, err
-				}
+				mediaTemps[storageKey] = tmpPath
 			}
 		}
 	}
@@ -463,12 +473,55 @@ func RestorePayload(ctx context.Context, bundle io.Reader, outputPath string, st
 		return RestoreResult{}, err
 	}
 
-	// Normalize only the spooled copy. The destination is not replaced until
-	// this succeeds and the complete normalized file has been durably copied.
-	if err := normalizeReplicaStateContext(ctx, dbTempPath, manifest.Media, endpoints, uploadETags, mediaSizes); err != nil {
+	// The restore gate runs BEFORE any media upload: a hostile bundle must
+	// cause no S3 side effects before its database has passed integrity and
+	// the semantic gate. The gate also sanitizes the spooled copy (drops
+	// triggers/views, wipes credential and queue tables).
+	if err := validateRestoredDatabaseContext(ctx, dbTempPath); err != nil {
 		return RestoreResult{}, err
 	}
-	if err := validateRestoredDatabaseContext(ctx, dbTempPath); err != nil {
+
+	// Upload the spooled media objects now that the database is validated.
+	for storageKey, tmpPath := range mediaTemps {
+		size := mediaSizes[storageKey]
+		err := func() error { // scope the open file
+			f, err := os.Open(tmpPath)
+			if err != nil {
+				return fmt.Errorf("reopen bundled media %s: %w", storageKey, err)
+			}
+			defer func() { _ = f.Close() }()
+			src := &contextReadSeeker{ctx: ctx, reader: f}
+			for _, ep := range endpoints {
+				if err := ctx.Err(); err != nil {
+					return fmt.Errorf("restore media %s: %w", storageKey, err)
+				}
+				etag, err := store.Put(ctx, ep, storageKey, src, size)
+				if err != nil {
+					return fmt.Errorf("restore media %s to %s: %w", storageKey, ep.ID, err)
+				}
+				if _, err := src.Seek(0, io.SeekStart); err != nil {
+					return fmt.Errorf("rewind bundled media %s: %w", storageKey, err)
+				}
+				if uploadETags[storageKey] == nil {
+					uploadETags[storageKey] = map[string]string{}
+				}
+				uploadETags[storageKey][ep.ID] = etag
+			}
+			return nil
+		}()
+		if err != nil {
+			return RestoreResult{}, err
+		}
+		_ = os.Remove(tmpPath)
+		delete(mediaTemps, storageKey)
+	}
+
+	// Normalize only the spooled copy. The destination is not replaced until
+	// this succeeds and the complete normalized file has been durably copied.
+	// Normalization writes are transactional, parameterized statements generated
+	// by this process, so the gate above remains the last validation of
+	// bundle-controlled content.
+	if err := normalizeReplicaStateContext(ctx, dbTempPath, manifest.Media, endpoints, uploadETags, mediaSizes); err != nil {
 		return RestoreResult{}, err
 	}
 	dbFile, err := os.Open(dbTempPath)
@@ -486,6 +539,7 @@ func RestorePayload(ctx context.Context, bundle io.Reader, outputPath string, st
 		DBBytes:     int(dbBytes),
 		MediaFiles:  len(manifest.Media),
 		MediaCopies: len(manifest.Media) * len(endpoints),
+		CreatedAt:   manifest.CreatedAt,
 	}, nil
 }
 
@@ -527,8 +581,31 @@ func restoreBareDatabaseContext(ctx context.Context, src io.Reader, outputPath s
 }
 
 // validateRestoredDatabaseContext runs SQLite's full integrity check on the
-// spooled copy before any destination replacement. QueryRow returns the first
-// result row; any corruption report other than exactly "ok" is fatal.
+// spooled copy before any destination replacement, then applies the restore
+// semantic gate. QueryRow returns the first result row; any corruption report
+// other than exactly "ok" is fatal.
+//
+// The semantic gate treats a restored database as DATA only (hostile-restored-
+// backup hardening). A bundle is authenticated, but its key holder must not be
+// able to convert passive backup access into interactive admin access:
+//   - Every trigger is DROPPED. Triggers are derived FTS-index maintenance
+//     schema that the migrations recreate on the next db.Open; a restored
+//     trigger body is never trusted because it executes on every subsequent
+//     write — a planted trigger re-arms a backdoor that integrity_check
+//     cannot see, under any name.
+//   - Every view is DROPPED. The application never creates views.
+//   - Credential and transient queue tables are WIPED (sessions,
+//     webauthn_credentials, secrets, note_outbox, upload_sessions): a planted
+//     session row or passkey credential is a permanent passwordless login,
+//     and pending outbox/upload intents auto-execute at boot.
+//   - Non-terminal job_runs rows (planned/running) are DELETED: workers would
+//     otherwise execute attacker-supplied job payloads at boot. Terminal rows
+//     are history and are kept.
+//   - Table names outside the application's known naming schemes are logged
+//     for operator review but NOT refused: passive tables execute nothing once
+//     triggers and views are gone and the credential tables are wiped, and
+//     refusing on unknown names would lock operators out of legitimate older
+//     backups whose since-dropped tables predate the current schema.
 func validateRestoredDatabaseContext(ctx context.Context, path string) error {
 	db, err := sql.Open("sqlite3", path)
 	if err != nil {
@@ -544,7 +621,169 @@ func validateRestoredDatabaseContext(ctx context.Context, path string) error {
 	if result != "ok" {
 		return fmt.Errorf("restored database integrity_check failed: %s", result)
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return sanitizeRestoredDatabase(ctx, db)
+}
+
+// restoreWipedTables are emptied on every restore: credential material and
+// transient queues must never survive a restore (data-only restore).
+var restoreWipedTables = []string{
+	"sessions",
+	"webauthn_credentials",
+	"secrets",
+	"note_outbox",
+	"upload_sessions",
+}
+
+// restoreKnownTables lists the core tables the application's migrations
+// create, including legacy names still present in older backups. Plugin
+// tables are covered by the mandatory ct_<plugin>_ prefix convention.
+var restoreKnownTables = map[string]bool{
+	"auth": true, "sessions": true, "webauthn_credentials": true, "secrets": true,
+	"notes": true, "updates": true, "tags": true, "tags_refs": true, "auto_tags_refs": true,
+	"files": true, "files_refs": true, "files_ocr": true, "files_stt": true, "file_s3": true,
+	"upload_sessions": true,
+	"job_definitions": true, "job_runs": true, "job_definition_stats": true,
+	"device_queue": true, "device_registry": true,
+	"note_outbox": true, "note_search_chunks": true,
+	"schema_migrations": true, "migration_apply_once": true, "migration_rollback": true,
+	"plugin_schema_migrations": true,
+	"notes_fts":                true, "note_body_fts": true, "attachment_text_fts": true, "note_search_fts": true,
+	"vss_notes": true, "vss_note_search": true, "vss_files_ocr": true, "vss_files_stt": true,
+}
+
+// restoreVirtualBases are the fts4/vec0 virtual tables whose companion
+// shadow tables SQLite creates alongside them.
+var restoreVirtualBases = []string{
+	"notes_fts", "note_body_fts", "attachment_text_fts", "note_search_fts",
+	"vss_notes", "vss_note_search", "vss_files_ocr", "vss_files_stt",
+}
+
+// restoreShadowSuffixes are the companion-table suffixes SQLite generates for
+// fts4 (_content/_segments/_segdir/_docsize/_stat) and vec0
+// (_chunks/_info/_rowids/_vector_chunks00) virtual tables.
+var restoreShadowSuffixes = []string{
+	"_content", "_segments", "_segdir", "_docsize", "_stat",
+	"_chunks", "_info", "_rowids", "_vector_chunks00",
+}
+
+// restoreTableKnown reports whether a table name belongs to the application's
+// known naming schemes (core tables, ct_-prefixed plugin tables, engine-
+// internal sqlite_* tables, or a shadow of a known virtual table).
+func restoreTableKnown(name string) bool {
+	if restoreKnownTables[name] {
+		return true
+	}
+	if strings.HasPrefix(name, "ct_") || strings.HasPrefix(name, "sqlite_") {
+		return true
+	}
+	for _, base := range restoreVirtualBases {
+		for _, suffix := range restoreShadowSuffixes {
+			if name == base+suffix {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// quoteSQLiteIdentifier quotes an untrusted schema object name for use in a
+// DDL statement.
+func quoteSQLiteIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// sanitizeRestoredDatabase applies the restore semantic gate to the spooled
+// copy inside one transaction. All statements use quoted identifiers derived
+// from sqlite_master rows of the (integrity-checked) database.
+func sanitizeRestoredDatabase(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin restore semantic gate: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view', 'table')`)
+	if err != nil {
+		return fmt.Errorf("enumerate restored schema: %w", err)
+	}
+	type schemaObject struct {
+		kind string
+		name string
+	}
+	var objects []schemaObject
+	for rows.Next() {
+		var o schemaObject
+		if err := rows.Scan(&o.kind, &o.name); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("enumerate restored schema: %w", err)
+		}
+		objects = append(objects, o)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("enumerate restored schema: %w", err)
+	}
+	_ = rows.Close()
+
+	droppedTriggers, droppedViews := 0, 0
+	var unknownTables []string
+	existing := make(map[string]bool)
+	for _, o := range objects {
+		switch o.kind {
+		case "trigger":
+			// Never trust a restored trigger body: it executes on every
+			// subsequent write. Migrations recreate the FTS triggers on the
+			// next db.Open.
+			if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+quoteSQLiteIdentifier(o.name)); err != nil {
+				return fmt.Errorf("drop restored trigger %q: %w", o.name, err)
+			}
+			droppedTriggers++
+		case "view":
+			if _, err := tx.ExecContext(ctx, `DROP VIEW IF EXISTS `+quoteSQLiteIdentifier(o.name)); err != nil {
+				return fmt.Errorf("drop restored view %q: %w", o.name, err)
+			}
+			droppedViews++
+		case "table":
+			existing[o.name] = true
+			if !restoreTableKnown(o.name) {
+				unknownTables = append(unknownTables, o.name)
+			}
+		}
+	}
+	if droppedTriggers > 0 || droppedViews > 0 {
+		log.Printf("SECURITY restore: dropped %d trigger(s) and %d view(s) from restored database (schema is rebuilt by migrations at next boot)", droppedTriggers, droppedViews)
+	}
+	if len(unknownTables) > 0 {
+		log.Printf("SECURITY restore: restored database contains %d table(s) outside the known naming schemes (passive data only, kept): %s", len(unknownTables), strings.Join(unknownTables, ", "))
+	}
+
+	for _, table := range restoreWipedTables {
+		if !existing[table] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+quoteSQLiteIdentifier(table)); err != nil {
+			return fmt.Errorf("wipe restored table %s: %w", table, err)
+		}
+	}
+	if existing["job_runs"] {
+		// Pending or in-flight work is stale after a restore and would
+		// auto-execute attacker-supplied payloads at boot; terminal rows
+		// are history and stay.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM job_runs WHERE status IN ('planned', 'running')`); err != nil {
+			return fmt.Errorf("clear restored pending job runs: %w", err)
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit restore semantic gate: %w", err)
+	}
+	return nil
 }
 
 // spoolRestoreMedia streams one tar entry through SHA-256 into a temp file.
@@ -665,6 +904,20 @@ func manifestMediaHash(manifest bundleManifest, storageKey string) (string, bool
 		}
 	}
 	return "", false
+}
+
+// validRestoreSHA256 reports whether s is a 64-character lowercase hex SHA-256
+// digest, the only hash shape the backup writer emits for media ciphertext.
+func validRestoreSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // normalizeReplicaState is the background-context form used by package tests

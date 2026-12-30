@@ -1,6 +1,8 @@
 package media
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -12,9 +14,31 @@ type Cache struct {
 	Root string
 }
 
-// PathFor returns the cache file path for a given file ID and ciphertext SHA-256.
+// validCacheHash reports whether s is a 64-char lowercase hex SHA-256 digest.
+func validCacheHash(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, ch := range s {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// PathFor returns the cache file path for a given file ID and ciphertext
+// SHA-256. The hash comes from a DB column, so a hostile or restored database
+// could store "../../..." and escape the cache root on read/delete — the name
+// is therefore validated, and any non-conforming value is replaced by its own
+// SHA-256 digest (the lookup simply misses, which is the safe failure mode).
 func (c Cache) PathFor(fileID int64, ciphertextSHA256 string) string {
-	return filepath.Join(c.Root, fmt.Sprintf("%d-%s.enc", fileID, ciphertextSHA256))
+	name := ciphertextSHA256
+	if !validCacheHash(name) {
+		sum := sha256.Sum256([]byte(name))
+		name = hex.EncodeToString(sum[:])
+	}
+	return filepath.Join(c.Root, fmt.Sprintf("%d-%s.enc", fileID, name))
 }
 
 // Put atomically writes encrypted data to the cache.

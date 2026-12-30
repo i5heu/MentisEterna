@@ -73,6 +73,7 @@ The server populates `plugin.config` and `plugin.view` on note detail responses 
 
 - `GET /note-types` — catalog of all available note types (includes synthetic `standard` type)
 - `GET /notes/:id` — note detail with `plugin.config` and `plugin.view`
+- Note create/update validate `type` against the plugin registry (+ synthetic `standard`) and map a non-existent `parent_id` to 400, not 500 (§3.24); tag names are capped at 100 runes in `tags.NormalizeName` (M-13), the choke point for manual, auto-tag, and MCP writes; search queries are capped (500 runes / 24 FTS terms / 500 candidates per FTS scan, M-12)
 - `POST /notes/:id/privacy` — toggle the `high_private` flag (remote LLM providers never read the note)
 - `GET /notes/:id/related` — semantic neighbor notes (vector search, excludes self/ancestors/children)
 - `POST /notes/chat` — archive chat (RAG): answers questions over your notes, NDJSON stream (see "Archive Chat & Related Notes")
@@ -184,8 +185,11 @@ checklist), `add_todo` (creates a real task note through the same
 `set_todo_status`, `toggle_subtask` (both delegate to the task plugin's
 `HandleAction`, so validation and `completed_at` semantics are identical).
 Notes marked `high_private` are invisible to all of these except `add_todo`:
-`list_todos` filters them out and the note-addressing tools refuse with an
-in-band "marked highly private" error.
+`list_todos` filters them out and the note-addressing tools refuse with the
+same uniform "not found" error as a missing note (L-7: a distinct privacy
+error would let any MCP credential holder map note existence, type, and the
+privacy flag). MCP responses also cap every free-text field (M-4) and
+`add_todo` refuses oversized inputs.
 
 Wiring an MCP client (Mistral Vibe):
 
@@ -497,10 +501,11 @@ Three intertwined features built on the chunked vector index
     agents behind the MCP endpoint must not read or act on them:
     `list_todos` never lists them (the filter is baked into the shared task
     select in `internal/server/mcp.go`), `get_todo` / `set_todo_status` /
-    `toggle_subtask` refuse with a caller-visible "marked highly private"
-    in-band error, and `add_todo` is unaffected (it creates a fresh,
-    non-private note). The proxy tunnel runs the same `handleMCP` handler,
-    so relayed requests are covered identically.
+    `toggle_subtask` refuse with the same uniform "not found" error as a
+    missing or wrong-type note (L-7 — no existence/type/privacy oracle for
+    MCP credential holders), and `add_todo` is unaffected (it creates a
+    fresh, non-private note). The proxy tunnel runs the same `handleMCP`
+    handler, so relayed requests are covered identically.
 - Local paths (embeddings, search, related notes, backups) are
   unaffected: the flag only guards outbound remote inference.
 - Plugintest's notes-table schema carries the column; tests that create
@@ -1366,7 +1371,7 @@ INSERT INTO vss_notes(rowid, body_embedding) VALUES (?, ?);
 
 **Embedding dimension**: 2560. The mock embedder in tests uses 2560 — keep them in sync with whichever embedding model you use.
 
-**Auth**: Password-based (Argon2id, stored in `auth` table; legacy SHA-512 hashes verify and upgrade in-place after successful login) + WebAuthn passkeys. Sessions last 24 hours. `initAdminPassword()` runs at server startup.
+**Auth**: Password-based (Argon2id, stored in `auth` table; legacy SHA-512 hashes verify and upgrade in-place after successful login) + WebAuthn passkeys. Sessions last 24 hours. `initAdminPassword()` runs at server startup. The app is **single-account**: boot refuses any database carrying non-`admin` `auth` rows (`db.NonAdminAccounts`, L-22) because the live hub's broadcast/replay log and the device registry are account-blind by design.
 
 **Static serving**: Go server serves `FrontEndDist/` as an SPA (falls back to `index.html` for unknown paths). Must `npm run build` to reflect frontend changes in production mode.
 
@@ -1513,7 +1518,7 @@ Design notes:
 
 ## Encrypted Backups
 
-AES-256-GCM encrypted database backups to S3, with automated retention (max 3/day for 7d, 1/week for 3m, 1/month for 5y). New objects use the streaming `MEB1` version 2 format: bounded-memory chunks plus an authenticated final chunk-count marker that rejects strict-prefix truncation and trailing data. Nonempty version 1 chunk streams and legacy one-shot objects remain restorable; ambiguous header-only v1 payloads are rejected. Restore runs SQLite `PRAGMA integrity_check` before atomic installation. Full documentation: [`docs/Backups.md`](docs/Backups.md).
+AES-256-GCM encrypted database backups to S3, with automated retention (max 3/day for 7d, 1/week for 3m, 1/month for 5y). New objects use the streaming `MEB1` version 2 format: bounded-memory chunks plus an authenticated final chunk-count marker that rejects strict-prefix truncation and trailing data. Single-chunk version 1 streams and legacy one-shot objects (≤512 MiB) remain restorable; multi-chunk v1 streams are refused (no final marker ⇒ truncation undetectable) and ambiguous header-only v1 payloads are rejected. Restore runs SQLite `PRAGMA integrity_check` plus a semantic gate before atomic installation: all triggers/views are dropped (migrations rebuild them at next boot), `sessions`/`webauthn_credentials`/`secrets`/`note_outbox`/`upload_sessions` are wiped, and non-terminal `job_runs` rows are deleted — a restore is data-only. Media uploads happen only after the gate passes. Full documentation: [`docs/Backups.md`](docs/Backups.md).
 
 Key files:
 

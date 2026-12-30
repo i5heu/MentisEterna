@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -204,7 +205,10 @@ func (c *ChatClient) doCompleteStream(messages []chatMessage, onDelta func(ChatD
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := bufio.NewReader(resp.Body).ReadString(0)
+		// Bounded preview: a hostile provider must not be able to force an
+		// unbounded error-body read (M-14). ReadString(0) previously read to
+		// EOF — a multi-GB error page would OOM the server.
+		body := readErrorPreview(resp.Body)
 		return "", "", nil, fmt.Errorf("llm request to %s returned %d: %s", url, resp.StatusCode, body)
 	}
 
@@ -224,7 +228,9 @@ func (c *ChatClient) doCompleteStream(messages []chatMessage, onDelta func(ChatD
 		return nil
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
+	// The total stream is bounded as well as the per-line buffer: a hostile
+	// provider cannot stream unbounded bytes into memory (M-14).
+	scanner := bufio.NewScanner(io.LimitReader(resp.Body, maxChatResponseBytes))
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

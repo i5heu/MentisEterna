@@ -203,10 +203,13 @@ describe("teleport queue send/ack semantics", () => {
         expect(acks).toEqual([{ type: "device.ack", queue_id: 42 }]);
     });
 
-    test("acks are sent even when processing throws (poison frames drain)", async () => {
+    test("decryption failures are NOT acked (tampered frames stay queued)", async () => {
         const { remote } = await pairedRemote();
-        // Encrypted with the WRONG key (other party), so decryption fails —
-        // the frame must still be acked so the queue row is retired.
+        // Encrypted with the WRONG key (other party), so decryption fails.
+        // The frame must NOT be acked (M-8): acking would retire the queue
+        // row and let a tampering relay silently destroy a delivery the
+        // sender saw as delivered. Left unacked, the row redelivers
+        // idempotently, bounded by the queue TTL.
         const stranger = await generateDeviceKeyPair();
         const me = await getOrCreateDevice();
         const wrongKey = await deriveSessionKey(stranger.privateKeyJwk, me.publicKeyJwk);
@@ -222,7 +225,27 @@ describe("teleport queue send/ack semantics", () => {
             }),
         ).rejects.toThrow();
         const acks = sentEnvelopes().filter((m) => m.type === "device.ack");
-        expect(acks).toEqual([{ type: "device.ack", queue_id: 7 }]);
+        expect(acks).toHaveLength(0);
+    });
+
+    test("processable frames that decrypt but are irrelevant are still acked", async () => {
+        // A well-encrypted frame from a paired peer that fails the bounds
+        // checks is processable garbage: ack it so the row retires (only
+        // decryption failures stay queued).
+        const { remote } = await pairedRemote();
+        const key = await deriveSessionKey(remote.privateKeyJwk, (await getOrCreateDevice()).publicKeyJwk);
+        const data = await encryptJSON(key, { op: "chunk", total: 0, seq: 0, size: 0 });
+
+        const result = await handleDeviceMsg({
+            type: "device.msg",
+            from_device_id: await fingerprint(remote.publicKeyJwk),
+            channel: "teleport",
+            queue_id: 8,
+            data,
+        });
+        expect(result).toBeNull();
+        const acks = sentEnvelopes().filter((m) => m.type === "device.ack");
+        expect(acks).toEqual([{ type: "device.ack", queue_id: 8 }]);
     });
 
     test("frames without a queue_id (direct delivery) are not acked", async () => {
@@ -317,5 +340,121 @@ describe("teleport queue send/ack semantics", () => {
         // a poison frame on every reconnect until the TTL runs out.
         const acks = sentEnvelopes().filter((m) => m.type === "device.ack");
         expect(acks).toEqual([{ type: "device.ack", queue_id: 99 }]);
+    });
+});
+
+describe("teleport reassembly bounds (security M-7/L-12/B.16)", () => {
+    beforeEach(() => {
+        storage.clear();
+        sendLiveMessage.mockClear();
+        setIncomingHandler(null);
+        setProgressHandler(null);
+    });
+    afterEach(() => {
+        setIncomingHandler(null);
+    });
+
+    test("a frame claiming a huge size allocates nothing and is dropped", async () => {
+        const { remote } = await pairedRemote();
+        // 256 MiB claim from a 1-byte payload: previously this allocated the
+        // claimed 256 MiB on completion. Now the merged buffer is allocated
+        // from RECEIVED bytes and the size mismatch drops the transfer first.
+        const frame = {
+            op: "chunk",
+            transfer_id: "bomb-1",
+            kind: "file",
+            name: "bomb.bin",
+            mime: "application/octet-stream",
+            size: 256 * 1024 * 1024,
+            total: 1,
+            seq: 0,
+            data: btoa("x"),
+        };
+        const result = await deliverInboundChunk(remote, frame, 1);
+        expect(result).toBeNull();
+    });
+
+    test("out-of-range seq, oversized total, and invalid size are refused", async () => {
+        const { remote } = await pairedRemote();
+        const base = {
+            op: "chunk",
+            transfer_id: "t2",
+            kind: "text",
+            size: 5,
+            total: 1,
+            seq: 0,
+            data: btoa("hello"),
+        };
+        expect(await deliverInboundChunk(remote, { ...base, transfer_id: "t2a", seq: 5 }, 2)).toBeNull();
+        expect(await deliverInboundChunk(remote, { ...base, transfer_id: "t2b", total: 5_000_000 }, 3)).toBeNull();
+        expect(await deliverInboundChunk(remote, { ...base, transfer_id: "t2c", total: 0 }, 4)).toBeNull();
+        expect(await deliverInboundChunk(remote, { ...base, transfer_id: "t2d", size: -1 }, 5)).toBeNull();
+        expect(await deliverInboundChunk(remote, { ...base, transfer_id: "t2e", size: Number.NaN }, 6)).toBeNull();
+        expect(
+            await deliverInboundChunk(remote, { ...base, transfer_id: "t2f", size: 300 * 1024 * 1024 }, 7),
+        ).toBeNull();
+    });
+
+    test("a different peer cannot inject chunks into an in-flight transfer", async () => {
+        const { remote } = await pairedRemote();
+        const other = await generateDeviceKeyPair();
+        await addPeer("Other Dev", other.publicKeyJwk);
+
+        const first = {
+            op: "chunk",
+            transfer_id: "t3",
+            kind: "text",
+            size: 11,
+            total: 2,
+            seq: 0,
+            data: btoa("hello "),
+        };
+        expect(await deliverInboundChunk(remote, first, 10)).toBeNull(); // in progress
+
+        // Same transfer_id from the OTHER peer must be refused.
+        const me = await getOrCreateDevice();
+        const key = await deriveSessionKey(other.privateKeyJwk, me.publicKeyJwk);
+        const data = await encryptJSON(key, { ...first, seq: 1, data: btoa("world") });
+        const result = await handleDeviceMsg({
+            type: "device.msg",
+            from_device_id: await fingerprint(other.publicKeyJwk),
+            channel: "teleport",
+            queue_id: 11,
+            data,
+        });
+        expect(result).toBeNull();
+    });
+
+    test("claimed size must equal the received byte sum", async () => {
+        const { remote } = await pairedRemote();
+        const frame = {
+            op: "chunk",
+            transfer_id: "t4",
+            kind: "text",
+            size: 999,
+            total: 1,
+            seq: 0,
+            data: btoa("hello"),
+        };
+        expect(await deliverInboundChunk(remote, frame, 12)).toBeNull();
+    });
+
+    test("a consistent transfer still assembles", async () => {
+        const { remote } = await pairedRemote();
+        const incoming = [];
+        setIncomingHandler((item) => incoming.push(item));
+        const base = {
+            op: "chunk",
+            transfer_id: "t5",
+            kind: "text",
+            size: 11,
+            total: 2,
+        };
+        expect(
+            await deliverInboundChunk(remote, { ...base, seq: 1, data: btoa("world") }, 13),
+        ).toBeNull();
+        const done = await deliverInboundChunk(remote, { ...base, seq: 0, data: btoa("hello ") }, 14);
+        expect(done).toMatchObject({ kind: "text", text: "hello world" });
+        expect(incoming).toHaveLength(1);
     });
 });

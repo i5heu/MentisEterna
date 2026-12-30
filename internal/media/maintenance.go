@@ -73,9 +73,20 @@ func (s *Service) PendingInlineCleanupTask(ctx context.Context, rt *jobs.RunCont
 }
 
 func (s *Service) deleteReplicas(ctx context.Context, fileID int64) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	rec, err := s.loadFileRecordContext(ctx, fileID)
 	if err != nil {
 		return "", err
+	}
+	// Live-file guard: replica deletion is only ever enqueued for soft-deleted
+	// files. Without this check, a stale delete job retried after a DB restore
+	// (which resurrects the file row) would destroy the cache and ALL replicas
+	// of a live file — permanent loss.
+	if rec.DeletedAt == nil {
+		log.Printf("media: refusing replica delete for file %d: not soft-deleted (stale job after restore?)", fileID)
+		return fmt.Sprintf("Skipped replica delete for file %d: file is not soft-deleted", fileID), nil
 	}
 
 	var errs []error

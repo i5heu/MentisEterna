@@ -255,8 +255,11 @@ func TestMCPEndpointDisabled(t *testing.T) {
 
 // TestMCPAuthThrottle verifies brute-force defense: unauthenticated failures
 // are free up to a threshold, then the client IP is blocked with 429 +
-// Retry-After — regardless of whether a later attempt carries the right
-// token. Another IP is unaffected, and a successful auth lifts its block.
+// Retry-After for further UNAUTHENTICATED attempts. Authentication runs
+// before the throttle, so a valid credential is never locked out by an
+// attacker poisoning the shared IP bucket (the previous ordering let 11
+// wrong tokens block the correct one — a trivial denial of service).
+// Another IP is unaffected.
 func TestMCPAuthThrottle(t *testing.T) {
 	s, token := newMCPTestServer(t)
 
@@ -267,7 +270,7 @@ func TestMCPAuthThrottle(t *testing.T) {
 		}
 	}
 
-	// Next failure from the same source is blocked before auth.
+	// Further bad attempts from the same source are blocked.
 	w := mcpPerform(t, s, "bad-guess", "ping", `{}`)
 	if w.Code != http.StatusTooManyRequests {
 		t.Fatalf("after threshold: HTTP %d, want 429", w.Code)
@@ -276,9 +279,10 @@ func TestMCPAuthThrottle(t *testing.T) {
 		t.Fatal("429 response must carry Retry-After")
 	}
 
-	// Even the valid token is blocked from that source while blocked.
-	if w := mcpPerform(t, s, token, "ping", `{}`); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("valid token while blocked: HTTP %d, want 429", w.Code)
+	// The valid token is NOT blocked: authentication precedes the throttle,
+	// so brute-force poisoning cannot deny service to the legitimate client.
+	if w := mcpPerform(t, s, token, "ping", `{}`); w.Code != http.StatusOK {
+		t.Fatalf("valid token while blocked: HTTP %d, want 200 (auth must precede throttle)", w.Code)
 	}
 
 	// A different source IP is unaffected and authenticates normally.
@@ -674,23 +678,34 @@ func TestMCPHighPrivateWall(t *testing.T) {
 		}
 	}
 
-	// Every note-addressing tool must refuse with a caller-visible,
-	// in-band error (isError, not a protocol error) that names the reason.
-	// get_todo additionally must not echo any of the note's content.
+	// L-7: every note-addressing tool must refuse a private note with the
+	// EXACT same error as a missing note — no existence/type/privacy oracle
+	// for MCP credential holders. get_todo additionally must not echo any
+	// of the note's content.
+	missingID := int64(999999)
+	wantGetErr := fmt.Sprintf("task note %d not found", privateID)
+
 	text, isErr, rpcErr = mcpToolCall(t, s, token, "get_todo", fmt.Sprintf(`{"note_id":%d}`, privateID))
-	if rpcErr != nil || !isErr {
-		t.Fatalf("get_todo private: rpc=%+v isErr=%v, want in-band tool error", rpcErr, isErr)
+	if rpcErr == nil || rpcErr.Code != -32602 || isErr {
+		t.Fatalf("get_todo private: rpc=%+v isErr=%v, want -32602 protocol error", rpcErr, isErr)
 	}
-	if !strings.Contains(text, "highly private") {
-		t.Fatalf("get_todo private: refusal must explain the privacy reason, got %q", text)
+	if rpcErr.Message != wantGetErr {
+		t.Fatalf("get_todo private: message = %q, want %q (uniform with missing)", rpcErr.Message, wantGetErr)
 	}
 	if strings.Contains(text, "secret body") || strings.Contains(text, "secret description") {
 		t.Fatalf("get_todo private: content leaked in refusal: %s", text)
 	}
+	// Byte-identical to the missing-note refusal.
+	_, _, missingRpcErr := mcpToolCall(t, s, token, "get_todo", fmt.Sprintf(`{"note_id":%d}`, missingID))
+	if missingRpcErr == nil || missingRpcErr.Code != rpcErr.Code ||
+		missingRpcErr.Message != fmt.Sprintf("task note %d not found", missingID) {
+		t.Fatalf("get_todo missing: rpc=%+v, want the same -32602 not-found shape", missingRpcErr)
+	}
 
 	text, isErr, rpcErr = mcpToolCall(t, s, token, "set_todo_status", fmt.Sprintf(`{"note_id":%d,"status":"done"}`, privateID))
-	if rpcErr != nil || !isErr || !strings.Contains(text, "highly private") {
-		t.Fatalf("set_todo_status private: rpc=%+v isErr=%v text=%s, want privacy refusal", rpcErr, isErr, text)
+	if rpcErr == nil || rpcErr.Code != -32602 || isErr ||
+		rpcErr.Message != fmt.Sprintf("note %d not found", privateID) {
+		t.Fatalf("set_todo_status private: rpc=%+v isErr=%v text=%s, want uniform -32602 not-found", rpcErr, isErr, text)
 	}
 	// The refused write must not have taken effect.
 	var status string
@@ -702,8 +717,9 @@ func TestMCPHighPrivateWall(t *testing.T) {
 	}
 
 	text, isErr, rpcErr = mcpToolCall(t, s, token, "toggle_subtask", fmt.Sprintf(`{"subtask_id":%d,"checked":true}`, subtaskID))
-	if rpcErr != nil || !isErr || !strings.Contains(text, "highly private") {
-		t.Fatalf("toggle_subtask private: rpc=%+v isErr=%v text=%s, want privacy refusal", rpcErr, isErr, text)
+	if rpcErr == nil || rpcErr.Code != -32602 || isErr ||
+		rpcErr.Message != fmt.Sprintf("note %d not found", privateID) {
+		t.Fatalf("toggle_subtask private: rpc=%+v isErr=%v text=%s, want uniform -32602 not-found", rpcErr, isErr, text)
 	}
 	var checked int
 	if err := s.db.QueryRow(`SELECT checked FROM ct_task_subtasks WHERE id = ?`, subtaskID).Scan(&checked); err != nil {

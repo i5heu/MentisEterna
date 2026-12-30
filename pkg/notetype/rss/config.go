@@ -27,6 +27,12 @@ const (
 	defaultRetention  = 90
 	defaultThreshold  = 5
 	defaultFeedLength = 200_000 // max stored chars per feed_content/full_content
+
+	// maxFeedNameRunes caps a feed's display name (user-typed or auto-filled
+	// from the feed title). The name is serialized into every view row and
+	// injected into classify prompts, so an uncapped name balloons every
+	// note open and every prompt.
+	maxFeedNameRunes = 200
 )
 
 // Feed is one feed entry in the reader's config.
@@ -146,8 +152,18 @@ func (cfg *Config) normalize() {
 	}
 	for i := range cfg.Feeds {
 		cfg.Feeds[i].URL = normalizeFeedURL(cfg.Feeds[i].URL)
-		cfg.Feeds[i].Name = strings.TrimSpace(cfg.Feeds[i].Name)
+		cfg.Feeds[i].Name = clipFeedName(strings.TrimSpace(cfg.Feeds[i].Name))
 	}
+}
+
+// clipFeedName truncates a feed display name to maxFeedNameRunes without a
+// suffix marker (unlike clipRunes, which is for content bodies).
+func clipFeedName(s string) string {
+	r := []rune(s)
+	if len(r) <= maxFeedNameRunes {
+		return s
+	}
+	return string(r[:maxFeedNameRunes])
 }
 
 // SaveConfig implements notetype.ConfigSaver.
@@ -266,6 +282,7 @@ func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID 
 			return nil, fmt.Errorf("rss: scan feed: %w", err)
 		}
 		f.Enabled = enabled != 0
+		f.Name = clipFeedName(f.Name) // legacy rows may predate the cap
 		cfg.Feeds = append(cfg.Feeds, f)
 	}
 	if err := rows.Err(); err != nil {

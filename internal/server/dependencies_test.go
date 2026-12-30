@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/i5heu/MentisEterna/internal/config"
@@ -59,9 +60,19 @@ func TestNewWithDependenciesOwnsConfigAndPluginSnapshot(t *testing.T) {
 	other := NewWithDependencies(otherDB, ":0", Dependencies{
 		Config: &cfg, Plugins: map[string]notetype.Plugin{},
 	})
-	otherNote, err := other.createNoteCore(context.Background(), createNoteInput{Title: "B", Type: "dependency_isolation_a"})
+	// §3.24: an unregistered type is refused even against an empty snapshot.
+	if _, err := other.createNoteCore(context.Background(), createNoteInput{Title: "B", Type: "dependency_isolation_a"}); err == nil {
+		t.Fatal("create with unregistered type succeeded against an empty plugin registry")
+	} else {
+		var badReq *notetype.BadRequestError
+		if !errors.As(err, &badReq) {
+			t.Fatalf("create with unregistered type: err = %v, want BadRequestError", err)
+		}
+	}
+	// The synthetic standard type stays creatable and resolves no plugin.
+	otherNote, err := other.createNoteCore(context.Background(), createNoteInput{Title: "B", Type: "standard"})
 	if err != nil {
-		t.Fatalf("create with empty plugin registry: %v", err)
+		t.Fatalf("create standard with empty plugin registry: %v", err)
 	}
 	if otherNote.Plugin != nil {
 		t.Fatalf("empty registry resolved a plugin: %#v", otherNote.Plugin)

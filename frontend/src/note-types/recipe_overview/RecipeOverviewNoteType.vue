@@ -90,8 +90,8 @@
                     class="recipe-select-row"
                 >
                     <img
-                        v-if="r.thumbnail_url"
-                        :src="r.thumbnail_url"
+                        v-if="safeThumbnailSrc(r.thumbnail_url)"
+                        :src="safeThumbnailSrc(r.thumbnail_url)"
                         :alt="`${r.title} thumbnail`"
                         class="recipe-thumbnail"
                         loading="lazy"
@@ -657,6 +657,7 @@ import {
     formatRatingStars,
     normalizeRating,
     normalizeString,
+    safeThumbnailSrc,
 } from "./shared.js";
 
 const props = defineProps({

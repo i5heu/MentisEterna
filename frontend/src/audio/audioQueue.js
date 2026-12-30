@@ -52,6 +52,30 @@ export function ingestTokenFromURL(search = "") {
     return new URLSearchParams(search).get("token") || "";
 }
 
+/**
+ * Remove the ?token= credential from a URL, returning the scrubbed
+ * path+query+hash, or null when there is nothing to scrub (or the URL is
+ * unparseable). Pure so it is unit-testable; the recorder page applies the
+ * result via history.replaceState immediately after reading the token, so a
+ * permanent credential never lingers in history entries, proxy logs, or
+ * screenshots.
+ * @param {string} href full URL, e.g. window.location.href
+ * @returns {string|null}
+ */
+export function scrubIngestTokenFromURL(href) {
+    try {
+        const url = new URL(href);
+        if (!url.searchParams.has("token")) {
+            return null;
+        }
+        url.searchParams.delete("token");
+        const search = url.searchParams.toString();
+        return url.pathname + (search ? "?" + search : "") + url.hash;
+    } catch {
+        return null;
+    }
+}
+
 /** Persist (or overwrite) a pending recording entry. */
 export async function addPendingAudio(entry) {
     const db = await openDB();

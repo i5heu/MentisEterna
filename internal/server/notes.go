@@ -14,6 +14,7 @@ import (
 	"github.com/i5heu/MentisEterna/internal/notebody"
 	"github.com/i5heu/MentisEterna/internal/searchindex"
 	"github.com/i5heu/MentisEterna/pkg/notetype"
+	"github.com/mattn/go-sqlite3"
 )
 
 // NoteSummary is the lightweight response shape for list endpoints.
@@ -323,6 +324,30 @@ func validateParentRef(q interface {
 	return &notetype.BadRequestError{Message: "parent chain too deep"}
 }
 
+// parentFKError maps a SQLite foreign-key violation on notes.parent_id to a
+// client error: a non-existent parent is a 400, not a 500 (§3.24). The FK
+// inside the transaction stays the authoritative existence check (the parent
+// can be deleted after any pre-check); this only translates its error.
+// Returns nil when err is not an FK violation.
+func parentFKError(err error) error {
+	var sqliteErr sqlite3.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintForeignKey {
+		return &notetype.BadRequestError{Message: "parent note not found"}
+	}
+	return nil
+}
+
+// validNoteType reports whether t is a usable note type: the synthetic
+// "standard" type or a registered plugin ID. Unknown types are refused at the
+// API boundary (§3.24) so a typo cannot persist a note no renderer can repair.
+func (s *Server) validNoteType(t string) bool {
+	if t == "standard" {
+		return true
+	}
+	_, ok := s.pluginRegistry()[t]
+	return ok
+}
+
 // createNoteCore creates a note with its body, plugin config, and tags, plus
 // every post-creation side effect (recipe classification, media
 // reconciliation, embedding/title/auto-tag jobs, live notification). Invalid
@@ -335,6 +360,9 @@ func (s *Server) createNoteCore(ctx context.Context, in createNoteInput) (NoteDe
 	}
 	if in.Type == "" {
 		in.Type = "standard"
+	}
+	if !s.validNoteType(in.Type) {
+		return NoteDetail{}, &notetype.BadRequestError{Message: fmt.Sprintf("unknown note type %q", in.Type)}
 	}
 
 	// Validate custom data against the plugin, if any.
@@ -359,6 +387,9 @@ func (s *Server) createNoteCore(ctx context.Context, in createNoteInput) (NoteDe
 
 	res, err := tx.Exec(`INSERT INTO notes (title, parent_id, type, high_private) VALUES (?, ?, ?, ?)`, in.Title, in.ParentID, in.Type, in.HighPrivate)
 	if err != nil {
+		if fkErr := parentFKError(err); fkErr != nil {
+			return NoteDetail{}, fkErr
+		}
 		return NoteDetail{}, err
 	}
 	id, _ := res.LastInsertId()
@@ -387,7 +418,7 @@ func (s *Server) createNoteCore(ctx context.Context, in createNoteInput) (NoteDe
 		notifyIDs = append(notifyIDs, *in.ParentID)
 	}
 	effects := noteWriteEffects{
-		vssIndex: true, generateTitle: !userProvidedTitle, titleBody: resolvedBody,
+		vssIndex: true, generateTitle: !userProvidedTitle,
 		autoTags: true, liveReason: "created", liveNoteIDs: notifyIDs,
 	}
 	if err := s.recordNoteEffectsTx(ctx, tx, id, effects); err != nil {
@@ -468,6 +499,10 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 	if in.Type == "" {
 		in.Type = "standard"
 	}
+	if !s.validNoteType(in.Type) {
+		http.Error(w, fmt.Sprintf("unknown note type %q", in.Type), http.StatusBadRequest)
+		return
+	}
 
 	// Validate custom data against the plugin.
 	if plugin, exists := s.pluginRegistry()[in.Type]; exists && len(in.CustomData) > 0 {
@@ -534,6 +569,10 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := tx.Exec(`UPDATE notes SET title = ?, parent_id = ?, type = ? WHERE id = ?`, in.Title, in.ParentID, in.Type, id)
 	if err != nil {
+		if fkErr := parentFKError(err); fkErr != nil {
+			http.Error(w, fkErr.Error(), http.StatusBadRequest)
+			return
+		}
 		writeErr(w, err)
 		return
 	}
@@ -574,7 +613,7 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		notifyIDs = append(notifyIDs, *in.ParentID)
 	}
 	effects := noteWriteEffects{
-		vssIndex: true, generateTitle: !userProvidedTitle, titleBody: resolvedBody,
+		vssIndex: true, generateTitle: !userProvidedTitle,
 		autoTags: true, liveReason: "updated", liveNoteIDs: notifyIDs,
 	}
 	if err := s.recordNoteEffectsTx(ctx, tx, id, effects); err != nil {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -101,8 +102,19 @@ func llmRequestTimeout() time.Duration {
 // request_timeout_sec, default 600s): without it a wedged LocalAI connection
 // blocks the calling worker goroutine forever, defeating the job watchdog.
 func newLLMHTTPClient() *http.Client {
+	return newLLMHTTPClientFor(llmBaseURL())
+}
+
+// newLLMHTTPClientFor is newLLMHTTPClient for a specific endpoint. The
+// tls_insecure skip applies only when the endpoint matches the configured
+// [llm] base_url host (see tlsInsecureFor) — the flag documents "skip TLS
+// verification for the LLM backend", and must not silently disable
+// certificate verification for every remote provider client (note-sourced
+// OpenRouter/Mistral URLs, hosted OCR/STT endpoints), where a MITM would
+// harvest API keys and prompt content.
+func newLLMHTTPClientFor(baseURL string) *http.Client {
 	base := http.RoundTripper(http.DefaultTransport)
-	if config.Get().LLM.TLSInsecure {
+	if tlsInsecureFor(baseURL) {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 		base = tr
@@ -111,6 +123,34 @@ func newLLMHTTPClient() *http.Client {
 		Transport: &throttledTransport{base: base},
 		Timeout:   llmRequestTimeout(),
 	}
+}
+
+// tlsInsecureFor reports whether [llm] tls_insecure applies to a client for
+// baseURL: only when the endpoint's host:port matches the configured
+// [llm] base_url host:port (the "LLM backend" the flag documents).
+func tlsInsecureFor(baseURL string) bool {
+	if !config.Get().LLM.TLSInsecure {
+		return false
+	}
+	cfgURL := strings.TrimSpace(config.Get().LLM.BaseURL)
+	if cfgURL == "" {
+		cfgURL = "http://localhost:8080"
+	}
+	return sameHostPort(baseURL, cfgURL)
+}
+
+// sameHostPort reports whether two URLs share host and port (scheme is
+// ignored: the flag concerns the endpoint, not the transport).
+func sameHostPort(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	if errA != nil || errB != nil {
+		return false
+	}
+	if !strings.EqualFold(ua.Hostname(), ub.Hostname()) {
+		return false
+	}
+	return ua.Port() == ub.Port()
 }
 
 // llmBaseURL returns the LocalAI base URL, configurable via config.toml
@@ -127,16 +167,33 @@ func llmBaseURL() string {
 type EmbeddingClient struct {
 	BaseURL string
 	Model   string
-	http    *http.Client
+	// ExpectedDim is the embedding dimension the application's vector tables
+	// declare (ExpectedEmbeddingDimensions). When non-zero, every response is
+	// validated against it before the vector can reach a write or a query —
+	// a provider returning a wrong-dimension vector must fail here with a
+	// clear error instead of surfacing as a confusing vec0 mismatch at the
+	// write boundary (M-24). Zero disables the check (direct construction in
+	// tests).
+	ExpectedDim int
+	http        *http.Client
 }
+
+// ExpectedEmbeddingDimensions is the dimension of the application's embedding
+// model. The vector tables (vss_notes, vss_note_search, vss_files_ocr,
+// vss_files_stt) declare this dimension, and every embedding response is
+// validated against it before use. Single source of truth for both the
+// schema (internal/db) and the client validation.
+const ExpectedEmbeddingDimensions = 2560
 
 // NewEmbeddingClient creates a client with sensible defaults. The base URL and
 // model are read from config.toml ([llm] base_url and embedding_model).
 func NewEmbeddingClient() *EmbeddingClient {
+	baseURL := llmBaseURL()
 	return &EmbeddingClient{
-		BaseURL: llmBaseURL(),
-		Model:   config.Get().LLM.EmbeddingModel,
-		http:    newLLMHTTPClient(),
+		BaseURL:     baseURL,
+		Model:       config.Get().LLM.EmbeddingModel,
+		ExpectedDim: ExpectedEmbeddingDimensions,
+		http:        newLLMHTTPClientFor(baseURL),
 	}
 }
 
@@ -182,7 +239,7 @@ func NewChatClientWithKey(baseURL, model, apiKey string) *ChatClient {
 		BaseURL: baseURL,
 		Model:   model,
 		APIKey:  apiKey,
-		http:    newLLMHTTPClient(),
+		http:    newLLMHTTPClientFor(baseURL),
 	}
 }
 
@@ -245,7 +302,7 @@ func (c *EmbeddingClient) GenerateEmbeddingContext(ctx context.Context, text str
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body := readErrorPreview(resp.Body)
 		return nil, fmt.Errorf("localai returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -258,7 +315,14 @@ func (c *EmbeddingClient) GenerateEmbeddingContext(ctx context.Context, text str
 		return nil, fmt.Errorf("localai returned no embedding data")
 	}
 
-	return er.Data[0].Embedding, nil
+	embedding := er.Data[0].Embedding
+	if c.ExpectedDim > 0 && len(embedding) != c.ExpectedDim {
+		// A wrong-dimension response must never reach a vector write or
+		// query (M-24): fail here with an actionable error.
+		return nil, fmt.Errorf("embedding dimension mismatch: provider returned %d dimensions, expected %d (check the embedding model)", len(embedding), c.ExpectedDim)
+	}
+
+	return embedding, nil
 }
 
 // --- Chat / Generation ---
@@ -367,14 +431,14 @@ func (c *ChatClient) doCompleteContext(ctx context.Context, messages []chatMessa
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body := readErrorPreview(resp.Body)
 		// The URL is part of the message: 404s are presque always base-URL
 		// mismatches, and the called endpoint is the first thing to check.
 		return "", nil, fmt.Errorf("llm request to %s returned %d: %s", url, resp.StatusCode, string(body))
 	}
 
 	var cr chatCompletionResponse
-	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxChatResponseBytes)).Decode(&cr); err != nil {
 		return "", nil, fmt.Errorf("decode response: %w", err)
 	}
 

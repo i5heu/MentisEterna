@@ -9,7 +9,22 @@ bin/
 tmp/
 frontend/node_modules/
 FrontEndDist/
-mentis.db
-*.db-shm
-*.db-wal
+
+# Live secrets and user data must never enter the build context: the context
+# tarball reaches the Docker daemon (root), its BuildKit cache, and any
+# remote DOCKER_HOST/builder (M-27).
+.env*
+start.sh
+config.toml
+mentis-data/
+*.db
+*.db-*
+*.enc
+backups/
+
+# Built binaries
+server
+restore
+mentis-server
+
 *.log

@@ -39,7 +39,7 @@ func TestRecordAudioBrowserE2E(t *testing.T) {
 	mux.HandleFunc("/ingest/audio", s.handleAudioIngest)
 	mux.HandleFunc("/ingest/audio/{parent_id}", s.handleAudioIngest)
 	mux.HandleFunc("/ingest/audio/{parent_id}/{flag}", s.handleAudioIngest)
-	mux.Handle("/", newSPAHandler("../../FrontEndDist"))
+	mux.Handle("/", newSPAHandler("../../FrontEndDist", appContentSecurityPolicy))
 
 	srv := httptest.NewServer(s.withSecurityHeaders(s.requireTrustedRequest(mux)))
 	t.Cleanup(srv.Close)

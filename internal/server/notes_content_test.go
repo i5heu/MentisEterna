@@ -177,8 +177,17 @@ func TestUpdateNoteContentBlankTitleEnqueuesJobs(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &titleJob); err != nil {
 		t.Fatalf("decode title job payload: %v", err)
 	}
-	if titleJob.NoteID != created.ID || titleJob.Body != "new body" {
-		t.Errorf("title job payload = %s, want note %d and new body", payload, created.ID)
+	// Security (L-17/H-3): the payload must carry ONLY the note id — the task
+	// loads the body from the DB itself, so note content never sits in
+	// job_runs, the GET /jobs API, or log previews.
+	if titleJob.NoteID != created.ID {
+		t.Errorf("title job payload = %s, want note %d", payload, created.ID)
+	}
+	if titleJob.Body != "" {
+		t.Errorf("title job payload embeds the note body (%q) — content must not be persisted in job_runs", titleJob.Body)
+	}
+	if strings.Contains(payload, "new body") {
+		t.Errorf("title job payload leaks note content: %s", payload)
 	}
 }
 

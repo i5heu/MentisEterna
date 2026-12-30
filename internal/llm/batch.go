@@ -37,8 +37,6 @@ import (
 	"strings"
 
 	"crypto/tls"
-
-	"github.com/i5heu/MentisEterna/internal/config"
 )
 
 // Batch job states as reported by GET /v1/batch/jobs/{id}.
@@ -50,6 +48,12 @@ const (
 	BatchStatusTimeoutExceeded = "TIMEOUT_EXCEEDED"
 	BatchStatusCancelled       = "CANCELLED"
 )
+
+// maxBatchResultsBytes bounds one downloaded results file. A submitted job
+// carries at most batchSubmitLimit rows of a few KB each; this cap is far
+// above that while refusing a hostile provider's unbounded body. It is a
+// variable so tests can lower it.
+var maxBatchResultsBytes int64 = 64 << 20
 
 // BatchRequest is one chat completion inside a batch job.
 type BatchRequest struct {
@@ -127,9 +131,16 @@ type BatchClient struct {
 
 // newBatchHTTPClient builds the single-shot client: same timeout and TLS
 // policy as the direct clients, no retry transport, no concurrency gate.
+// The tls_insecure skip is scoped to the configured [llm] backend host
+// (tlsInsecureFor), not applied to every provider endpoint.
 func newBatchHTTPClient() *http.Client {
+	return newBatchHTTPClientFor(llmBaseURL())
+}
+
+// newBatchHTTPClientFor is newBatchHTTPClient for a specific endpoint.
+func newBatchHTTPClientFor(baseURL string) *http.Client {
 	base := http.RoundTripper(http.DefaultTransport)
-	if config.Get().LLM.TLSInsecure {
+	if tlsInsecureFor(baseURL) {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 		base = tr
@@ -146,7 +157,7 @@ func NewBatchClient(baseURL, model, apiKey string) *BatchClient {
 		BaseURL: baseURL,
 		APIKey:  apiKey,
 		Model:   model,
-		http:    newBatchHTTPClient(),
+		http:    newBatchHTTPClientFor(baseURL),
 	}
 }
 
@@ -158,9 +169,9 @@ func NewBatchClientFromChat(c *ChatClient) *BatchClient {
 	if c == nil {
 		return nil
 	}
-	httpClient := newBatchHTTPClient()
+	httpClient := newBatchHTTPClientFor(c.BaseURL)
 	if c.ssrfGuarded {
-		httpClient = newGuardedBatchHTTPClient()
+		httpClient = newGuardedBatchHTTPClientFor(c.BaseURL)
 	}
 	return &BatchClient{
 		BaseURL:          c.BaseURL,
@@ -250,7 +261,7 @@ func (b *BatchClient) uploadRequests(ctx context.Context, reqs []BatchRequest) (
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		bd, _ := io.ReadAll(resp.Body)
+		bd := readErrorPreview(resp.Body)
 		return "", fmt.Errorf("llm batch: upload to %s returned %d: %s", url, resp.StatusCode, previewJSON(bd))
 	}
 	var out struct {
@@ -294,7 +305,7 @@ func (b *BatchClient) createJob(ctx context.Context, fileID string) (string, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		bd, _ := io.ReadAll(resp.Body)
+		bd := readErrorPreview(resp.Body)
 		return "", fmt.Errorf("llm batch: create job on %s returned %d: %s", url, resp.StatusCode, previewJSON(bd))
 	}
 	var job BatchJob
@@ -321,7 +332,7 @@ func (b *BatchClient) Job(ctx context.Context, jobID string) (BatchJob, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		bd, _ := io.ReadAll(resp.Body)
+		bd := readErrorPreview(resp.Body)
 		return BatchJob{}, fmt.Errorf("llm batch: poll job %s returned %d: %s", jobID, resp.StatusCode, previewJSON(bd))
 	}
 	var job BatchJob
@@ -347,11 +358,11 @@ func (b *BatchClient) Results(ctx context.Context, fileID string) ([]BatchResult
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		bd, _ := io.ReadAll(resp.Body)
+		bd := readErrorPreview(resp.Body)
 		return nil, fmt.Errorf("llm batch: download results %s returned %d: %s", fileID, resp.StatusCode, previewJSON(bd))
 	}
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readLimitedMediaResponse(resp.Body, maxBatchResultsBytes)
 	if err != nil {
 		return nil, fmt.Errorf("llm batch: read results: %w", err)
 	}
@@ -425,7 +436,7 @@ func (b *BatchClient) DeleteFile(ctx context.Context, fileID string) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		bd, _ := io.ReadAll(resp.Body)
+		bd := readErrorPreview(resp.Body)
 		return fmt.Errorf("llm batch: delete file %s returned %d: %s", fileID, resp.StatusCode, previewJSON(bd))
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)

@@ -521,27 +521,27 @@ func TestCovrssFetchFeedOutcomeFreshSkip(t *testing.T) {
 	cfg := Config{IntervalMinutes: 60}
 
 	// Not forced + fresh → skipped, no HTTP hit.
-	oc := fetchFeedOutcome(context.Background(), f, cfg, false)
+	oc := fetchFeedOutcome(context.Background(), f, cfg, false, nil)
 	if !oc.fresh || hits != 0 {
 		t.Errorf("fresh skip: fresh = %v, hits = %d; want true/0", oc.fresh, hits)
 	}
 
 	// Forced → fetched despite the fresh timestamp.
-	oc = fetchFeedOutcome(context.Background(), f, cfg, true)
+	oc = fetchFeedOutcome(context.Background(), f, cfg, true, nil)
 	if oc.fresh || hits != 1 {
 		t.Errorf("forced: fresh = %v, hits = %d; want false/1", oc.fresh, hits)
 	}
 
 	// Stale timestamp + not forced → fetched.
 	f.LastFetchAt = time.Now().UTC().Add(-2 * time.Hour).Format(timeFormat)
-	oc = fetchFeedOutcome(context.Background(), f, cfg, false)
+	oc = fetchFeedOutcome(context.Background(), f, cfg, false, nil)
 	if oc.fresh || hits != 2 {
 		t.Errorf("stale: fresh = %v, hits = %d; want false/2", oc.fresh, hits)
 	}
 
 	// Unparseable timestamp + not forced → fetched (treated as stale).
 	f.LastFetchAt = "garbage"
-	oc = fetchFeedOutcome(context.Background(), f, cfg, false)
+	oc = fetchFeedOutcome(context.Background(), f, cfg, false, nil)
 	if oc.fresh || hits != 3 {
 		t.Errorf("garbage ts: fresh = %v, hits = %d; want false/3", oc.fresh, hits)
 	}

@@ -10,12 +10,17 @@ jobs:
     name: Go (vet, lint, test)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
+
+      # lib/vec0.so is a committed prebuilt binary the server loads as native
+      # code — pin its checksum so a substituted extension fails CI (B.5).
+      - name: Verify vec0.so checksum
+        run: echo "5923730861b86c707cca5602b5f91092f9e52a46706dbc6e269fd4bb9c4498e8  lib/vec0.so" | sha256sum -c -
 
       - name: Build
         run: go build ./...
@@ -24,7 +29,7 @@ jobs:
         run: go vet ./...
 
       - name: Lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           # Keep in sync with the linters enabled in .golangci.yml.
           version: latest
@@ -35,6 +40,11 @@ jobs:
       - name: Race detector
         run: make test-race
 
+      - name: Govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
   frontend:
     name: Frontend (test, build)
     runs-on: ubuntu-latest
@@ -42,10 +52,10 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: npm
@@ -54,8 +64,12 @@ jobs:
       - name: Install
         run: npm ci
 
+      - name: Audit dependencies
+        # Fail on known-vulnerable dependency trees (production deps).
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
 
@@ -95,14 +109,14 @@ jobs:
     steps:
       # lib/vec0.so is committed to the repo, so the checkout carries the
       # sqlite-vec extension the image ships — no fetch step needed.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Login to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -110,7 +124,7 @@ jobs:
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/i5heu/mentis-eterna
           tags: |
@@ -120,7 +134,7 @@ jobs:
       # PRs build (no push) so Dockerfile regressions surface early;
       # main builds land on GHCR as `latest` + `sha-<short>`.
       - name: Build (and push on main)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           platforms: linux/amd64

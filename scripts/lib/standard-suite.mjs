@@ -24,13 +24,14 @@ const llmTests = [
 
 const corePackages = [
     { path: "./internal/config", tests: 18 },
-    { path: "./internal/tags", tests: 4 },
+    { path: "./internal/tags", tests: 5 },
     { path: "./internal/mcp", tests: 22 },
     { path: "./pkg/notetype/example", tests: 6 },
 ];
 
 const frontendSuites = [
     "src/__tests__/registry.test.js",
+    "src/__tests__/sw.test.js",
     "src/__tests__/taskEventBus.test.js",
     "src/__tests__/useNoteTypeSync.test.js",
     "src/__tests__/useTaskStatusActions.test.js",
@@ -39,7 +40,7 @@ const frontendSuites = [
     "src/note-types/llm_inferencer/__tests__/apiKey.test.js",
     "src/note-types/taskoverview/__tests__/taskScoring.test.js",
 ];
-const frontendTestCount = 85;
+const frontendTestCount = 94;
 
 const extensionTests = [
     "background.test.js",
@@ -49,7 +50,7 @@ const extensionTests = [
     "manifest.test.js",
     "shared.test.js",
 ];
-const extensionTestCount = 46;
+const extensionTestCount = 47;
 const runnerTestCount = 14;
 
 function escapeRegExp(value) {

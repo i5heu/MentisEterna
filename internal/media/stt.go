@@ -227,7 +227,10 @@ func (s *Service) transcribeChunked(ctx context.Context, sttClient llm.STTer, da
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	srcPath := filepath.Join(tmp, "input"+filepath.Ext(filename)) // ext may be ""; ffmpeg probes content
+	// The extension comes from a client-controlled filename: sanitize it
+	// (llm.SafeAudioExt) before using it in a temp-file path — a raw ext
+	// could carry control characters or path tricks.
+	srcPath := filepath.Join(tmp, "input"+llm.SafeAudioExt(filename, "")) // ext may be ""; ffmpeg probes content
 	if err := os.WriteFile(srcPath, data, 0o600); err != nil {
 		return "", fmt.Errorf("stt: write temp input: %w", err)
 	}
@@ -247,6 +250,13 @@ func (s *Service) transcribeChunkedPath(ctx context.Context, sttClient llm.STTer
 	for i := 0; ; i++ {
 		if err := ctx.Err(); err != nil {
 			return "", false, err
+		}
+		// Hard iteration cap: each iteration spawns an ffmpeg exec plus one
+		// STT request, so an unbounded loop is a cost/CPU denial of service
+		// even with a plausible duration. 2000 chunks ≈ 15 hours of audio —
+		// far beyond any personal recording.
+		if i >= maxSTTChunkIterations {
+			return "", false, fmt.Errorf("stt: chunk count exceeds the %d iteration cap (duration %.1fs)", maxSTTChunkIterations, dur)
 		}
 		w, ok := sttChunkWindowAt(dur, i)
 		if !ok {

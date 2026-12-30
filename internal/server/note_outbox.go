@@ -237,6 +237,22 @@ func (d *noteOutboxDispatcher) dispatchOne(ctx context.Context, id int64) (noteO
 			if err != nil {
 				return err
 			}
+			if receipt.Duplicate {
+				// M-23: an identical run is already active (same job + same
+				// payload — the payloads carry only the note id, so every
+				// re-save of a note dedupes against its in-flight run).
+				// Deleting the intent here would lose the re-index/re-tag
+				// intent forever: the in-flight run may already have read the
+				// pre-save note state, so its commit leaves the index stale
+				// with no run left to repair it. Re-arm the intent instead —
+				// the next drain pass re-enqueues once the active run reaches
+				// a terminal state.
+				_, err := tx.ExecContext(ctx, `
+					UPDATE note_outbox
+					SET next_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 second')
+					WHERE id = ?`, id)
+				return err
+			}
 			result.receipt = receipt
 			return deleteNoteOutboxRow(ctx, tx, id)
 

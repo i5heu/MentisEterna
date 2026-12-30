@@ -187,6 +187,15 @@
         if ((tag === "INPUT" || tag === "TEXTAREA") && active &&
             typeof active.selectionStart === "number" && typeof active.selectionEnd === "number" &&
             active.selectionEnd > active.selectionStart) {
+            // Never read values out of credential or hidden fields: selecting
+            // text inside a password input and capturing would store the real
+            // password characters as note content (which then flows into
+            // embeddings and LLM auto-tag calls). Fall through to the normal
+            // window selection instead.
+            const inputType = String(active.type || "").toLowerCase();
+            if (tag === "INPUT" && (inputType === "password" || inputType === "hidden")) {
+                return "";
+            }
             return String(active.value || "").slice(active.selectionStart, active.selectionEnd);
         }
         if (!win || typeof win.getSelection !== "function") return "";

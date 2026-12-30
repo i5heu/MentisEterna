@@ -204,22 +204,22 @@ func TestCovro_PrintGroceryListAction(t *testing.T) {
 	}
 
 	t.Run("invalid params json", func(t *testing.T) {
-		d, _ := newDB(t)
+		d, overviewNote := newDB(t)
 		defer func() { _ = d.Close() }()
-		_, err := printGroceryListAction(d.DB, json.RawMessage(`{"list_id":`))
+		_, err := printGroceryListAction(d.DB, overviewNote, json.RawMessage(`{"list_id":`))
 		if err == nil || !strings.Contains(err.Error(), "invalid params") {
 			t.Fatalf("expected invalid params error, got: %v", err)
 		}
 	})
 
 	t.Run("missing list id", func(t *testing.T) {
-		d, _ := newDB(t)
+		d, overviewNote := newDB(t)
 		defer func() { _ = d.Close() }()
-		if _, err := printGroceryListAction(d.DB, nil); err == nil || !strings.Contains(err.Error(), "invalid params") {
+		if _, err := printGroceryListAction(d.DB, overviewNote, nil); err == nil || !strings.Contains(err.Error(), "invalid params") {
 			t.Fatalf("nil params: expected invalid params error, got: %v", err)
 		}
 		for _, params := range []json.RawMessage{json.RawMessage(`{}`), json.RawMessage(`{"list_id":0}`)} {
-			_, err := printGroceryListAction(d.DB, params)
+			_, err := printGroceryListAction(d.DB, overviewNote, params)
 			if err == nil || !strings.Contains(err.Error(), "list_id is required") {
 				t.Fatalf("params %s: expected list_id error, got: %v", params, err)
 			}
@@ -227,9 +227,9 @@ func TestCovro_PrintGroceryListAction(t *testing.T) {
 	})
 
 	t.Run("list not found", func(t *testing.T) {
-		d, _ := newDB(t)
+		d, overviewNote := newDB(t)
 		defer func() { _ = d.Close() }()
-		_, err := printGroceryListAction(d.DB, json.RawMessage(`{"list_id":999999}`))
+		_, err := printGroceryListAction(d.DB, overviewNote, json.RawMessage(`{"list_id":999999}`))
 		if err == nil || !strings.Contains(err.Error(), "grocery list 999999") {
 			t.Fatalf("expected not-found error, got: %v", err)
 		}
@@ -251,7 +251,7 @@ func TestCovro_PrintGroceryListAction(t *testing.T) {
 		}
 		gl := covroExtractList(t, generated)
 
-		result, err := printGroceryListAction(d.DB, json.RawMessage(fmt.Sprintf(`{"list_id":%d}`, gl.ID)))
+		result, err := printGroceryListAction(d.DB, overviewNote, json.RawMessage(fmt.Sprintf(`{"list_id":%d}`, gl.ID)))
 		if err != nil {
 			t.Fatalf("expected preview fallback, got error: %v", err)
 		}
@@ -288,7 +288,7 @@ func TestCovro_PrintGroceryListAction(t *testing.T) {
 		}
 		gl := covroExtractList(t, generated)
 
-		result, err := printGroceryListAction(d.DB, json.RawMessage(fmt.Sprintf(`{"list_id":%d}`, gl.ID)))
+		result, err := printGroceryListAction(d.DB, overviewNote, json.RawMessage(fmt.Sprintf(`{"list_id":%d}`, gl.ID)))
 		if err != nil {
 			t.Fatalf("printGroceryListAction: %v", err)
 		}

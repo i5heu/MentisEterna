@@ -1,7 +1,6 @@
 package server
 
 import (
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -99,9 +98,7 @@ func (s *Server) handleWebIngest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "web ingest not configured", http.StatusServiceUnavailable)
 		return
 	}
-	provided := extractBearerToken(r)
-	if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(s.ingestToken)) != 1 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if !s.authorizeIngest(w, r) {
 		return
 	}
 	if !requireMethod(w, r, http.MethodPost) {

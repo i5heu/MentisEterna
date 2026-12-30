@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestNormalizeName covers the canonicalization contract of NormalizeName:
@@ -183,5 +184,28 @@ func TestNormalizeNamesProperties(t *testing.T) {
 				t.Errorf("NormalizeNames(%q) invented element %q", in, tag)
 			}
 		}
+	}
+}
+
+// TestNormalizeNameLengthCap pins the M-13 cap: tag names are truncated at
+// MaxNameRunes inside NormalizeName, the single canonicalization choke point
+// every write path (manual, auto-tag echo, MCP) flows through.
+func TestNormalizeNameLengthCap(t *testing.T) {
+	long := strings.Repeat("a", MaxNameRunes+50)
+	got := NormalizeName(long)
+	if len([]rune(got)) != MaxNameRunes {
+		t.Fatalf("ascii cap: len = %d, want %d", len([]rune(got)), MaxNameRunes)
+	}
+
+	// Multi-byte runes are counted as runes and never split.
+	multi := strings.Repeat("é", MaxNameRunes+10)
+	got = NormalizeName(multi)
+	if len([]rune(got)) != MaxNameRunes || !utf8.ValidString(got) {
+		t.Fatalf("multi-byte cap: runes=%d valid=%v", len([]rune(got)), utf8.ValidString(got))
+	}
+
+	// Within the cap the canonical form is unchanged.
+	if got := NormalizeName("  #Foo Bar  "); got != "foo bar" {
+		t.Fatalf("canonical form = %q, want %q", got, "foo bar")
 	}
 }

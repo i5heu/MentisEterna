@@ -16,6 +16,26 @@ import (
 
 const pluginID = "task"
 
+// Stored-subtask caps (M-24): the ct_task_subtasks columns are written by
+// both the user config save and the LLM generate path; cap them at every
+// writer so no input can persist megabyte labels/descriptions. Generous —
+// far above any real subtask text.
+const (
+	maxSubtaskLabelRunes       = 500
+	maxSubtaskDescriptionRunes = 2000
+	maxStoredSubtasks          = 200
+)
+
+// truncateTaskText shortens s to at most max runes without splitting a
+// UTF-8 encoding.
+func truncateTaskText(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
 func init() {
 	notetype.Register(&TaskPlugin{})
 }
@@ -350,8 +370,14 @@ func (p *TaskPlugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, not
 	if _, err := tx.Exec(`DELETE FROM ct_task_subtasks WHERE note_id = ?`, noteID); err != nil {
 		return fmt.Errorf("task: delete old subtasks: %w", err)
 	}
+	// M-24: cap stored subtask fields (same columns the LLM generate path
+	// writes) so no writer can persist megabyte labels/descriptions.
+	stored := 0
 	for _, st := range cfg.SubTasks {
-		label := strings.TrimSpace(st.Label)
+		if stored >= maxStoredSubtasks {
+			break
+		}
+		label := truncateTaskText(strings.TrimSpace(st.Label), maxSubtaskLabelRunes)
 		if label == "" {
 			continue
 		}
@@ -361,10 +387,11 @@ func (p *TaskPlugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, not
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO ct_task_subtasks (note_id, label, checked, description) VALUES (?, ?, ?, ?)`,
-			noteID, label, checked, strings.TrimSpace(st.Description),
+			noteID, label, checked, truncateTaskText(strings.TrimSpace(st.Description), maxSubtaskDescriptionRunes),
 		); err != nil {
 			return fmt.Errorf("task: insert subtask: %w", err)
 		}
+		stored++
 	}
 
 	return nil

@@ -25,6 +25,14 @@ const (
 	searchStreamTitleLimit    = 8
 	searchStreamContentLimit  = 8
 	searchStreamSemanticLimit = 10
+	// M-12/B.13: bound search amplification. The query is capped before it
+	// reaches any FTS MATCH expression, the number of OR'd prefix terms per
+	// expression is capped, and every FTS candidate scan is LIMITed — a
+	// single-character or megabyte-sized query can no longer scan/rescore a
+	// large fraction of the archive.
+	maxSearchQueryRunes = 500
+	maxFTSQueryTokens   = 24
+	ftsCandidateLimit   = 500
 )
 
 var errInvalidAttachmentSearchIdentifier = errors.New("invalid attachment search identifier")
@@ -92,6 +100,10 @@ func (s *Server) searchNotes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "query parameter 'q' is required", http.StatusBadRequest)
 		return
 	}
+	// M-12: cap the query before it reaches any MATCH expression or
+	// embedding request — an unbounded q amplifies into ~100k OR'd prefix
+	// terms and an oversized embedding input.
+	query = truncateRunes(query, maxSearchQueryRunes)
 
 	allowedTypes := parseSearchTypeFilter(r)
 	tagOnly := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("tag_only"))) == "1"
@@ -654,6 +666,11 @@ func ftsColumnQuery(query, column string) string {
 	if len(tokens) == 0 {
 		return ""
 	}
+	// M-12: cap the OR'd prefix terms — each term is a separate FTS prefix
+	// scan, so an uncapped token count multiplies the work per query.
+	if len(tokens) > maxFTSQueryTokens {
+		tokens = tokens[:maxFTSQueryTokens]
+	}
 	parts := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
 		if tok == "" {
@@ -687,7 +704,7 @@ func (s *Server) searchTagResults(query string, allowedTypes []string, exclude m
 		)
 		WHERE f.tags MATCH ? AND f.tags != ''`+typeClause+`
 		ORDER BY n.pinned DESC, updated_at DESC, f.note_id ASC
-	`, append([]any{match}, typeArgs...)...)
+		LIMIT ?`, append([]any{match}, append(typeArgs, ftsCandidateLimit)...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -749,8 +766,9 @@ func (s *Server) searchContentResults(query string, allowedTypes []string, exclu
 			SELECT id FROM updates WHERE note_id = n.id ORDER BY id DESC LIMIT 1
 		)
 		WHERE f.body MATCH ? AND f.body != ''`+typeClause+`
-		ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, f.note_id ASC`,
-		append([]any{match}, typeArgs...)...)
+		ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, f.note_id ASC
+		LIMIT ?`,
+		append([]any{match}, append(typeArgs, ftsCandidateLimit)...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -770,8 +788,9 @@ func (s *Server) searchContentResults(query string, allowedTypes []string, exclu
 				SELECT id FROM updates WHERE note_id = n.id ORDER BY id DESC LIMIT 1
 			)
 			WHERE aft.content MATCH ? AND aft.content != ''`+typeClause+`
-			ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, fr.note_id ASC`,
-			append([]any{attachmentMatch}, typeArgs...)...)
+			ORDER BY n.pinned DESC, COALESCE(u.created_at, n.created_at) DESC, fr.note_id ASC
+			LIMIT ?`,
+			append([]any{attachmentMatch}, append(typeArgs, ftsCandidateLimit)...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -843,7 +862,7 @@ func (s *Server) searchTitleResults(query string, allowedTypes []string, exclude
 		)
 		WHERE f.title MATCH ? AND f.title != ''`+typeClause+`
 		ORDER BY n.pinned DESC, updated_at DESC, f.note_id ASC
-	`, append([]any{match}, typeArgs...)...)
+		LIMIT ?`, append([]any{match}, append(typeArgs, ftsCandidateLimit)...)...)
 	if err != nil {
 		return nil, err
 	}

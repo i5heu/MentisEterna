@@ -221,7 +221,14 @@ func CompleteOAuth(ctx context.Context, db *sql.DB, code, state string) (Complet
 	}
 
 	created, perr := time.Parse("2006-01-02T15:04:05.000Z", row.CreatedAt)
-	if perr == nil && time.Since(created) > oauthTTL {
+	if perr != nil {
+		// L-9: fail closed — an unparseable created_at means the state's age
+		// cannot be verified, so the exchange must not proceed on a row of
+		// unknown age. Consume the row with the flow it belonged to.
+		_, _ = db.Exec(`DELETE FROM ct_mastodon_oauth WHERE note_id = ?`, row.NoteID)
+		return CompleteOAuthResult{NoteID: row.NoteID}, &notetype.BadRequestError{Message: "mastodon: the OAuth login state is invalid — start the login again"}
+	}
+	if time.Since(created) > oauthTTL {
 		// Expired rows are consumed with the flow they belonged to.
 		_, _ = db.Exec(`DELETE FROM ct_mastodon_oauth WHERE note_id = ?`, row.NoteID)
 		return CompleteOAuthResult{NoteID: row.NoteID}, &notetype.BadRequestError{Message: "mastodon: the OAuth login expired (max 10 minutes) — start again"}

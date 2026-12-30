@@ -215,6 +215,7 @@ func loadFeedStatuses(db *sql.DB, noteID int64) ([]FeedStatus, error) {
 			return nil, fmt.Errorf("rss: view: scan feed: %w", err)
 		}
 		f.Enabled = enabled != 0
+		f.Name = clipFeedName(f.Name) // legacy rows may predate the cap
 		feeds = append(feeds, f)
 	}
 	if err := rows.Err(); err != nil {

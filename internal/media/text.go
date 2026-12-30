@@ -50,6 +50,50 @@ func TextExtractableMIMETypeList() string {
 const MaxExtractedTextBytes = 1 << 20
 const maxPDFPages = 10000
 
+// maxPDFContentStreamBytes caps the DECOMPRESSED size of one page's content
+// stream before interpretation. The vendored interpreter pushes one Value
+// (~40 B) per operand token onto an unbounded stack that only drains when an
+// operator fires; a FlateDecode stream of bare "1 " tokens compresses
+// ~1000:1, so a 78 KB PDF carried ~40 M pushes (+3 GB RSS, live-proven) and
+// larger ones OOM-kill the whole server (fatal, not recoverable). Capping the
+// decompressed stream bounds the token count — and therefore the stack —
+// directly. The cap sits at 8× MaxExtractedTextBytes (the 1 MiB output cap):
+// enough headroom that a legitimate maximum-size text extraction is never
+// refused, while the worst admitted operand flood (~4 M tokens) costs a
+// transient ~160-320 MB instead of a fatal multi-GB allocation.
+const maxPDFContentStreamBytes = 8 << 20
+
+// maxPDFOperandStack bounds the interpreter's operand stack as observed from
+// the operator callback (defense in depth behind the stream-size cap).
+const maxPDFOperandStack = 100000
+
+// capPDFContentStream reads a page's content stream (single stream or array
+// of streams, matching Interpret's io.MultiReader concatenation) up to limit+1
+// decompressed bytes and refuses anything larger. Value.Reader returns a
+// fresh reader per call, so the subsequent Interpret re-reads the same data.
+func capPDFContentStream(v pdf.Value, limit int64) error {
+	var rd io.Reader
+	if v.Kind() == pdf.Array {
+		readers := make([]io.Reader, 0, v.Len())
+		for i := 0; i < v.Len(); i++ {
+			readers = append(readers, v.Index(i).Reader())
+		}
+		rd = io.MultiReader(readers...)
+	} else {
+		rd = v.Reader()
+	}
+	n, err := io.CopyN(io.Discard, rd, limit+1)
+	if n > limit {
+		return fmt.Errorf("content stream exceeds the %d byte decompressed cap", limit)
+	}
+	if err != nil && err != io.EOF {
+		// Decode failure: let Interpret produce its usual malformed-PDF
+		// error rather than failing here with a different message.
+		return nil
+	}
+	return nil
+}
+
 // ExtractSearchText extracts indexable text from a supported plain-text or
 // PDF payload, retaining at most MaxExtractedTextBytes.
 func ExtractSearchText(data []byte, mimeType string) (string, error) {
@@ -244,7 +288,19 @@ func extractPDFPageTextCapped(page pdf.Page, fonts map[string]*pdf.Font, maxByte
 		}
 	}
 
-	pdf.Interpret(page.V.Key("Contents"), func(stack *pdf.Stack, operator string) {
+	contents := page.V.Key("Contents")
+	// Bound the decompressed content stream BEFORE interpreting: the
+	// interpreter's operand stack grows per token and only drains on
+	// operators, so an operator-free token flood would otherwise OOM the
+	// process (fatal — not recoverable by the panic boundary below).
+	if err := capPDFContentStream(contents, maxPDFContentStreamBytes); err != nil {
+		return "", false, fmt.Errorf("malformed PDF: %w", err)
+	}
+
+	pdf.Interpret(contents, func(stack *pdf.Stack, operator string) {
+		if stack.Len() > maxPDFOperandStack {
+			panic("PDF operand stack limit exceeded")
+		}
 		args := popPDFTextArgs(stack)
 		switch operator {
 		case "BT":

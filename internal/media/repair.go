@@ -3,6 +3,8 @@ package media
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,37 @@ import (
 
 	"github.com/i5heu/MentisEterna/internal/jobs"
 )
+
+// plausibleCiphertextSize bounds a file's ciphertext for bounded reads: the
+// container adds a small header plus a 4-byte length prefix and a 16-byte
+// GCM tag per chunk (chunks are at most ChunkSize plaintext bytes). The
+// formula is deliberately generous — the sha256 verification in
+// readAndVerifyCiphertext is the real integrity gate.
+func plausibleCiphertextSize(plaintextSize int64) int64 {
+	if plaintextSize < 0 {
+		plaintextSize = 0
+	}
+	chunks := plaintextSize/ChunkSize + 1
+	return plaintextSize + 4096 + chunks*64
+}
+
+// readAndVerifyCiphertext reads at most maxBytes+1 bytes and verifies the
+// whole-object SHA-256 against the expected digest before the bytes are
+// trusted for re-upload.
+func readAndVerifyCiphertext(r io.Reader, maxBytes int64, wantSHA256 string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("ciphertext exceeds the plausible size bound (%d bytes)", maxBytes)
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != wantSHA256 {
+		return nil, fmt.Errorf("ciphertext sha256 mismatch (got %x)", sum)
+	}
+	return data, nil
+}
 
 // RepairReplicaTask retries uploading a failed replica.
 func (s *Service) RepairReplicaTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
@@ -207,11 +240,16 @@ func (s *Service) repairReplica(ctx context.Context, fileID int64, endpointID st
 		return "File deleted, skipping repair", nil
 	}
 
-	// Get encrypted data from cache or another replica
+	// Get encrypted data from cache or another replica. Reads are bounded to
+	// the plausible ciphertext size and VERIFIED against the record's
+	// ciphertext_sha256 before any re-upload: previously repair re-uploaded
+	// unverified bytes from any endpoint with an unbounded io.ReadAll — a
+	// compromised endpoint could poison every replica (and OOM the server).
+	maxCT := plausibleCiphertextSize(rec.SizeBytes)
 	var ctData []byte
 	ctReader, cacheErr := s.Cache.Open(fileID, rec.CiphertextSHA256)
 	if cacheErr == nil {
-		ctData, err = io.ReadAll(ctReader)
+		ctData, err = readAndVerifyCiphertext(ctReader, maxCT, rec.CiphertextSHA256)
 		_ = ctReader.Close()
 		if err != nil {
 			return "", fmt.Errorf("read cache: %w", err)
@@ -227,7 +265,7 @@ func (s *Service) repairReplica(ctx context.Context, fileID int64, endpointID st
 				log.Printf("media: repair source file %d from %s: %v", fileID, otherEP.ID, getErr)
 				continue
 			}
-			ctData, err = io.ReadAll(body)
+			ctData, err = readAndVerifyCiphertext(body, maxCT, rec.CiphertextSHA256)
 			_ = body.Close()
 			if err == nil {
 				break

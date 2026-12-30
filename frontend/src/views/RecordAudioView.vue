@@ -75,6 +75,7 @@ import { fetchSession } from "../api.js";
 import {
     getIngestToken,
     ingestTokenFromURL,
+    scrubIngestTokenFromURL,
     addPendingAudio,
     removePendingAudio,
     listPendingAudio,
@@ -99,7 +100,20 @@ if (!m) {
 
 // Optional ?token=<ingest token> lets this page boot without a session
 // (shared recorder link). Empty/absent -> session flow below.
+// The token is scrubbed from the address bar immediately after reading it:
+// a permanent credential must not linger in history entries, proxy logs, or
+// screenshots. Scrubbing is best-effort and never blocks the recorder boot.
 const urlToken = ingestTokenFromURL(window.location.search);
+if (urlToken) {
+    const scrubbed = scrubIngestTokenFromURL(window.location.href);
+    if (scrubbed) {
+        try {
+            history.replaceState(null, "", scrubbed);
+        } catch {
+            // Best effort only.
+        }
+    }
+}
 
 let recorder = null;
 let stream = null;

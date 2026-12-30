@@ -26,7 +26,7 @@ func makeStaticDir(t *testing.T) string {
 
 func TestSPAHandlerExistingFile(t *testing.T) {
 	dir := makeStaticDir(t)
-	h := newSPAHandler(dir)
+	h := newSPAHandler(dir, appContentSecurityPolicy)
 
 	r := httptest.NewRequest(http.MethodGet, "/app.js", nil)
 	w := httptest.NewRecorder()
@@ -42,7 +42,7 @@ func TestSPAHandlerExistingFile(t *testing.T) {
 
 func TestSPAHandlerFallbackToIndex(t *testing.T) {
 	dir := makeStaticDir(t)
-	h := newSPAHandler(dir)
+	h := newSPAHandler(dir, appContentSecurityPolicy)
 
 	r := httptest.NewRequest(http.MethodGet, "/nonexistent/route", nil)
 	w := httptest.NewRecorder()
@@ -58,7 +58,7 @@ func TestSPAHandlerFallbackToIndex(t *testing.T) {
 
 func TestSPAHandlerAddsNonceToInlineScripts(t *testing.T) {
 	dir := makeStaticDir(t)
-	h := newSPAHandler(dir)
+	h := newSPAHandler(dir, appContentSecurityPolicy)
 
 	r := httptest.NewRequest(http.MethodGet, "/inline.html", nil)
 	w := httptest.NewRecorder()
@@ -87,7 +87,7 @@ func TestAppContentSecurityPolicyWithNonce(t *testing.T) {
 
 func TestNewSPAHandler(t *testing.T) {
 	dir := makeStaticDir(t)
-	h := newSPAHandler(dir)
+	h := newSPAHandler(dir, appContentSecurityPolicy)
 	if h == nil {
 		t.Error("expected non-nil handler")
 	}
@@ -103,7 +103,7 @@ func TestSPAHandlerPWAAssets(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "apple-touch-icon.png"), icon, 0644); err != nil {
 		t.Fatalf("write apple-touch-icon.png: %v", err)
 	}
-	h := newSPAHandler(dir)
+	h := newSPAHandler(dir, appContentSecurityPolicy)
 
 	// Manifest must be served with the MIME iOS requires for recognition.
 	r := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)

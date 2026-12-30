@@ -1,6 +1,10 @@
 package db
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/i5heu/MentisEterna/internal/llm"
+)
 
 func (d *DB) migrateNotes() error {
 	cols, err := d.tableColumns("notes")
@@ -48,18 +52,19 @@ func (d *DB) migrateNotes() error {
 	}
 
 	// Create the vector-search virtual tables if sqlite-vec is available.
-	// The embedding dimension for the current embedding model is 2560.
+	// The dimension is the single source of truth shared with the embedding
+	// client's response validation (llm.ExpectedEmbeddingDimensions).
 	if d.vssAvailable {
-		if err := d.ensureVSSDimension(2560); err != nil {
+		if err := d.ensureVSSDimension(llm.ExpectedEmbeddingDimensions); err != nil {
 			return fmt.Errorf("vss_notes: %w", err)
 		}
-		if err := d.ensureVSSNoteSearchDimension(2560); err != nil {
+		if err := d.ensureVSSNoteSearchDimension(llm.ExpectedEmbeddingDimensions); err != nil {
 			return fmt.Errorf("vss_note_search: %w", err)
 		}
-		if err := d.ensureVSSFilesOCR(2560); err != nil {
+		if err := d.ensureVSSFilesOCR(llm.ExpectedEmbeddingDimensions); err != nil {
 			return fmt.Errorf("vss_files_ocr: %w", err)
 		}
-		if err := d.ensureVSSFilesSTT(2560); err != nil {
+		if err := d.ensureVSSFilesSTT(llm.ExpectedEmbeddingDimensions); err != nil {
 			return fmt.Errorf("vss_files_stt: %w", err)
 		}
 	}

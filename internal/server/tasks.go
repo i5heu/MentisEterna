@@ -37,6 +37,12 @@ func (s *Server) syncEmbeddingTask(ctx context.Context, rt *jobs.RunContext) (st
 	if p.NoteID <= 0 {
 		return "", fmt.Errorf("vss_index: invalid note_id")
 	}
+	// Privacy guard: a high_private note's content is not embedded by a
+	// remote embedding endpoint (it stays out of the vector index until a
+	// local endpoint is configured).
+	if s.noteContentBlockedFromClient(ctx, db, p.NoteID, s.llm) {
+		return fmt.Sprintf("Skipped indexing note %d: high_private and the embedding endpoint is remote", p.NoteID), nil
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -65,8 +71,11 @@ func vssIndexJobPayload(noteID int64) []byte {
 	return payload
 }
 
-func titleGenerationJobPayload(noteID int64, body string) []byte {
-	payload, _ := json.Marshal(map[string]interface{}{"note_id": noteID, "body": body})
+func titleGenerationJobPayload(noteID int64) []byte {
+	// The payload carries ONLY the note id: the task loads the current body
+	// itself. Embedding the body here put full note content (including
+	// high_private notes) into job_runs, the GET /jobs API, and log previews.
+	payload, _ := json.Marshal(map[string]interface{}{"note_id": noteID})
 	return payload
 }
 
@@ -134,6 +143,13 @@ func (s *Server) generateTitleForNoteContext(ctx context.Context, db *sql.DB, no
 	if s.titleClient == nil {
 		return "", fmt.Errorf("generate_title: no chat client configured")
 	}
+	// Privacy guard: a high_private note's body never goes to a remote title
+	// endpoint (the flag's documented contract). Local/LAN endpoints are
+	// unaffected.
+	if s.noteContentBlockedFromClient(ctx, db, noteID, s.titleClient) {
+		log.Printf("title: skipping generation for high_private note %d (remote title endpoint)", noteID)
+		return "", errPrivateNoteRemoteEndpoint
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -160,20 +176,44 @@ func (s *Server) generateTitleForNoteContext(ctx context.Context, db *sql.DB, no
 }
 
 // generateTitleTask is the job task handler for auto-generating a note title.
-// It accepts a JSON payload with "note_id" and "body" fields.
+// The payload carries only {"note_id": N}; the current body is loaded here so
+// note content never sits in job_runs, the jobs API, or log previews.
 func (s *Server) generateTitleTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
 	db, payload := rt.DB, rt.Payload
 	if s.titleClient == nil {
 		return "", fmt.Errorf("generate_title: no chat client configured")
 	}
 	var p struct {
-		NoteID int64  `json:"note_id"`
-		Body   string `json:"body"`
+		NoteID int64 `json:"note_id"`
+		// Body is accepted for backward compatibility with payloads enqueued
+		// by older servers, but ignored: the current body is loaded below.
+		Body string `json:"body"`
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return "", fmt.Errorf("generate_title: invalid payload: %w", err)
 	}
-	title, err := s.generateTitleForNoteContext(ctx, db, p.NoteID, p.Body)
+	if p.NoteID <= 0 {
+		return "", fmt.Errorf("generate_title: missing note_id")
+	}
+	var body string
+	err := db.QueryRowContext(ctx, `
+		SELECT COALESCE(u.body, '')
+		FROM notes n
+		LEFT JOIN updates u ON u.id = (
+			SELECT id FROM updates WHERE note_id = n.id ORDER BY id DESC LIMIT 1
+		)
+		WHERE n.id = ?
+	`, p.NoteID).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Sprintf("Skipped title generation for missing note %d", p.NoteID), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("generate_title: load body: %w", err)
+	}
+	title, err := s.generateTitleForNoteContext(ctx, db, p.NoteID, body)
+	if errors.Is(err, errPrivateNoteRemoteEndpoint) {
+		return fmt.Sprintf("Skipped title generation for high_private note %d (remote endpoint)", p.NoteID), nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -246,6 +286,12 @@ func (s *Server) ocrFileTask(ctx context.Context, rt *jobs.RunContext) (string, 
 		return "", fmt.Errorf("ocr_file: invalid payload: %w", err)
 	}
 
+	// Privacy guard: file content of a high_private note is not sent to a
+	// remote OCR backend.
+	if s.fileContentBlockedFromClient(ctx, rt.DB, p.FileID, s.ocrClient) {
+		return fmt.Sprintf("Skipped OCR for file %d: high_private note and remote OCR endpoint", p.FileID), nil
+	}
+
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -307,6 +353,11 @@ func (s *Server) syncOCREmbeddingTask(ctx context.Context, rt *jobs.RunContext) 
 	if p.FileID <= 0 {
 		return "", fmt.Errorf("ocr_embedding: invalid file_id")
 	}
+	// Privacy guard: OCR text of a file attached to a high_private note is
+	// not embedded by a remote endpoint.
+	if s.fileContentBlockedFromClient(ctx, db, p.FileID, s.llm) {
+		return fmt.Sprintf("Skipped OCR embedding for file %d: high_private note and remote embedding endpoint", p.FileID), nil
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -334,14 +385,25 @@ func (s *Server) syncOCREmbeddingTask(ctx context.Context, rt *jobs.RunContext) 
 		return "", err
 	}
 	vecJSON := llm.EmbeddingToJSON(vec)
-	if _, err := db.ExecContext(ctx, `DELETE FROM vss_files_ocr WHERE rowid = ?`, p.FileID); err != nil {
+	// Refresh atomically: the delete and the insert share one transaction so
+	// a failed insert (e.g. a provider dimension mismatch) cannot leave the
+	// file without its previous vector.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin OCR embedding refresh: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM vss_files_ocr WHERE rowid = ?`, p.FileID); err != nil {
 		return "", fmt.Errorf("delete old OCR embedding: %w", err)
 	}
-	if _, err := db.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO vss_files_ocr(rowid, ocr_embedding) VALUES (?, ?)`,
 		p.FileID, vecJSON,
 	); err != nil {
 		return "", fmt.Errorf("insert OCR embedding: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit OCR embedding refresh: %w", err)
 	}
 	return fmt.Sprintf("Indexed OCR for file %d (%d chars)", p.FileID, len(ocrText)), nil
 }
@@ -379,6 +441,12 @@ func (s *Server) sttFileTask(ctx context.Context, rt *jobs.RunContext) (string, 
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return "", fmt.Errorf("stt_file: invalid payload: %w", err)
+	}
+
+	// Privacy guard: file content of a high_private note is not sent to a
+	// remote STT backend.
+	if s.fileContentBlockedFromClient(ctx, rt.DB, p.FileID, s.sttClient) {
+		return fmt.Sprintf("Skipped STT for file %d: high_private note and remote STT endpoint", p.FileID), nil
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -434,6 +502,11 @@ func (s *Server) syncSTTEmbeddingTask(ctx context.Context, rt *jobs.RunContext) 
 	if p.FileID <= 0 {
 		return "", fmt.Errorf("stt_embedding: invalid file_id")
 	}
+	// Privacy guard: STT text of a file attached to a high_private note is
+	// not embedded by a remote endpoint.
+	if s.fileContentBlockedFromClient(ctx, db, p.FileID, s.llm) {
+		return fmt.Sprintf("Skipped STT embedding for file %d: high_private note and remote embedding endpoint", p.FileID), nil
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -461,14 +534,24 @@ func (s *Server) syncSTTEmbeddingTask(ctx context.Context, rt *jobs.RunContext) 
 		return "", err
 	}
 	vecJSON := llm.EmbeddingToJSON(vec)
-	if _, err := db.ExecContext(ctx, `DELETE FROM vss_files_stt WHERE rowid = ?`, p.FileID); err != nil {
+	// Refresh atomically: the delete and the insert share one transaction so
+	// a failed insert cannot leave the file without its previous vector.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin STT embedding refresh: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM vss_files_stt WHERE rowid = ?`, p.FileID); err != nil {
 		return "", fmt.Errorf("delete old STT embedding: %w", err)
 	}
-	if _, err := db.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO vss_files_stt(rowid, stt_embedding) VALUES (?, ?)`,
 		p.FileID, vecJSON,
 	); err != nil {
 		return "", fmt.Errorf("insert STT embedding: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit STT embedding refresh: %w", err)
 	}
 	return fmt.Sprintf("Indexed STT for file %d (%d chars)", p.FileID, len(sttText)), nil
 }
@@ -495,11 +578,12 @@ func (s *Server) enqueueSTTEmbedding(fileID int64) {
 }
 
 // enqueueTitleGeneration enqueues a generate_title job for the given note.
-func (s *Server) enqueueTitleGeneration(noteID int64, body string) {
+// The payload carries only the note id; the task loads the body itself.
+func (s *Server) enqueueTitleGeneration(noteID int64) {
 	if s.jobManager == nil || s.titleClient == nil {
 		return
 	}
-	payload := titleGenerationJobPayload(noteID, body)
+	payload := titleGenerationJobPayload(noteID)
 	if _, err := s.jobManager.Enqueue("_system", "generate_title", payload); err != nil {
 		log.Printf("title: enqueue generation for note %d: %v", noteID, err)
 	}
@@ -527,6 +611,12 @@ func (s *Server) generateAndPersistAutoTags(ctx context.Context, db *sql.DB, not
 func (s *Server) generateAndPersistAutoTagsWithActiveLease(ctx context.Context, db *sql.DB, noteID int64) ([]string, error) {
 	if s.autoTagger == nil {
 		return nil, fmt.Errorf("auto tags: no chat client configured")
+	}
+	// Privacy guard: high_private note content never goes to a remote
+	// auto-tag endpoint.
+	if s.noteContentBlockedFromClient(ctx, db, noteID, s.autoTagger) {
+		log.Printf("auto tags: skipping generation for high_private note %d (remote endpoint)", noteID)
+		return nil, errPrivateNoteRemoteEndpoint
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -649,6 +739,9 @@ func (s *Server) generateAutoTagsTask(ctx context.Context, rt *jobs.RunContext) 
 	}
 
 	autoTags, err := s.generateAndPersistAutoTags(ctx, db, p.NoteID)
+	if errors.Is(err, errPrivateNoteRemoteEndpoint) {
+		return fmt.Sprintf("Skipped auto tags for high_private note %d (remote endpoint)", p.NoteID), nil
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Sprintf("Skipped auto tags for missing note %d", p.NoteID), nil
 	}
@@ -717,6 +810,10 @@ func (s *Server) refreshAllAutoTagsTask(ctx context.Context, rt *jobs.RunContext
 		}
 
 		after, err := s.generateAndPersistAutoTagsWithActiveLease(ctx, db, noteID)
+		if errors.Is(err, errPrivateNoteRemoteEndpoint) {
+			// High-private note with a remote endpoint: leave its tags alone.
+			continue
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

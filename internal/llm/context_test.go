@@ -316,6 +316,7 @@ func TestProductionClientsAbortInFlightRequestOnCancel(t *testing.T) {
 				c := NewEmbeddingClient()
 				c.BaseURL = baseURL
 				c.Model = "embed-model"
+				c.ExpectedDim = 3 // toy mock vector dimension
 				_, err := c.GenerateEmbeddingContext(ctx, "hello")
 				return err
 			},
@@ -388,6 +389,7 @@ func TestLegacyMethodsIgnoreCallerCancel(t *testing.T) {
 				c := NewEmbeddingClient()
 				c.BaseURL = baseURL
 				c.Model = "embed-model"
+				c.ExpectedDim = 3 // toy mock vector dimension
 				_, err := c.GenerateEmbedding("hello")
 				return err
 			},

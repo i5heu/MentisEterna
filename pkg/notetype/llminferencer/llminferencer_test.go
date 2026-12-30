@@ -984,7 +984,7 @@ func TestValidateBaseURLSSRFGuard(t *testing.T) {
 		"http://10.0.0.5:1234/v1",              // RFC1918
 		"http://192.168.1.20",                  // RFC1918
 		"http://172.16.0.9:9000",               // RFC1918
-		"http://100.111.10.89:8188",            // CGNAT/Tailscale
+		"http://100.96.0.1:8188",             // CGNAT mid-range (Tailscale space)
 		"http://[::1]:8080",                    // IPv6 loopback
 		"http://[fc00::1]:8080",                // IPv6 ULA
 		"http://[fe80::1]:8080",                // IPv6 link-local

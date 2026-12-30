@@ -55,6 +55,11 @@ func (s *Server) clearAuthCookie(w http.ResponseWriter) {
 }
 
 func initAdminPassword(d *db.DB) error {
+	if legacy, err := d.HasLegacyPasswordHash(); err == nil && legacy {
+		log.Printf("SECURITY WARNING: the database contains a legacy unsalted SHA-512 password hash " +
+			"(trivially crackable offline if the DB file leaks). Log in once to upgrade it in place, " +
+			"or replace the hash with a modern argon2id one.")
+	}
 	has, err := d.HasAdminPassword()
 	if err != nil {
 		return fmt.Errorf("auth: check admin password: %w", err)
@@ -112,6 +117,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", formatRetryAfter(wait))
 		http.Error(w, "invalid credentials", http.StatusTooManyRequests)
 		return
+	}
+
+	// Bound concurrent argon2id verifications: each costs 64 MiB, so an
+	// unauthenticated concurrent burst must not multiply that without limit.
+	// (Nil semaphore = directly-constructed test server: no bound.)
+	if s.pwVerifySem != nil {
+		select {
+		case s.pwVerifySem <- struct{}{}:
+			defer func() { <-s.pwVerifySem }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "invalid credentials", http.StatusTooManyRequests)
+			return
+		}
 	}
 
 	ok, err := s.db.CheckPassword(in.Username, in.Password)
@@ -188,6 +207,7 @@ func isAPIPath(p string) bool {
 		p == "/note-types" ||
 		p == "/jobs" || strings.HasPrefix(p, "/jobs/") ||
 		p == "/mcp" || strings.HasPrefix(p, "/mcp/") ||
+		strings.HasPrefix(p, "/ingest/") || p == "/devices" ||
 		strings.HasPrefix(p, "/webauthn/") || strings.HasPrefix(p, "/file/") ||
 		p == "/files" || strings.HasPrefix(p, "/files/") ||
 		strings.HasPrefix(p, "/system/") || strings.HasPrefix(p, "/backup/") || strings.HasPrefix(p, "/maintenance/") ||

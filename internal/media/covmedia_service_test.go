@@ -312,6 +312,11 @@ func TestCovmediaDeleteReplicaTaskSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Production flow: replica deletion is only enqueued for soft-deleted
+	// files (the live-file guard refuses anything else).
+	if err := svc.SoftDeleteFiles([]int64{rec.ID}); err != nil {
+		t.Fatalf("SoftDeleteFiles: %v", err)
+	}
 
 	out, err := svc.DeleteReplicaTask(ctx, &jobs.RunContext{
 		DB: svc.DB.DB, Payload: []byte(fmt.Sprintf(`{"file_id":%d}`, rec.ID)),
@@ -361,6 +366,9 @@ func TestCovmediaDeleteReplicaTaskPartialFailure(t *testing.T) {
 	rec, _, err := svc.CreateAttachment(ctx, noteID, "f.bin", "application/octet-stream", strings.NewReader("payload"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := svc.SoftDeleteFiles([]int64{rec.ID}); err != nil {
+		t.Fatalf("SoftDeleteFiles: %v", err)
 	}
 
 	wrapper.failDelete["backup"] = true
@@ -717,14 +725,18 @@ func TestCovmediaLoadFileRecordFullRow(t *testing.T) {
 		t.Error("PlaintextSHA256 not scanned")
 	}
 
-	// Soft-delete: deleted_at must scan into DeletedAt.
+	// Soft-delete: CanReadFile must refuse (ErrFileDeleted), while the raw
+	// row loader still scans deleted_at into DeletedAt.
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	if _, err := svc.DB.Exec(`UPDATE files SET deleted_at = ? WHERE id = ?`, now, rec.ID); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = svc.CanReadFile(ctx, rec.ID)
+	if _, err := svc.CanReadFile(ctx, rec.ID); !errors.Is(err, ErrFileDeleted) {
+		t.Errorf("CanReadFile (deleted) err = %v, want ErrFileDeleted", err)
+	}
+	loaded, err = svc.loadFileRecord(rec.ID)
 	if err != nil {
-		t.Fatalf("CanReadFile (deleted): %v", err)
+		t.Fatalf("loadFileRecord (deleted): %v", err)
 	}
 	if loaded.DeletedAt == nil {
 		t.Error("DeletedAt not scanned for soft-deleted file")

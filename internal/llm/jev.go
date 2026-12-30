@@ -125,7 +125,7 @@ func NewGuardedJevClientWithKey(baseURL, model, apiKey string) *JevClient {
 		Model:   model,
 		APIKey:  apiKey,
 		http: &http.Client{
-			Transport: newGuardedBaseTransport(),
+			Transport: newGuardedBaseTransportFor(baseURL),
 			Timeout:   llmRequestTimeout(),
 		},
 		ssrfGuarded: true,

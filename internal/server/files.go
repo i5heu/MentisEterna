@@ -146,12 +146,14 @@ func (s *Server) uploadInlineFile(w http.ResponseWriter, r *http.Request) {
 
 	url := fmt.Sprintf("/file/%d/%d", noteID, rec.ID)
 
-	// Build the markdown insertion string
+	// Build the markdown insertion string. The filename is client-controlled,
+	// so the label must be escaped (renderResolvedUploadMarkdown) — a raw
+	// splice let a crafted filename inject arbitrary links into the note body.
 	var markdown string
 	if media.AllowsInline(rec.MimeType) && (media.IsImage(rec.MimeType) || media.IsVideo(rec.MimeType) || media.IsAudio(rec.MimeType)) {
-		markdown = fmt.Sprintf("![%s](%s)", rec.Filename, url)
+		markdown = renderResolvedUploadMarkdown(rec.Filename, rec.Filename, url, true)
 	} else {
-		markdown = fmt.Sprintf("[%s](%s)", rec.Filename, url)
+		markdown = renderResolvedUploadMarkdown(rec.Filename, rec.Filename, url, false)
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
@@ -366,6 +368,12 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if availErr != nil {
+		if errors.Is(availErr, media.ErrFileDeleted) {
+			// Soft-deleted files stop being served at the deleted_at boundary,
+			// not when the async replica deletion eventually drains.
+			http.Error(w, "file not found", http.StatusNotFound)
+			return
+		}
 		log.Printf("media: serve file %d unavailable: %v", fileID, availErr)
 		http.Error(w, "file unavailable", http.StatusBadGateway)
 		return

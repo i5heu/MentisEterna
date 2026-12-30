@@ -147,6 +147,12 @@ type liveClient struct {
 	username string
 	deviceID string
 
+	// ephemeralTokens/ephemeralLast are the token bucket rate-limiting
+	// client-originated ephemeral frames (edit.sync / edit.body). They are
+	// only touched by this connection's read loop, so no lock is needed.
+	ephemeralTokens float64
+	ephemeralLast   time.Time
+
 	// queueWatermark is the highest queue id handed to this connection
 	// (guarded by the per-device drain lock): rows at or below it were
 	// already delivered on this connection and must not be re-sent on it.
@@ -553,6 +559,28 @@ func (h *liveHub) lookupDeviceConn(username, deviceID string) *liveClient {
 	return c
 }
 
+// maxDeviceIDLen bounds a device id's length. Real ids are 64-hex SHA-256
+// key fingerprints; the cap is generous to stay compatible while bounding
+// per-row storage (a hello previously accepted ids up to the 4 MiB frame
+// limit, each persisting a registry row).
+const maxDeviceIDLen = 128
+
+// validDeviceID reports whether a device id is non-empty, bounded in length,
+// and limited to a safe charset (alphanumerics, dash, underscore) — no
+// control characters or path separators.
+func validDeviceID(id string) bool {
+	if id == "" || len(id) > maxDeviceIDLen {
+		return false
+	}
+	for _, ch := range id {
+		ok := ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // deviceDrainLock returns the per-device serialization lock for queue drains.
 func (h *liveHub) deviceDrainLock(deviceID string) *sync.Mutex {
 	h.drainMu.Lock()
@@ -698,11 +726,55 @@ func (h *liveHub) deliver(c *liveClient, msg liveMessage) {
 	select {
 	case c.send <- msg:
 	default:
+		// Ephemeral frames (live typing, presence pongs) are transient by
+		// design: drop them on a full buffer instead of evicting. Evicting
+		// here would let a flooding peer force-disconnect a slow but alive
+		// client; state-change events keep the wedged-client eviction below.
+		if isEphemeralLiveType(msg.Type) {
+			return
+		}
 		// Wedged write loop: evict under the same lock discipline as
 		// unregister (device registry included, stop signalled exactly once).
 		h.removeLocked(c)
 		_ = c.conn.Close()
 	}
+}
+
+// isEphemeralLiveType reports whether a message type is transient
+// (drop-on-floor safe) rather than a state change that must be delivered or
+// answered with a resync.
+func isEphemeralLiveType(t string) bool {
+	return t == liveTypeEditSync || t == liveTypeEditBody || t == "pong"
+}
+
+// Ephemeral inbound rate limit: the frontend debounces edit.body to one
+// frame per 300 ms, so a sustained rate above this is a flood, not typing.
+// Flooding previously filled other connections' send buffers and
+// force-disconnected them through the wedged-client eviction in deliver.
+const (
+	ephemeralFrameRate  = 10 // sustained frames/sec per connection
+	ephemeralFrameBurst = 20
+)
+
+// allowEphemeralFrame consumes one token from the connection's ephemeral
+// frame bucket, refilling at ephemeralFrameRate up to ephemeralFrameBurst.
+// Called only from the connection's read loop.
+func (c *liveClient) allowEphemeralFrame() bool {
+	now := time.Now()
+	if c.ephemeralLast.IsZero() {
+		c.ephemeralLast = now
+		c.ephemeralTokens = ephemeralFrameBurst
+	}
+	c.ephemeralTokens += now.Sub(c.ephemeralLast).Seconds() * ephemeralFrameRate
+	if c.ephemeralTokens > ephemeralFrameBurst {
+		c.ephemeralTokens = ephemeralFrameBurst
+	}
+	c.ephemeralLast = now
+	if c.ephemeralTokens < 1 {
+		return false
+	}
+	c.ephemeralTokens--
+	return true
 }
 
 // removeLocked unregisters c: signals its write loop exactly once via c.stop
@@ -717,6 +789,18 @@ func (h *liveHub) removeLocked(c *liveClient) {
 	}
 	if c.deviceID != "" && h.devices[c.deviceID] == c {
 		delete(h.devices, c.deviceID)
+		// Evict the per-device drain lock when no drain holds it: entries
+		// were previously never deleted, so every announced device id pinned
+		// a map entry for the process lifetime. TryLock keeps the entry while
+		// a drain is in flight — deleting it mid-drain would let a
+		// reconnecting device drain concurrently with the old drain (both
+		// re-resolve the connection per row → double delivery).
+		h.drainMu.Lock()
+		if mu, ok := h.drainLocks[c.deviceID]; ok && mu.TryLock() {
+			mu.Unlock()
+			delete(h.drainLocks, c.deviceID)
+		}
+		h.drainMu.Unlock()
 	}
 }
 
@@ -832,6 +916,9 @@ func (c *liveClient) readLoop() {
 				if m.Editing == nil || m.NoteID <= 0 {
 					continue // malformed: ignore silently
 				}
+				if !c.allowEphemeralFrame() {
+					continue // flood protection: drop, never disconnect
+				}
 				c.hub.broadcastToUser(c.username, c, liveMessage{
 					Type:     liveTypeEditSync,
 					NoteID:   m.NoteID,
@@ -842,6 +929,9 @@ func (c *liveClient) readLoop() {
 				if m.NoteID <= 0 {
 					continue // malformed: ignore silently
 				}
+				if !c.allowEphemeralFrame() {
+					continue // flood protection: drop, never disconnect
+				}
 				c.hub.broadcastToUser(c.username, c, liveMessage{
 					Type:     liveTypeEditBody,
 					NoteID:   m.NoteID,
@@ -849,7 +939,13 @@ func (c *liveClient) readLoop() {
 					DeviceID: m.DeviceID,
 				})
 			case liveTypeDeviceHello:
-				if m.DeviceID == "" {
+				// Device ids are bounded and charset-checked: the server
+				// previously accepted any non-empty string up to the 4 MiB
+				// frame limit, and every hello persisted a registry row plus
+				// a drain-lock entry — a flood grew the DB and memory without
+				// bound (measured ~100 MB/s of DB growth with multi-MB ids).
+				if !validDeviceID(m.DeviceID) {
+					log.Printf("live: refusing device.hello with invalid device id (len=%d)", len(m.DeviceID))
 					continue
 				}
 				c.hub.registerDevice(c, m.DeviceID)

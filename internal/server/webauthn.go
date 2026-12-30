@@ -48,6 +48,12 @@ func (u *WebAuthnUser) WebAuthnCredentials() []webauthn.Credential {
 
 const webAuthnSessionCookie = "wa_sid"
 
+// maxWebAuthnSessions bounds the ceremony store: /webauthn/login/begin is
+// public and unthrottled by design, so without a cap an attacker grows the
+// map without bound (measured ~0.9 kB per abandoned begin). 1024 entries is
+// far beyond what a single-user app ever needs concurrently.
+const maxWebAuthnSessions = 1024
+
 // webAuthnSessionStore is an in-memory store for WebAuthn session data.
 type webAuthnSessionStore struct {
 	mu       sync.Mutex
@@ -66,7 +72,28 @@ func newWebAuthnSessionStore() *webAuthnSessionStore {
 func (s *webAuthnSessionStore) Set(token string, data webauthn.SessionData) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[token] = webauthnSessionEntry{Data: data, Expires: time.Now().Add(5 * time.Minute)}
+	now := time.Now()
+	// Sweep expired entries on every insert: the TTL was previously honored
+	// only lazily in Get, so abandoned ceremonies were never reclaimed.
+	for k, e := range s.sessions {
+		if now.After(e.Expires) {
+			delete(s.sessions, k)
+		}
+	}
+	if _, ok := s.sessions[token]; !ok && len(s.sessions) >= maxWebAuthnSessions {
+		// At capacity: evict the entry that expires soonest.
+		oldestKey := ""
+		var oldest time.Time
+		for k, e := range s.sessions {
+			if oldestKey == "" || e.Expires.Before(oldest) {
+				oldestKey, oldest = k, e.Expires
+			}
+		}
+		if oldestKey != "" {
+			delete(s.sessions, oldestKey)
+		}
+	}
+	s.sessions[token] = webauthnSessionEntry{Data: data, Expires: now.Add(5 * time.Minute)}
 }
 
 func (s *webAuthnSessionStore) Get(token string) (webauthn.SessionData, bool) {
@@ -81,6 +108,62 @@ func (s *webAuthnSessionStore) Get(token string) (webauthn.SessionData, bool) {
 	}
 	delete(s.sessions, token) // single-use
 	return entry.Data, true
+}
+
+// webAuthnBeginLimiter is a fixed-window per-IP rate limiter for the public
+// GET /webauthn/login/begin endpoint. The store cap bounds memory, but a
+// rate limit additionally keeps an attacker from churning ceremonies (and
+// log lines) at line rate. Windows are one minute; the map is capped and
+// stale windows are evicted.
+type webAuthnBeginLimiter struct {
+	mu      sync.Mutex
+	now     func() time.Time
+	windows map[string]webAuthnBeginWindow
+}
+
+type webAuthnBeginWindow struct {
+	count       int
+	windowStart time.Time
+}
+
+const (
+	webAuthnBeginWindowSize   = time.Minute
+	webAuthnBeginMaxPerWindow = 30
+	webAuthnBeginMaxKeys      = 4096
+)
+
+func newWebAuthnBeginLimiter() *webAuthnBeginLimiter {
+	return &webAuthnBeginLimiter{now: time.Now, windows: make(map[string]webAuthnBeginWindow)}
+}
+
+// allow reports whether this IP may mint another login-begin ceremony now.
+func (l *webAuthnBeginLimiter) allow(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	for k, w := range l.windows {
+		if now.Sub(w.windowStart) >= webAuthnBeginWindowSize {
+			delete(l.windows, k)
+		}
+	}
+	w, ok := l.windows[ip]
+	if !ok {
+		if len(l.windows) >= webAuthnBeginMaxKeys {
+			// At capacity: refuse new keys rather than grow without bound.
+			return false
+		}
+		w = webAuthnBeginWindow{windowStart: now}
+	}
+	if now.Sub(w.windowStart) >= webAuthnBeginWindowSize {
+		w = webAuthnBeginWindow{windowStart: now}
+	}
+	if w.count >= webAuthnBeginMaxPerWindow {
+		l.windows[ip] = w
+		return false
+	}
+	w.count++
+	l.windows[ip] = w
+	return true
 }
 
 // errPasskeysDisabled is the in-band answer every WebAuthn endpoint gives
@@ -133,7 +216,12 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	token := generateWebAuthnToken()
+	token, err := generateWebAuthnToken()
+	if err != nil {
+		log.Printf("webauthn: generate token: %v", err)
+		writeErr(w, err)
+		return
+	}
 	s.sessionStore.Set(token, *sessionData)
 	s.setWebAuthnSessionCookie(w, token)
 
@@ -209,6 +297,12 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if s.webauthnBeginLim != nil && !s.webauthnBeginLim.allow(clientIPFromRequest(r)) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
+
 	assertion, sessionData, err := s.webauthn.BeginDiscoverableLogin()
 	if err != nil {
 		log.Printf("webauthn: begin discoverable login: %v", err)
@@ -216,7 +310,12 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	token := generateWebAuthnToken()
+	token, err := generateWebAuthnToken()
+	if err != nil {
+		log.Printf("webauthn: generate token: %v", err)
+		writeErr(w, err)
+		return
+	}
 	s.sessionStore.Set(token, *sessionData)
 	s.setWebAuthnSessionCookie(w, token)
 
@@ -268,6 +367,13 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// go-webauthn sets CloneWarning (sign-counter regression) without
+	// erroring — the only signal of a cloned authenticator. Log it loudly
+	// instead of silently discarding it.
+	if credential.Authenticator.CloneWarning {
+		log.Printf("webauthn: SECURITY WARNING: authenticator clone detected for credential %x (sign counter regressed); the passkey may be copied — consider revoking it", credential.ID)
+	}
+
 	wu, ok := user.(*WebAuthnUser)
 	if !ok {
 		writeErr(w, errors.New("internal: unexpected user type"))
@@ -312,11 +418,10 @@ func extractBearerToken(r *http.Request) string {
 	return ""
 }
 
-func generateWebAuthnToken() string {
+func generateWebAuthnToken() (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		log.Printf("webauthn: generate token: %v", err)
-		return ""
+		return "", err
 	}
-	return hex.EncodeToString(raw)
+	return hex.EncodeToString(raw), nil
 }

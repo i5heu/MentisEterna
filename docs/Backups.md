@@ -66,7 +66,7 @@ The fixed overhead is 17 bytes plus 20 bytes per payload chunk and 20 bytes for 
 
 ### Legacy chunked format: `MEB1`, version 1
 
-Version 1 uses the same header and payload chunks but ends at EOF without a final marker. Existing nonempty version 1 objects remain restorable. Because that historical format has no authenticated chunk count, truncation exactly at a chunk boundary is not detectable by its crypto layer alone; tar/payload validation and SQLite `PRAGMA integrity_check` remain necessary for those old objects. Header-only v1 payloads are rejected as ambiguous: real backups are never empty, and accepting one would let a truncated v2 object downgrade to an apparently valid empty v1 object. New backups always use version 2.
+Version 1 uses the same header and payload chunks but ends at EOF without a final marker. Only **single-chunk** version 1 objects remain restorable: because that historical format has no authenticated chunk count, a multi-chunk v1 object is indistinguishable from its own truncation, so multi-chunk v1 streams are refused outright (re-encrypt them with the current tool if they must be restored). Header-only v1 payloads are rejected as ambiguous: real backups are never empty, and accepting one would let a truncated v2 object downgrade to an apparently valid empty v1 object. New backups always use version 2.
 
 ### Legacy one-shot format
 
@@ -153,7 +153,7 @@ For a legacy bare-database payload, only the database restore occurs (no media u
 
 Manual restoration is error-prone and does not replace the media replica normalization performed by the CLI. If necessary:
 
-1. Detect `MEB1` from the first four bytes and decrypt each chunk as described above. For version 2, verify the authenticated final marker and require EOF immediately after it; version 1 ends at EOF. For non-`MEB1` objects, decrypt the whole object using the legacy nonce-plus-ciphertext layout.
+1. Detect `MEB1` from the first four bytes and decrypt each chunk as described above. For version 2, verify the authenticated final marker and require EOF immediately after it; single-chunk version 1 ends at EOF (multi-chunk v1 is refused). For non-`MEB1` objects, decrypt the whole object using the legacy nonce-plus-ciphertext layout (bounded to 512 MiB).
 2. Inspect the decrypted payload for `MENTISETERNA-BACKUP-BUNDLE\n`.
 3. For a bundle, parse the following tar stream, extract `db.sqlite3`, and verify every `media/<storage_key>` body against `manifest.json` before uploading it to the desired endpoints.
 4. Rebuild `file_s3` rows for the target endpoints, then run SQLite's `PRAGMA integrity_check` before putting the DB into service.
@@ -186,9 +186,9 @@ Streaming helpers do not spawn per-copy watcher goroutines. A third-party reader
 ### Integrity and atomicity guarantees
 
 - SQLite's Online Backup API provides a consistent committed database snapshot under WAL operation.
-- Current `MEB1` version 2 chunks are individually AES-256-GCM authenticated before their plaintext is written, and the authenticated final marker binds the chunk count and end of input. A wrong key, tampering, trailing data, or any strict-prefix truncation—including truncation exactly at a chunk boundary—aborts decryption; the CLI does not proceed to payload restore. Historical version 1 objects remain readable but retain their documented chunk-boundary limitation.
-- Media ciphertext SHA-256 is verified against the snapshot manifest when an expected hash is present, both when fetching media for backup and before re-uploading it during restore. Empty hashes in legacy metadata retain the historical skip-verification behavior.
-- Bundle encryption authenticates the database and manifest bytes as part of the payload. Restore additionally runs SQLite `PRAGMA integrity_check` on the spooled database after replica normalization and before the atomic rename. Empty, malformed, and truncated database payloads are rejected without replacing existing output, including legacy bare-database and media-less bundle restores.
+- Current `MEB1` version 2 chunks are individually AES-256-GCM authenticated before their plaintext is written, and the authenticated final marker binds the chunk count and end of input. A wrong key, tampering, trailing data, or any strict-prefix truncation—including truncation exactly at a chunk boundary—aborts decryption; the CLI does not proceed to payload restore. Historical version 1 objects remain readable only as single chunks; multi-chunk v1 streams are refused because their truncation is undetectable.
+- Media ciphertext SHA-256 is verified against the snapshot manifest both when fetching media for backup and before re-uploading it during restore. Restore fails closed on a missing, empty, or malformed expected hash.
+- Bundle encryption authenticates the database and manifest bytes as part of the payload. Restore runs SQLite `PRAGMA integrity_check` plus a semantic gate on the spooled database **before any media upload**: all triggers and views are dropped (migrations rebuild them at next boot), `sessions`/`webauthn_credentials`/`secrets`/`note_outbox`/`upload_sessions` are wiped, and non-terminal `job_runs` rows are deleted, so a restore is data-only and a hostile bundle causes no S3 side effects. Empty, malformed, and truncated database payloads are rejected without replacing existing output, including legacy bare-database and media-less bundle restores.
 - Replica normalization happens in the spooled copy before the destination is replaced. The final same-directory temp file is synced and renamed, so handled failures and pre-rename cancellation preserve an existing output rather than exposing a truncated mixture.
 - Hermetic tests exercise `Service.Run` → stored object → decrypt → `RestorePayload`, then open the restored SQLite DB, run `PRAGMA integrity_check`, and verify representative notes, updates, media bytes, and replica rows. A separate real legacy encrypted-database round trip covers backward compatibility.
 
@@ -327,8 +327,8 @@ Important test files include `internal/backup/roundtrip_test.go` (real current a
 - **Environment-held key:** anyone who can read the process environment or its deployment configuration may obtain the backup key. Use an appropriate secrets manager where required.
 - **No automatic key rotation:** historical objects remain encrypted under their original key. Rotation requires an explicit re-encryption and retention plan.
 - **Raw key, not a passphrase:** the 64-character hex value is the key itself; there is no PBKDF2 or Argon2 stretching.
-- **Legacy memory use:** restoring a large one-shot object can require memory proportional to that object.
-- **Legacy MEB1 v1 truncation:** old version 1 chunk streams have no authenticated final chunk count, so chunk-boundary truncation requires payload/SQLite validation to detect. New version 2 objects close this gap.
+- **Legacy memory use:** restoring a one-shot object requires memory proportional to that object, bounded at 512 MiB; larger legacy payloads are refused (re-encrypt them with the current streaming format).
+- **Legacy MEB1 v1 truncation:** multi-chunk version 1 streams are refused at restore because their chunk-boundary truncation is undetectable; only single-chunk v1 objects remain restorable. New version 2 objects close this gap.
 - **Older restore tooling:** version 2 objects require a restore tool with v2 support; older binaries can continue to restore historical v1/one-shot objects but will reject new v2 objects. Upgrade `cmd/restore` before relying on a new backup for disaster recovery.
 - **Temporary disk requirement:** streaming avoids payload-sized RAM allocations but needs sufficient temp and destination-disk space.
 - **Non-transactional media restore:** media uploads can remain after a later restore failure; monitor errors and rerun rather than assuming a rollback occurred.

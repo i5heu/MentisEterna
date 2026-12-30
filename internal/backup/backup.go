@@ -236,6 +236,7 @@ func (s *Service) Purge(ctx context.Context) (string, error) {
 	keysByEndpoint := make(map[string][]string, len(s.Endpoints))
 	listFailed := make(map[string]bool, len(s.Endpoints))
 	newestKey := ""
+	var newestTime time.Time
 	for _, ep := range s.Endpoints {
 		keys, err := s.Store.List(ctx, ep, "backups/")
 		if err != nil {
@@ -245,7 +246,16 @@ func (s *Service) Purge(ctx context.Context) (string, error) {
 		}
 		keysByEndpoint[ep.ID] = keys
 		for _, k := range keys {
-			if k > newestKey {
+			// Only keys that parse as our own backups may define "newest":
+			// a foreign object with a lexicographically larger key would
+			// otherwise win the string comparison, fail the freshness gate on
+			// every endpoint, and stop retention purging permanently.
+			t, err := parseBackupTime(k)
+			if err != nil {
+				continue
+			}
+			if newestKey == "" || t.After(newestTime) {
+				newestTime = t
 				newestKey = k
 			}
 		}

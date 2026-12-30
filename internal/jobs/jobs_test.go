@@ -278,6 +278,77 @@ func TestZombieRecoveryResetsRunningAndErrorsOrphans(t *testing.T) {
 	}
 }
 
+// Regression (security H-2 amplifier): a job that kills the server (OOM bomb)
+// was re-planned on every boot forever — a boot crash-loop. Crash recovery is
+// now bounded: each reset counts, and a run at the cap is errored instead.
+func TestZombieRecoveryBoundsCrashLoop(t *testing.T) {
+	d := openTestDB(t)
+	m := newTestManager(t, d)
+
+	if err := m.UpsertDefinitions("test", []CronJob{{
+		Name: "job", Schedule: "@daily",
+		Task: func(context.Context, *RunContext) (string, error) { return "", nil },
+	}}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	// A run that has already been crash-reset maxZombieResets times must be
+	// errored, not re-planned.
+	res, err := d.Exec(`INSERT INTO job_runs (job_id, status, retry_count, started_at, worker_id)
+		VALUES (1, 'running', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 7)`, maxZombieResets)
+	if err != nil {
+		t.Fatalf("insert capped zombie: %v", err)
+	}
+	cappedID, _ := res.LastInsertId()
+
+	// A fresh run still resets to planned, with the recovery counted.
+	res2, err := d.Exec(`INSERT INTO job_runs (job_id, status, started_at, worker_id)
+		VALUES (1, 'running', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 7)`)
+	if err != nil {
+		t.Fatalf("insert fresh zombie: %v", err)
+	}
+	freshID, _ := res2.LastInsertId()
+
+	if err := m.zombieRecovery(); err != nil {
+		t.Fatalf("zombie recovery: %v", err)
+	}
+
+	status, errText := fetchRun(t, d, cappedID)
+	if status != StatusErrored {
+		t.Fatalf("capped run: expected errored, got %q", status)
+	}
+	if !strings.Contains(errText, "crash recoveries") {
+		t.Fatalf("capped run: expected crash-loop note, got %q", errText)
+	}
+
+	status, _ = fetchRun(t, d, freshID)
+	if status != StatusPlanned {
+		t.Fatalf("fresh run: expected reset to planned, got %q", status)
+	}
+	var retryCount int
+	if err := d.QueryRow(`SELECT retry_count FROM job_runs WHERE id = ?`, freshID).Scan(&retryCount); err != nil {
+		t.Fatalf("scan retry_count: %v", err)
+	}
+	if retryCount != 1 {
+		t.Fatalf("fresh run: expected retry_count incremented to 1, got %d", retryCount)
+	}
+
+	// Repeating the recovery maxZombieResets times must eventually give up on
+	// the fresh run too (simulating repeated boot crashes).
+	for i := 0; i < maxZombieResets; i++ {
+		if _, err := d.Exec(`UPDATE job_runs SET status = 'running' WHERE id = ?`, freshID); err != nil {
+			t.Fatalf("re-mark running: %v", err)
+		}
+		if err := m.zombieRecovery(); err != nil {
+			t.Fatalf("zombie recovery %d: %v", i, err)
+		}
+	}
+	status, _ = fetchRun(t, d, freshID)
+	if status != StatusErrored {
+		t.Fatalf("after %d crashes: expected errored, got %q", maxZombieResets+1, status)
+	}
+}
+
 // --- Execution: wakeup, priority lanes, parallelism ---
 
 func TestImmediateWakeupOnEnqueue(t *testing.T) {

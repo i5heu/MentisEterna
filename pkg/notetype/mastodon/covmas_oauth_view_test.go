@@ -125,10 +125,10 @@ func TestCovmasStartOAuthEdges(t *testing.T) {
 }
 
 // TestCovmasCompleteOAuthEdges pins the completion's failure tolerance: a
-// nil db and missing parameters fail, an unparseable created_at skips the
-// expiry check (legacy rows), and — critically — a failing account lookup
-// must NOT fail the login (the token is already stored; the view can live
-// without the cached account).
+// nil db and missing parameters fail, an unparseable created_at fails closed
+// (L-9: a state of unknown age must not be honored), and — critically — a
+// failing account lookup must NOT fail the login (the token is already
+// stored; the view can live without the cached account).
 func TestCovmasCompleteOAuthEdges(t *testing.T) {
 	ctx := context.Background()
 
@@ -188,8 +188,9 @@ func TestCovmasCompleteOAuthEdges(t *testing.T) {
 		t.Errorf("state must be consumed, got %d rows", n)
 	}
 
-	// An unparseable created_at (legacy/foreign row) skips the expiry
-	// check: the flow completes instead of wedging.
+	// An unparseable created_at (legacy/foreign row) fails closed (L-9): the
+	// state's age cannot be verified, so the exchange is refused and the row
+	// is consumed with the flow it belonged to.
 	startAny, err = p.HandleAction(ctx, d, 0, noteID, "start_oauth", json.RawMessage(fmt.Sprintf(
 		`{"instance":%q,"redirect_base":"https://app.example"}`, srv.URL)))
 	if err != nil {
@@ -199,8 +200,14 @@ func TestCovmasCompleteOAuthEdges(t *testing.T) {
 	if _, err := d.Exec(`UPDATE ct_mastodon_oauth SET created_at = 'garbage' WHERE note_id = ?`, noteID); err != nil {
 		t.Fatalf("age row: %v", err)
 	}
-	if _, err := CompleteOAuth(ctx, d, "any-code", state); err != nil {
-		t.Errorf("unparseable created_at must not wedge the flow: %v", err)
+	if _, err := CompleteOAuth(ctx, d, "any-code", state); err == nil {
+		t.Error("unparseable created_at must fail closed, not complete the flow")
+	}
+	if err := d.QueryRow(`SELECT COUNT(*) FROM ct_mastodon_oauth`).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("refused state must be consumed, got %d rows", n)
 	}
 }
 

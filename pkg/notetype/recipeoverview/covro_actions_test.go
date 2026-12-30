@@ -293,7 +293,7 @@ func TestCovro_DeleteGroceryList(t *testing.T) {
 	overviewNote := covroOverviewNote(t, d, "Overview")
 
 	t.Run("invalid params json", func(t *testing.T) {
-		_, err := deleteGroceryList(d.DB, json.RawMessage(`{"list_id":`))
+		_, err := deleteGroceryList(d.DB, overviewNote, json.RawMessage(`{"list_id":`))
 		if err == nil || !strings.Contains(err.Error(), "invalid params") {
 			t.Fatalf("expected invalid params error, got: %v", err)
 		}
@@ -302,11 +302,11 @@ func TestCovro_DeleteGroceryList(t *testing.T) {
 	t.Run("missing list id", func(t *testing.T) {
 		// nil params fail JSON unmarshalling (delete unmarshals
 		// unconditionally, unlike generate).
-		if _, err := deleteGroceryList(d.DB, nil); err == nil || !strings.Contains(err.Error(), "invalid params") {
+		if _, err := deleteGroceryList(d.DB, overviewNote, nil); err == nil || !strings.Contains(err.Error(), "invalid params") {
 			t.Fatalf("nil params: expected invalid params error, got: %v", err)
 		}
 		for _, params := range []json.RawMessage{json.RawMessage(`{}`), json.RawMessage(`{"list_id":0}`), json.RawMessage(`{"list_id":-2}`)} {
-			_, err := deleteGroceryList(d.DB, params)
+			_, err := deleteGroceryList(d.DB, overviewNote, params)
 			if err == nil || !strings.Contains(err.Error(), "list_id is required") {
 				t.Fatalf("params %s: expected list_id error, got: %v", params, err)
 			}
@@ -324,7 +324,7 @@ func TestCovro_DeleteGroceryList(t *testing.T) {
 		}
 		gl := covroExtractList(t, result)
 
-		res, err := deleteGroceryList(d.DB, json.RawMessage(fmt.Sprintf(`{"list_id":%d}`, gl.ID)))
+		res, err := deleteGroceryList(d.DB, overviewNote, json.RawMessage(fmt.Sprintf(`{"list_id":%d}`, gl.ID)))
 		if err != nil {
 			t.Fatalf("deleteGroceryList: %v", err)
 		}
@@ -346,7 +346,7 @@ func TestCovro_DeleteGroceryList(t *testing.T) {
 	t.Run("deleting nonexistent list still reports deleted", func(t *testing.T) {
 		// The DELETE affects zero rows but is not an error; documents the
 		// current idempotent-delete contract.
-		res, err := deleteGroceryList(d.DB, json.RawMessage(`{"list_id":424242}`))
+		res, err := deleteGroceryList(d.DB, overviewNote, json.RawMessage(`{"list_id":424242}`))
 		if err != nil {
 			t.Fatalf("deleteGroceryList: %v", err)
 		}

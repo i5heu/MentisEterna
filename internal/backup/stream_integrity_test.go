@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -54,24 +55,32 @@ func TestStreamVersion1GoldenFixture(t *testing.T) {
 
 func TestStreamVersion1RemainsReadable(t *testing.T) {
 	key := covbakTestKey(0x71)
-	cases := map[string]struct {
-		plaintext []byte
-	}{
-		// Multiple chunks pin the historical index-derived nonce sequence.
-		"multiple chunks": {plaintext: bytes.Repeat([]byte("legacy-stream-"), streamChunkSize/14+1)},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			encrypted := encryptStreamVersionForTest(t, streamVersion1, tc.plaintext, key)
-			var decrypted bytes.Buffer
-			if err := decryptStreamToWriter(context.Background(), bytes.NewReader(encrypted), key, &decrypted); err != nil {
-				t.Fatalf("decrypt v1: %v", err)
-			}
-			if diff := cmp.Diff(tc.plaintext, decrypted.Bytes(), cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("v1 round trip mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
+	t.Run("single chunk", func(t *testing.T) {
+		plaintext := bytes.Repeat([]byte("legacy-stream-"), 1000)
+		encrypted := encryptStreamVersionForTest(t, streamVersion1, plaintext, key)
+		var decrypted bytes.Buffer
+		if err := decryptStreamToWriter(context.Background(), bytes.NewReader(encrypted), key, &decrypted); err != nil {
+			t.Fatalf("decrypt v1: %v", err)
+		}
+		if diff := cmp.Diff(plaintext, decrypted.Bytes(), cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("v1 round trip mismatch (-want +got):\n%s", diff)
+		}
+	})
+	t.Run("multiple chunks refused", func(t *testing.T) {
+		// V1 has no final chunk-count marker, so a multi-chunk v1 object is
+		// indistinguishable from its own truncation. Only single-chunk v1
+		// objects remain restorable.
+		plaintext := bytes.Repeat([]byte("legacy-stream-"), streamChunkSize/14+1)
+		encrypted := encryptStreamVersionForTest(t, streamVersion1, plaintext, key)
+		var decrypted bytes.Buffer
+		err := decryptStreamToWriter(context.Background(), bytes.NewReader(encrypted), key, &decrypted)
+		if err == nil {
+			t.Fatal("multi-chunk v1 stream decrypted successfully")
+		}
+		if !strings.Contains(err.Error(), "multi-chunk version 1") {
+			t.Errorf("multi-chunk v1 error = %v, want a multi-chunk refusal", err)
+		}
+	})
 }
 
 func TestStreamVersion1RejectsAmbiguousEmptyPayload(t *testing.T) {

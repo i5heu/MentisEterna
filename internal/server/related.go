@@ -12,6 +12,9 @@ import (
 const (
 	relatedResultLimit  = 6
 	relatedSeedChunkCap = 24
+	// M-12: cap the literal-boost seed body so a huge note cannot turn
+	// GET /notes/:id/related into a multi-megabyte buffer + lowercase copy.
+	relatedSeedBodyRunes = 4096
 )
 
 // RelatedNote is the slim shape of one related-notes result (no body: the
@@ -110,8 +113,10 @@ func (s *Server) getNoteRelated(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The seed text is only used for the literal-match boost — no
-	// embedding is generated from it.
-	seed := strings.TrimSpace(sum.Title + "\n\n" + sum.Body)
+	// embedding is generated from it. The body portion is capped (M-12):
+	// the boost compares the seed against candidate titles/paths/tags, so
+	// buffering a multi-megabyte body as the needle buys nothing.
+	seed := strings.TrimSpace(sum.Title + "\n\n" + truncateRunes(sum.Body, relatedSeedBodyRunes))
 	results, err := s.buildSearchResultsFiltered(scores, seed, exclude, relatedResultLimit)
 	if err != nil {
 		writeErr(w, err)

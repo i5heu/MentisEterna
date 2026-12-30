@@ -18,6 +18,18 @@ const (
 	classifyBatchSize    = 25
 )
 
+// Variables (not constants) so tests can lower them: maxItemsPerFeedPerRefresh
+// caps how many parsed items one refresh processes per feed — a maximal feed
+// document can carry tens of thousands of items, and without this cap a
+// hostile feed publisher forces unbounded parse/prepare work (and up to one
+// full-content fetch per item) on every refresh. maxFeedOutcomeBytes caps the
+// accumulated prepared-item bytes of one feed outcome, bounding memory across
+// the parallel fetch workers.
+var (
+	maxItemsPerFeedPerRefresh = 500
+	maxFeedOutcomeBytes       = 32 << 20
+)
+
 // refreshNote refreshes all enabled feeds of a reader note: fetch (parallel),
 // parse, dedup-insert items, resolve full content, classify pending items,
 // and sweep retention. force=false honors per-feed interval freshness.
@@ -45,7 +57,21 @@ func refreshNote(db *sql.DB, noteID int64, force bool) (string, error) {
 		return "no enabled feeds", nil
 	}
 
-	outcomes := refreshFeedsParallel(ctx, feeds, cfg, force)
+	// Pre-load the dedup keys of every feed so items already stored can be
+	// skipped BEFORE their full content is fetched (insertFeedItems never
+	// updates existing rows — ON CONFLICT DO NOTHING — so skipping them
+	// pre-fetch loses nothing and denies a hostile feed publisher the
+	// fetch fan-out).
+	knownByFeed := make(map[int64]map[string]bool, len(feeds))
+	for _, f := range feeds {
+		keys, err := loadKnownItemKeys(db, f.ID)
+		if err != nil {
+			return "", err
+		}
+		knownByFeed[f.ID] = keys
+	}
+
+	outcomes := refreshFeedsParallel(ctx, feeds, cfg, force, knownByFeed)
 
 	var feedsOK, feedsUnchanged, feedsFresh, feedsError int
 	var newItems, fullFetched, rejectedCount int
@@ -202,11 +228,32 @@ func loadFeedRows(db *sql.DB, noteID int64) ([]feedRow, error) {
 	return feeds, rows.Err()
 }
 
+// loadKnownItemKeys returns the dedup keys of all items already stored for
+// one feed. Retention bounds the set to roughly MaxItemsPerFeed entries plus
+// starred/saved exceptions.
+func loadKnownItemKeys(db *sql.DB, feedID int64) (map[string]bool, error) {
+	rows, err := db.Query(`SELECT item_key FROM ct_rss_items WHERE feed_id = ?`, feedID)
+	if err != nil {
+		return nil, fmt.Errorf("rss: load known item keys: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	keys := make(map[string]bool)
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, fmt.Errorf("rss: scan known item key: %w", err)
+		}
+		keys[k] = true
+	}
+	return keys, rows.Err()
+}
+
 // refreshFeedsParallel fetches feeds concurrently (bounded by
 // feedFetchWorkers) and returns outcomes in arbitrary order. DB writes are
 // not performed here — SQLite serializes writes and callers apply them
-// sequentially to avoid busy contention.
-func refreshFeedsParallel(ctx context.Context, feeds []feedRow, cfg Config, force bool) []feedOutcome {
+// sequentially to avoid busy contention. knownByFeed carries each feed's
+// already-stored item keys for pre-fetch dedup (nil disables the check).
+func refreshFeedsParallel(ctx context.Context, feeds []feedRow, cfg Config, force bool, knownByFeed map[int64]map[string]bool) []feedOutcome {
 	ch := make(chan feedOutcome, len(feeds))
 	sem := make(chan struct{}, feedFetchWorkers)
 	var wg sync.WaitGroup
@@ -216,7 +263,7 @@ func refreshFeedsParallel(ctx context.Context, feeds []feedRow, cfg Config, forc
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			ch <- fetchFeedOutcome(ctx, f, cfg, force)
+			ch <- fetchFeedOutcome(ctx, f, cfg, force, knownByFeed[f.ID])
 		}(f)
 	}
 	go func() { wg.Wait(); close(ch) }()
@@ -229,8 +276,12 @@ func refreshFeedsParallel(ctx context.Context, feeds []feedRow, cfg Config, forc
 }
 
 // fetchFeedOutcome fetches and parses one feed and prepares item rows,
-// including full-content resolution for short/missing article bodies.
-func fetchFeedOutcome(ctx context.Context, f feedRow, cfg Config, force bool) feedOutcome {
+// including full-content resolution for short/missing article bodies. Items
+// whose dedup key is already stored (known) or already seen in this document
+// are skipped BEFORE any full-content fetch; the parsed item count and the
+// accumulated outcome bytes are capped so one feed document cannot force
+// unbounded work or memory.
+func fetchFeedOutcome(ctx context.Context, f feedRow, cfg Config, force bool, known map[string]bool) feedOutcome {
 	oc := feedOutcome{feed: f}
 
 	// Freshness check (per-feed interval; skipped entirely when forced).
@@ -258,14 +309,33 @@ func fetchFeedOutcome(ctx context.Context, f feedRow, cfg Config, force bool) fe
 		oc.errStr = fmt.Sprintf("feed parse: %v", err)
 		return oc
 	}
-	oc.feedTitle = strings.TrimSpace(doc.Title)
+	oc.feedTitle = clipFeedName(strings.TrimSpace(doc.Title))
 	oc.etag = res.Etag
 	oc.lastModified = res.LastModified
 
-	for _, item := range doc.Items {
+	items := doc.Items
+	if len(items) > maxItemsPerFeedPerRefresh {
+		items = items[:maxItemsPerFeedPerRefresh]
+	}
+	seen := make(map[string]bool, len(items))
+	outcomeBytes := 0
+	for _, item := range items {
+		key := item.ItemKey()
+		if known[key] || seen[key] {
+			// Already stored or duplicated within this document: inserting
+			// would be a no-op, so skip before the full-content fetch.
+			continue
+		}
+		seen[key] = true
 		p, fetched := prepareItem(ctx, item, cfg)
 		oc.items = append(oc.items, p)
 		oc.fetched += fetched
+		outcomeBytes += len(p.FeedContent) + len(p.FullContent)
+		if outcomeBytes > maxFeedOutcomeBytes {
+			// Outcome byte cap reached (overshoot is one prepared item):
+			// stop preparing further items.
+			break
+		}
 	}
 	return oc
 }

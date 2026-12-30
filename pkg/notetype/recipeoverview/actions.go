@@ -419,7 +419,7 @@ func updateGroceryList(db *sql.DB, noteID int64, params json.RawMessage) (any, e
 }
 
 // deleteGroceryList deletes a grocery list and its recipe associations.
-func deleteGroceryList(db *sql.DB, params json.RawMessage) (any, error) {
+func deleteGroceryList(db *sql.DB, noteID int64, params json.RawMessage) (any, error) {
 	var p deleteGroceryListParams
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
@@ -428,8 +428,11 @@ func deleteGroceryList(db *sql.DB, params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("list_id is required")
 	}
 
-	// CASCADE handles the junction table, so a single DELETE suffices.
-	_, err := db.Exec(`DELETE FROM ct_recipe_overview_grocery_lists WHERE id = ?`, p.ListID)
+	// L-5: scope the delete to the acting overview note — a list_id guessed
+	// from another overview's history must not delete across notes. CASCADE
+	// handles the junction table, so a single DELETE suffices. The delete
+	// stays idempotent: a missing or foreign list affects zero rows.
+	_, err := db.Exec(`DELETE FROM ct_recipe_overview_grocery_lists WHERE id = ? AND note_id = ?`, p.ListID, noteID)
 	if err != nil {
 		return nil, fmt.Errorf("delete grocery list: %w", err)
 	}
@@ -669,8 +672,10 @@ type printGroceryListParams struct {
 }
 
 // printGroceryListAction loads a grocery list from the DB, formats it for
-// the thermal printer, and sends it to the device.
-func printGroceryListAction(db *sql.DB, params json.RawMessage) (any, error) {
+// the thermal printer, and sends it to the device. L-5: the load is scoped
+// to the acting overview note (noteID), so another overview's list_id cannot
+// be printed through this note.
+func printGroceryListAction(db *sql.DB, noteID int64, params json.RawMessage) (any, error) {
 	var p printGroceryListParams
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
@@ -679,7 +684,7 @@ func printGroceryListAction(db *sql.DB, params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("list_id is required")
 	}
 
-	gl, err := loadGroceryListByID(db, 0, p.ListID)
+	gl, err := loadGroceryListByID(db, noteID, p.ListID)
 	if err != nil {
 		return nil, fmt.Errorf("grocery list %d: %w", p.ListID, err)
 	}

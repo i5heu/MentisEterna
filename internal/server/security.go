@@ -7,13 +7,41 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 )
 
 const (
-	appContentSecurityPolicy  = "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; font-src 'self' data:; form-action 'self'"
+	// appContentSecurityPolicy is the BASE app policy. connect-src is 'self'
+	// only here; the server scopes in explicit ws:// / wss:// sources for its
+	// trusted hosts (see Server.appCSP). The previous bare `ws: wss:` scheme
+	// sources matched EVERY host — a ready-made WebSocket exfiltration channel
+	// for any future XSS.
+	appContentSecurityPolicy  = "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; form-action 'self'"
 	fileContentSecurityPolicy = "default-src 'none'; base-uri 'none'; form-action 'none'"
 )
+
+// appCSP returns the app Content-Security-Policy with connect-src scoped to
+// the server's config-derived trusted hosts. 'self' covers same-origin
+// fetches (and same-origin WebSocket on CSP3 browsers); the explicit
+// ws://host / wss://host sources keep the app's own /ws socket working on
+// browsers that do not map ws to 'self' — without opening WebSocket
+// connections to arbitrary hosts.
+func (s *Server) appCSP() string {
+	hosts := make([]string, 0, len(s.cfg.TrustedHosts))
+	for h := range s.cfg.TrustedHosts {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	if len(hosts) == 0 {
+		return appContentSecurityPolicy
+	}
+	var b strings.Builder
+	for _, h := range hosts {
+		fmt.Fprintf(&b, " ws://%s wss://%s", h, h)
+	}
+	return strings.Replace(appContentSecurityPolicy, "connect-src 'self'", "connect-src 'self'"+b.String(), 1)
+}
 
 func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +82,7 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 			h.Set("Cache-Control", "no-store")
 		}
 		if !strings.HasPrefix(cleanedPath, "/file/") && h.Get("Content-Security-Policy") == "" {
-			h.Set("Content-Security-Policy", appContentSecurityPolicy)
+			h.Set("Content-Security-Policy", s.appCSP())
 		}
 		next.ServeHTTP(w, r)
 	})

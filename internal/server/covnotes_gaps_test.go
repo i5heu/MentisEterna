@@ -722,7 +722,7 @@ func TestCovnotesEnqueueTitleGenerationError(t *testing.T) {
 	s := newTestServer(t)
 	s.titleClient = &covnotesStubGenerator{title: "T"}
 	// No "generate_title" definition registered: Enqueue fails internally.
-	s.enqueueTitleGeneration(1, "body")
+	s.enqueueTitleGeneration(1)
 	if got := covnotesJobRunCount(t, s, "generate_title"); got != 0 {
 		t.Fatalf("job runs = %d, want 0 (enqueue failed and was swallowed)", got)
 	}

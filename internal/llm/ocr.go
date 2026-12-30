@@ -27,7 +27,7 @@ func NewOCRClient(baseURL, model string) *OCRClient {
 	return &OCRClient{
 		BaseURL: baseURL,
 		Model:   model,
-		http:    newLLMHTTPClient(),
+		http:    newLLMHTTPClientFor(baseURL),
 	}
 }
 

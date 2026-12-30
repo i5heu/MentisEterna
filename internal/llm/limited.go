@@ -8,6 +8,12 @@ import (
 const (
 	maxMediaResponseBytes      int64 = 2 << 20
 	maxMediaErrorResponseBytes int64 = 64 << 10
+
+	// maxChatResponseBytes bounds one chat completion response body, streamed
+	// or not. Legitimate answers are orders of magnitude smaller; the cap
+	// stops a hostile provider from streaming unbounded bytes into memory
+	// (M-14). Error bodies use the much smaller readErrorPreview bound.
+	maxChatResponseBytes int64 = 32 << 20
 )
 
 func readLimitedMediaResponse(body io.Reader, limit int64) ([]byte, error) {
@@ -22,4 +28,13 @@ func readLimitedMediaResponse(body io.Reader, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("response body exceeds limit of %d bytes", limit)
 	}
 	return data, nil
+}
+
+// readErrorPreview reads a bounded prefix of an error response body for
+// inclusion in an error message. Oversized bodies are silently truncated:
+// a hostile provider must not be able to force an unbounded read through an
+// error path.
+func readErrorPreview(body io.Reader) []byte {
+	data, _ := io.ReadAll(io.LimitReader(body, maxMediaErrorResponseBytes))
+	return data
 }

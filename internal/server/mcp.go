@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/i5heu/MentisEterna/internal/mcp"
+	internaltags "github.com/i5heu/MentisEterna/internal/tags"
 	"github.com/i5heu/MentisEterna/pkg/notetype"
 )
 
@@ -128,20 +130,22 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Brute-force guard: unauthenticated failures are throttled per client IP
+	// Brute-force guard: UNAUTHENTICATED failures are throttled per client IP
 	// with exponential backoff (429 + Retry-After once blocked).
-	ipKey := throttleKeyIP(clientIPFromRequest(r))
-	if wait, allowed := s.mcpThrottle.allow(ipKey); !allowed {
-		w.Header().Set("Retry-After", formatRetryAfter(wait))
-		http.Error(w, "too many failed attempts", http.StatusTooManyRequests)
-		return
-	}
+	// Authentication runs FIRST so a valid credential is never locked out by
+	// an attacker poisoning the shared IP bucket (prior ordering throttled
+	// before auth, letting 11 wrong tokens block the correct one).
 	if !s.mcpAuthorized(r) {
+		ipKey := throttleKeyIP(clientIPFromRequest(r))
+		if wait, allowed := s.mcpThrottle.allow(ipKey); !allowed {
+			w.Header().Set("Retry-After", formatRetryAfter(wait))
+			http.Error(w, "too many failed attempts", http.StatusTooManyRequests)
+			return
+		}
 		s.mcpThrottle.recordFailure(ipKey)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	s.mcpThrottle.recordSuccess(ipKey)
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxJSONBodyBytes()))
 	if err != nil {
@@ -213,7 +217,8 @@ type mcpSubtask struct {
 // high_private notes: the external agents behind the MCP endpoint must not
 // read them, so the filter is baked into the shared query as defense in
 // depth — tools that resolve a note another way (mcpTaskAction) still check
-// the flag explicitly and refuse with a caller-visible message.
+// the flag explicitly and refuse with the same uniform not-found error
+// (L-7: no existence/type/privacy oracle).
 const mcpTodoSelectSQL = `
 	SELECT n.id, n.title, COALESCE(n.parent_id, 0), n.created_at,
 	       COALESCE(u.body, ''),
@@ -261,6 +266,40 @@ func scanMCPTodo(row interface{ Scan(...any) error }) (mcpTodo, error) {
 		return mcpTodo{}, err
 	}
 	return t, nil
+}
+
+// M-4: MCP response field caps. Task fields are user- and LLM-controlled and
+// uncapped in the DB; without caps a single list_todos response can reach
+// hundreds of megabytes (limit 200 x 1 MB fields). The caps are generous —
+// far above any real task field — and applied on every read path.
+const (
+	mcpMaxTitleRunes        = 500
+	mcpMaxDescriptionRunes  = 2000
+	mcpMaxBodyRunes         = 20000
+	mcpMaxSmallFieldRunes   = 100
+	mcpMaxSubtaskLabelRunes = 500
+	mcpMaxSubtaskDescRunes  = 2000
+	mcpMaxInputTags         = 50
+	mcpMaxInputSubtasks     = 100
+)
+
+// capMCPTodo bounds every free-text field of an MCP task response.
+func capMCPTodo(t *mcpTodo) {
+	t.Title = truncateRunes(t.Title, mcpMaxTitleRunes)
+	t.Description = truncateRunes(t.Description, mcpMaxDescriptionRunes)
+	t.Body = truncateRunes(t.Body, mcpMaxBodyRunes)
+	t.DueDate = truncateRunes(t.DueDate, mcpMaxSmallFieldRunes)
+	t.TimeEstimation = truncateRunes(t.TimeEstimation, mcpMaxSmallFieldRunes)
+	t.TimeUsed = truncateRunes(t.TimeUsed, mcpMaxSmallFieldRunes)
+	t.Recurring = truncateRunes(t.Recurring, mcpMaxSmallFieldRunes)
+	t.CompletedAt = truncateRunes(t.CompletedAt, mcpMaxSmallFieldRunes)
+	for i := range t.Tags {
+		t.Tags[i] = truncateRunes(t.Tags[i], internaltags.MaxNameRunes)
+	}
+	for i := range t.Subtasks {
+		t.Subtasks[i].Label = truncateRunes(t.Subtasks[i].Label, mcpMaxSubtaskLabelRunes)
+		t.Subtasks[i].Description = truncateRunes(t.Subtasks[i].Description, mcpMaxSubtaskDescRunes)
+	}
 }
 
 // mcpParseArgs decodes tool arguments into dst, mapping bad JSON to an
@@ -321,6 +360,7 @@ func (s *Server) mcpListTodos(ctx context.Context, args json.RawMessage) (any, e
 		}
 		// The note body is omitted from list results; use get_todo for it.
 		t.Body = ""
+		capMCPTodo(&t)
 		todos = append(todos, t)
 	}
 	if err := rows.Err(); err != nil {
@@ -344,14 +384,16 @@ func (s *Server) mcpGetTodo(ctx context.Context, args json.RawMessage) (any, err
 		return nil, mcp.InvalidParamsf("note_id is required")
 	}
 
-	// Privacy: high_private notes are never exposed over MCP. The explicit
-	// check runs before the load so the caller learns *why* (a private note
-	// would otherwise be indistinguishable from a missing one through the
-	// filtered select).
+	// Privacy (L-7): high_private notes are never exposed over MCP, and the
+	// refusal is deliberately indistinguishable from a missing note — a
+	// distinct "marked highly private" error would let any MCP credential
+	// holder map which note IDs exist and carry the privacy flag. The
+	// filtered select below excludes private notes as well (defense in
+	// depth); both paths answer the same not-found error.
 	if private, err := s.mcpNotePrivate(p.NoteID); err != nil {
 		return nil, err
 	} else if private {
-		return nil, mcp.Publicf("task note %d is marked highly private and cannot be accessed via MCP", p.NoteID)
+		return nil, mcp.InvalidParamsf("task note %d not found", p.NoteID)
 	}
 
 	t, err := s.mcpLoadTodo(p.NoteID)
@@ -361,6 +403,7 @@ func (s *Server) mcpGetTodo(ctx context.Context, args json.RawMessage) (any, err
 	if err := s.mcpAttachSubtasks(&t); err != nil {
 		return nil, err
 	}
+	capMCPTodo(&t)
 	return t, nil
 }
 
@@ -447,6 +490,23 @@ func (s *Server) mcpAddTodo(ctx context.Context, args json.RawMessage) (any, err
 	if p.Title == "" {
 		return nil, mcp.InvalidParamsf("title is required")
 	}
+	// M-4/M-24: input caps — MCP must not be the write vector for
+	// megabyte-sized fields that every later read materializes.
+	if utf8.RuneCountInString(p.Title) > mcpMaxTitleRunes {
+		return nil, mcp.InvalidParamsf("title must be at most %d characters", mcpMaxTitleRunes)
+	}
+	if utf8.RuneCountInString(p.Description) > mcpMaxDescriptionRunes {
+		return nil, mcp.InvalidParamsf("description must be at most %d characters", mcpMaxDescriptionRunes)
+	}
+	if utf8.RuneCountInString(p.Body) > mcpMaxBodyRunes {
+		return nil, mcp.InvalidParamsf("body must be at most %d characters", mcpMaxBodyRunes)
+	}
+	if len(p.Tags) > mcpMaxInputTags {
+		return nil, mcp.InvalidParamsf("at most %d tags per task", mcpMaxInputTags)
+	}
+	if len(p.Subtasks) > mcpMaxInputSubtasks {
+		return nil, mcp.InvalidParamsf("at most %d subtasks per task", mcpMaxInputSubtasks)
+	}
 	p.DueDate = strings.TrimSpace(p.DueDate)
 	if p.DueDate != "" && !mcpDueDatePattern.MatchString(p.DueDate) {
 		return nil, mcp.InvalidParamsf("due_date must be YYYY-MM-DD, got %q", p.DueDate)
@@ -467,13 +527,13 @@ func (s *Server) mcpAddTodo(ctx context.Context, args json.RawMessage) (any, err
 
 	subtasks := []map[string]any{}
 	for _, st := range p.Subtasks {
-		label := strings.TrimSpace(st.Label)
+		label := truncateRunes(strings.TrimSpace(st.Label), mcpMaxSubtaskLabelRunes)
 		if label == "" {
 			continue
 		}
 		subtasks = append(subtasks, map[string]any{
 			"label":       label,
-			"description": strings.TrimSpace(st.Description),
+			"description": truncateRunes(strings.TrimSpace(st.Description), mcpMaxSubtaskDescRunes),
 			"checked":     false,
 		})
 	}
@@ -519,6 +579,7 @@ func (s *Server) mcpAddTodo(ctx context.Context, args json.RawMessage) (any, err
 	if err := s.mcpAttachSubtasks(&t); err != nil {
 		return nil, err
 	}
+	capMCPTodo(&t)
 	return map[string]any{
 		"created": true,
 		"task":    t,
@@ -591,11 +652,11 @@ func (s *Server) mcpTaskAction(ctx context.Context, noteID int64, actionID strin
 	if err != nil {
 		return nil, err
 	}
-	if private != 0 {
-		return nil, mcp.Publicf("note %d is marked highly private and cannot be accessed via MCP", noteID)
-	}
-	if noteType != "task" {
-		return nil, mcp.InvalidParamsf("note %d is of type %q, not task", noteID, noteType)
+	// L-7: private and wrong-type notes answer the same not-found error as
+	// missing ones — distinct messages would disclose existence, type, and
+	// the privacy flag to any MCP credential holder.
+	if private != 0 || noteType != "task" {
+		return nil, mcp.InvalidParamsf("note %d not found", noteID)
 	}
 
 	plugin, ok := s.pluginRegistry()[noteType]

@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/i5heu/MentisEterna/internal/llm"
 )
 
 // allowPrivateHosts is a test seam: tests flip it to true so they can serve
@@ -66,16 +68,21 @@ func newAPIClient() *http.Client {
 			if ip == nil {
 				return fmt.Errorf("mastodon: refuse dial to %s: unparseable address", address)
 			}
-			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-				ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-				return fmt.Errorf("mastodon: refuse dial to private address %s (SSRF guard)", ip)
+			// Unified with the LLM guard (llm.IsPublicIP): also refuses
+			// CGNAT/Tailscale 100.64.0.0/10 and general multicast.
+			if !llm.IsPublicIP(ip) {
+				return fmt.Errorf("mastodon: refuse dial to non-public address %s (SSRF guard)", ip)
 			}
 			return nil
 		},
 	}
 
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		// Proxy deliberately nil: with ProxyFromEnvironment the Control hook
+		// would see the PROXY's dial, not the target's — the per-dial guard
+		// would be bypassed whenever HTTP(S)_PROXY is set. Self-hosters have
+		// the documented MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS escape hatch.
+		Proxy:                 nil,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          16,

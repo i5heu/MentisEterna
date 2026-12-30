@@ -13,7 +13,6 @@ import (
 type noteWriteEffects struct {
 	vssIndex          bool
 	generateTitle     bool
-	titleBody         string
 	autoTags          bool
 	liveReason        string
 	liveNoteIDs       []int64
@@ -33,7 +32,7 @@ func (s *Server) recordNoteEffectsTx(ctx context.Context, tx *sql.Tx, noteID int
 		}
 	}
 	if effects.generateTitle && s.jobManager != nil && s.titleClient != nil {
-		if _, err := s.outbox.recordJobTx(ctx, tx, noteID, "_system", "generate_title", titleGenerationJobPayload(noteID, effects.titleBody)); err != nil {
+		if _, err := s.outbox.recordJobTx(ctx, tx, noteID, "_system", "generate_title", titleGenerationJobPayload(noteID)); err != nil {
 			return err
 		}
 	}
@@ -70,7 +69,7 @@ func (s *Server) dispatchNoteEffects(ctx context.Context, noteID int64, effects 
 		s.enqueueVSSIndex(noteID)
 	}
 	if effects.generateTitle {
-		s.enqueueTitleGeneration(noteID, effects.titleBody)
+		s.enqueueTitleGeneration(noteID)
 	}
 	if effects.autoTags {
 		s.enqueueAutoTagGeneration(noteID)
