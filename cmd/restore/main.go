@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/i5heu/MentisEterna/internal/backup"
 	"github.com/i5heu/MentisEterna/internal/config"
@@ -43,38 +44,40 @@ func main() {
 // them with fakes. Build one with defaultRestoreDeps and override individual
 // fields.
 type restoreDeps struct {
-	stat           func(name string) (os.FileInfo, error)
-	loadConfig     func(path string) error
-	getenv         func(key string) string
-	keyFromHex     func(hexKey string) ([]byte, error)
-	buildEndpoints func() ([]media.EndpointConfig, error)
-	newStore       func() media.ReplicaStore
-	decryptToPath  func(ctx context.Context, src io.Reader, key []byte, dstPath string) error
-	restorePayload func(ctx context.Context, bundle io.Reader, outputPath string, store media.ReplicaStore, endpoints []media.EndpointConfig) (backup.RestoreResult, error)
-	createTemp     func(dir, pattern string) (*os.File, error)
-	openFile       func(name string) (*os.File, error)
-	logf           func(format string, args ...any)
-	stdout         io.Writer
-	stderr         io.Writer
+	stat              func(name string) (os.FileInfo, error)
+	loadConfig        func(path string) error
+	applyBackupConfig func(path string) error
+	getenv            func(key string) string
+	keyFromHex        func(hexKey string) ([]byte, error)
+	buildEndpoints    func() ([]media.EndpointConfig, error)
+	newStore          func() media.ReplicaStore
+	decryptToPath     func(ctx context.Context, src io.Reader, key []byte, dstPath string) error
+	restorePayload    func(ctx context.Context, bundle io.Reader, outputPath string, store media.ReplicaStore, endpoints []media.EndpointConfig) (backup.RestoreResult, error)
+	createTemp        func(dir, pattern string) (*os.File, error)
+	openFile          func(name string) (*os.File, error)
+	logf              func(format string, args ...any)
+	stdout            io.Writer
+	stderr            io.Writer
 }
 
 // defaultRestoreDeps returns the production wiring: real config, environment,
 // S3 store, backup crypto and restore pipeline.
 func defaultRestoreDeps() restoreDeps {
 	return restoreDeps{
-		stat:           os.Stat,
-		loadConfig:     config.Load,
-		getenv:         os.Getenv,
-		keyFromHex:     backup.KeyFromHex,
-		buildEndpoints: media.BuildEndpoints,
-		newStore:       func() media.ReplicaStore { return media.NewS3Store() },
-		decryptToPath:  backup.DecryptToPath,
-		restorePayload: backup.RestorePayload,
-		createTemp:     os.CreateTemp,
-		openFile:       os.Open,
-		logf:           log.Printf,
-		stdout:         os.Stdout,
-		stderr:         os.Stderr,
+		stat:              os.Stat,
+		loadConfig:        config.Load,
+		applyBackupConfig: backup.ApplyConfigFile,
+		getenv:            os.Getenv,
+		keyFromHex:        backup.KeyFromHex,
+		buildEndpoints:    media.BuildEndpoints,
+		newStore:          func() media.ReplicaStore { return media.NewS3Store() },
+		decryptToPath:     backup.DecryptToPath,
+		restorePayload:    backup.RestorePayload,
+		createTemp:        os.CreateTemp,
+		openFile:          os.Open,
+		logf:              log.Printf,
+		stdout:            os.Stdout,
+		stderr:            os.Stderr,
 	}
 }
 
@@ -85,6 +88,46 @@ func defaultRestoreDeps() restoreDeps {
 // writer keeps the output capturable in tests.
 func writef(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+// backupKeyTimeTolerance is the maximum legitimate skew between the
+// timestamp embedded in the requested object key and the restored
+// manifest's created_at. Both are written by the same backup run (the
+// manifest at bundle build, the key at upload), so the real skew is
+// seconds; one hour sits far above any legitimate run yet far below the
+// interval between two distinct backups.
+const backupKeyTimeTolerance = time.Hour
+
+// checkRestoredObjectIdentity binds a restored payload to the requested
+// object key. A malicious or misbehaving endpoint can answer a GET for key
+// K with a different (older but valid) object O; per-chunk authentication
+// cannot see the swap because the AAD does not include the key. The
+// requested key embeds the backup timestamp and the restored manifest
+// carries created_at, so a disagreement beyond backupKeyTimeTolerance — or
+// a key whose timestamp cannot be parsed at all while the manifest has one
+// — means the served object is not the requested one. Legacy bare-database
+// payloads carry no manifest timestamp and are exempt (nothing to bind).
+func checkRestoredObjectIdentity(remoteKey string, result backup.RestoreResult) error {
+	if result.CreatedAt == "" {
+		return nil
+	}
+	keyTime, err := backup.ParseBackupTime(remoteKey)
+	if err != nil {
+		return fmt.Errorf("backup object identity check: requested key %q has no parseable backup timestamp (%v) but the restored manifest was created at %s — the served object cannot be bound to the requested key", remoteKey, err, result.CreatedAt)
+	}
+	createdTime, err := time.Parse(time.RFC3339, result.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("backup object identity check: restored manifest created_at %q is not an RFC3339 timestamp: %v", result.CreatedAt, err)
+	}
+	skew := keyTime.Sub(createdTime)
+	if skew < 0 {
+		skew = -skew
+	}
+	if skew > backupKeyTimeTolerance {
+		return fmt.Errorf("backup object identity MISMATCH: requested key %q embeds %s but the restored manifest was created at %s (skew %s exceeds tolerance %s) — the endpoint served a different object than the one requested (possible substitution)",
+			remoteKey, keyTime.UTC().Format(time.RFC3339), result.CreatedAt, skew, backupKeyTimeTolerance)
+	}
+	return nil
 }
 
 // runRestore executes the restore tool without external cancellation and
@@ -120,6 +163,10 @@ func runRestoreContext(ctx context.Context, args []string, deps restoreDeps) int
 
 	if fi, err := deps.stat(*configPath); err == nil && fi != nil {
 		if err := deps.loadConfig(*configPath); err != nil {
+			deps.logf("config: %v", err)
+			return 1
+		}
+		if err := deps.applyBackupConfig(*configPath); err != nil {
 			deps.logf("config: %v", err)
 			return 1
 		}
@@ -206,6 +253,18 @@ func runRestoreContext(ctx context.Context, args []string, deps restoreDeps) int
 		_ = bundleFile.Close()
 		if err != nil {
 			writef(deps.stderr, "Error: restore failed: %v\n", err)
+			return 1
+		}
+
+		// Object-substitution detection (audit M10 residual): the MEB1 AAD
+		// binds label+version+chunk index but not the object key, so a
+		// malicious endpoint can serve an older valid object for the
+		// requested key and every per-chunk tag still verifies. Bind the
+		// restored payload to the REQUESTED key: the key embeds the backup
+		// run's timestamp and the manifest carries its own created_at.
+		if err := checkRestoredObjectIdentity(remoteKey, result); err != nil {
+			writef(deps.stderr, "Error: %v\n", err)
+			writef(deps.stderr, "The restored output at %s may be a substituted backup; verify it before use.\n", outputPath)
 			return 1
 		}
 

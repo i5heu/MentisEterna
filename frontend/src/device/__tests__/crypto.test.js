@@ -4,11 +4,13 @@
 import {
     b64ToBuf,
     bufToB64,
+    canonicalJwkString,
     decryptJSON,
     deriveSessionKey,
     encryptJSON,
     fingerprint,
     generateDeviceKeyPair,
+    signDeviceHello,
     signPayload,
     verifyPayload,
 } from "../crypto.js";
@@ -63,6 +65,87 @@ describe("device ECDH + AES-GCM primitives", () => {
         expect(a1).toBe(a2);
         expect(a1).toMatch(/^[0-9a-f]{64}$/);
         expect(a1).not.toBe(b1);
+    });
+
+    test("fingerprint is canonical over key bytes: aliased JWK serializations of the same key agree", async () => {
+        const a = await generateDeviceKeyPair();
+
+        // Same key material, different serializations: reordered members
+        // plus extra members (ext/key_ops/alg), and a stripped-down form.
+        // Only the RFC 7638 required members {crv,kty,x,y} are hashed.
+        const aliased = {
+            y: a.publicKeyJwk.y,
+            x: a.publicKeyJwk.x,
+            kty: a.publicKeyJwk.kty,
+            crv: a.publicKeyJwk.crv,
+            ext: false,
+            key_ops: ["verify"],
+            alg: "ECDSA",
+        };
+        const minimal = {
+            crv: a.publicKeyJwk.crv,
+            kty: a.publicKeyJwk.kty,
+            x: a.publicKeyJwk.x,
+            y: a.publicKeyJwk.y,
+        };
+
+        const base = await fingerprint(a.publicKeyJwk);
+        expect(await fingerprint(aliased)).toBe(base);
+        expect(await fingerprint(minimal)).toBe(base);
+
+        // A DIFFERENT key still differs.
+        const b = await generateDeviceKeyPair();
+        expect(await fingerprint(b.publicKeyJwk)).not.toBe(base);
+    });
+
+    test("canonicalJwkString is the exact RFC 7638 form (sorted members, required only, no whitespace)", async () => {
+        const a = await generateDeviceKeyPair();
+        expect(canonicalJwkString(a.publicKeyJwk)).toBe(
+            `{"crv":"P-256","kty":"EC","x":"${a.publicKeyJwk.x}","y":"${a.publicKeyJwk.y}"}`,
+        );
+        // Extra members of the source JWK do not leak into the canonical form.
+        expect(canonicalJwkString(a.publicKeyJwk)).not.toContain("key_ops");
+    });
+
+    test("signDeviceHello sends the canonical JWK string whose SHA-256 is the device id", async () => {
+        const a = await generateDeviceKeyPair();
+        const id = await fingerprint(a.publicKeyJwk);
+        const pop = await signDeviceHello(a.privateKeyJwk, a.publicKeyJwk, id, "nonce-1");
+
+        // The server hashes the exact public_key_jwk bytes it receives and
+        // compares the hex digest to the claimed device id — these must be
+        // the same bytes fingerprint() hashes.
+        expect(pop.publicKeyJwk).toBe(canonicalJwkString(a.publicKeyJwk));
+        const digest = await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(pop.publicKeyJwk),
+        );
+        const hex = [...new Uint8Array(digest)]
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("");
+        expect(hex).toBe(id);
+
+        // The signature verifies against the public key over the exact
+        // payload string the server rebuilds.
+        const key = await crypto.subtle.importKey(
+            "jwk",
+            {
+                kty: a.publicKeyJwk.kty,
+                crv: a.publicKeyJwk.crv,
+                x: a.publicKeyJwk.x,
+                y: a.publicKeyJwk.y,
+            },
+            { name: "ECDSA", namedCurve: "P-256" },
+            false,
+            ["verify"],
+        );
+        const ok = await crypto.subtle.verify(
+            { name: "ECDSA", hash: "SHA-256" },
+            key,
+            b64ToBuf(pop.signature),
+            new TextEncoder().encode(`mentis-device-hello-v1|${id}|nonce-1`),
+        );
+        expect(ok).toBe(true);
     });
 
     test("signPayload/verifyPayload round-trip: only the owning key verifies", async () => {

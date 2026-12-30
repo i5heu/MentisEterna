@@ -40,16 +40,28 @@ func TestCovinfraHandleDeleteSearchLeftoversErrorBranches(t *testing.T) {
 		s.handleDeleteSearchLeftovers(w, httptest.NewRequest(http.MethodPost, "/maintenance/delete-search-leftovers", nil))
 		return w
 	}
+	// Security regression pin (there 3.12): error branches answer a generic
+	// 500 whose body carries NO driver/SQL detail — table names and driver
+	// errors stay in the server log (writeErr), never in the response.
+	assertGeneric500 := func(t *testing.T, w *httptest.ResponseRecorder, leaked string) {
+		t.Helper()
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500 (body %s)", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "internal server error") {
+			t.Fatalf("body %q, want the generic writeErr message", w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), leaked) {
+			t.Fatalf("body %q leaks driver detail %q", w.Body.String(), leaked)
+		}
+	}
 
 	t.Run("first delete fails on closed DB", func(t *testing.T) {
 		s := newVSSServer(t)
 		if err := s.db.Close(); err != nil {
 			t.Fatalf("close: %v", err)
 		}
-		w := post(s)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "vss_note_search") {
-			t.Fatalf("status = %d body %s, want 500 mentioning vss_note_search", w.Code, w.Body.String())
-		}
+		assertGeneric500(t, post(s), "vss_note_search")
 	})
 	t.Run("notes table dropped fails the chunks delete", func(t *testing.T) {
 		// The vss_note_search delete does not reference notes, so it
@@ -58,40 +70,28 @@ func TestCovinfraHandleDeleteSearchLeftoversErrorBranches(t *testing.T) {
 		if _, err := s.db.Exec(`DROP TABLE notes`); err != nil {
 			t.Fatalf("drop notes: %v", err)
 		}
-		w := post(s)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "note_search_chunks") {
-			t.Fatalf("status = %d body %s, want 500 mentioning note_search_chunks", w.Code, w.Body.String())
-		}
+		assertGeneric500(t, post(s), "note_search_chunks")
 	})
 	t.Run("vss_notes dropped", func(t *testing.T) {
 		s := newVSSServer(t)
 		if _, err := s.db.Exec(`DROP TABLE vss_notes`); err != nil {
 			t.Fatalf("drop vss_notes: %v", err)
 		}
-		w := post(s)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "vss_notes") {
-			t.Fatalf("status = %d body %s, want 500 mentioning vss_notes", w.Code, w.Body.String())
-		}
+		assertGeneric500(t, post(s), "vss_notes")
 	})
 	t.Run("vss_files_ocr dropped", func(t *testing.T) {
 		s := newVSSServer(t)
 		if _, err := s.db.Exec(`DROP TABLE vss_files_ocr`); err != nil {
 			t.Fatalf("drop vss_files_ocr: %v", err)
 		}
-		w := post(s)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "vss_files_ocr") {
-			t.Fatalf("status = %d body %s, want 500 mentioning vss_files_ocr", w.Code, w.Body.String())
-		}
+		assertGeneric500(t, post(s), "vss_files_ocr")
 	})
 	t.Run("vss_files_stt dropped", func(t *testing.T) {
 		s := newVSSServer(t)
 		if _, err := s.db.Exec(`DROP TABLE vss_files_stt`); err != nil {
 			t.Fatalf("drop vss_files_stt: %v", err)
 		}
-		w := post(s)
-		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "vss_files_stt") {
-			t.Fatalf("status = %d body %s, want 500 mentioning vss_files_stt", w.Code, w.Body.String())
-		}
+		assertGeneric500(t, post(s), "vss_files_stt")
 	})
 }
 

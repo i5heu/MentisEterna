@@ -282,7 +282,7 @@ For reference, so builder and client match:
 
 | Setting | Value |
 |---|---|
-| Enable | `[mcp] proxy_url` non-empty **and** `[mcp] disabled = false`. Auth token: `MCP_TUNNEL_TOKEN` env when set, else auto-generated 32-byte token persisted in the DB (`secrets` table, key `mcp_tunnel_token`) and shown once on first startup |
+| Enable | `[mcp] proxy_url` non-empty **and** `[mcp] disabled = false`. Auth token: `MCP_TUNNEL_TOKEN` env when set, else auto-generated 32-byte token persisted in the DB (`secrets` table, key `mcp_tunnel_token`). It is NOT printed by default (stdout persists in journald/log shippers); set `MENTIS_PRINT_TUNNEL_TOKEN=1` to print it once on first boot, or read it from the DB |
 | Startup validation | Refuses to run with a non-`ws`/`wss` URL or a token containing control characters; warns on plaintext `ws://` to non-private hosts and tokens < 32 chars |
 | Dial | `websocket.Dialer` with `Subprotocols: ["mentis-tunnel-v1"]`, `Authorization: Bearer <tunnel-token>` |
 | Backoff | Exponential 1 s → 60 s cap, ±20 % jitter; immediate first attempt; reconnects forever until ctx cancel |

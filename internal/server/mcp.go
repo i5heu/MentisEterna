@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,7 +138,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// an attacker poisoning the shared IP bucket (prior ordering throttled
 	// before auth, letting 11 wrong tokens block the correct one).
 	if !s.mcpAuthorized(r) {
-		ipKey := throttleKeyIP(clientIPFromRequest(r))
+		ipKey := throttleKeyIP(s.clientIP(r))
 		if wait, allowed := s.mcpThrottle.allow(ipKey); !allowed {
 			w.Header().Set("Retry-After", formatRetryAfter(wait))
 			http.Error(w, "too many failed attempts", http.StatusTooManyRequests)
@@ -144,6 +146,16 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mcpThrottle.recordFailure(ipKey)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	// M-4 residual: bound the AUTHORIZED request rate too (per credential /
+	// client IP), so a valid credential cannot spam tool fan-out — add_todo
+	// enqueues jobs — without limit. Unauthenticated failures never reach
+	// this bucket (they are answered above).
+	if s.mcpAuthLimit != nil && !s.mcpAuthLimit.allow(s.mcpAuthKey(r)) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
 
@@ -167,17 +179,42 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 }
 
 // mcpAuthorized authenticates an MCP request. It accepts the static MCP_TOKEN
-// (constant-time compare, same pattern as the ingest token) or a regular
-// session token via Authorization: Bearer / cookie.
+// (constant-time compare, same length-hiding digest pattern as the ingest
+// token) or a regular session token via Authorization: Bearer / cookie.
 func (s *Server) mcpAuthorized(r *http.Request) bool {
 	if s.mcpToken != "" {
 		provided := extractBearerToken(r)
-		if provided != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(s.mcpToken)) == 1 {
+		if provided != "" && mcpTokenEqual(provided, s.mcpToken) {
 			return true
 		}
 	}
 	_, _, err := s.sessionUsername(r)
 	return err == nil
+}
+
+// mcpTokenEqual compares a provided MCP token against the configured one in
+// constant time WITHOUT leaking the secret's length: both sides are hashed to
+// fixed-size digests first, because subtle.ConstantTimeCompare returns
+// immediately on a length mismatch (same pattern as ingestTokenEqual).
+func mcpTokenEqual(provided, configured string) bool {
+	if configured == "" {
+		return false
+	}
+	providedSum := sha256.Sum256([]byte(provided))
+	configuredSum := sha256.Sum256([]byte(configured))
+	return subtle.ConstantTimeCompare(providedSum[:], configuredSum[:]) == 1
+}
+
+// mcpAuthKey derives the post-auth rate-limit bucket key: the SHA-256 digest
+// of the bearer credential when one is presented (raw tokens are never used
+// as map keys), otherwise the client IP. Cookie-authenticated requests fall
+// back to the IP bucket.
+func (s *Server) mcpAuthKey(r *http.Request) string {
+	if tok := extractBearerToken(r); tok != "" {
+		sum := sha256.Sum256([]byte(tok))
+		return "tok:" + hex.EncodeToString(sum[:])
+	}
+	return "ip:" + s.clientIP(r)
 }
 
 // --- Task tool implementations ---
@@ -621,8 +658,16 @@ func (s *Server) mcpToggleSubtask(ctx context.Context, args json.RawMessage) (an
 		return nil, mcp.InvalidParamsf("subtask_id is required")
 	}
 
+	// L-7 (misc #7 residual): resolve the subtask through a join that
+	// filters high_private and non-task parents, so a private parent's
+	// subtask answers the same not-found error as a missing subtask — the
+	// parent note id, the note's existence, and the privacy flag are never
+	// disclosed to an MCP credential holder. The message echoes only the
+	// requested subtask id, consistent with the other tools.
 	var noteID int64
-	err := s.db.QueryRow(`SELECT note_id FROM ct_task_subtasks WHERE id = ?`, p.SubtaskID).Scan(&noteID)
+	err := s.db.QueryRow(`SELECT st.note_id FROM ct_task_subtasks st
+		JOIN notes n ON n.id = st.note_id
+		WHERE st.id = ? AND COALESCE(n.high_private, 0) = 0 AND n.type = 'task'`, p.SubtaskID).Scan(&noteID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, mcp.InvalidParamsf("subtask %d not found", p.SubtaskID)
 	}

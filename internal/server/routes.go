@@ -172,6 +172,11 @@ func (s *Server) routeCatalog() []routeGroup {
 		{pattern: "/session", entries: []routeEntry{
 			{method: http.MethodGet, path: "/session", operationID: "getSession", handler: s.handleSession},
 		}},
+		{pattern: "/account/password", entries: []routeEntry{
+			// Password rotation (there 3.15 residual); the handler enforces
+			// POST itself via requireMethod.
+			{method: http.MethodPost, path: "/account/password", operationID: "changePassword", handler: s.handleAccountPassword},
+		}},
 		{pattern: "/devices", entries: []routeEntry{
 			{method: http.MethodGet, path: "/devices", operationID: "listDevices", handler: s.handleDevices},
 		}},

@@ -46,7 +46,7 @@ export async function sendDeviceHello() {
     try {
         const me = await getOrCreateDevice();
         const pop = await signDeviceHello(
-            me.privateKeyJwk,
+            me.privateKeyEcdsa,
             me.publicKeyJwk,
             me.id,
             currentHelloNonce,

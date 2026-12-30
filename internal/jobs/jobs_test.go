@@ -773,7 +773,7 @@ func TestSchedulerDoesNotPileUpBehindSlowRun(t *testing.T) {
 	close(block)
 }
 
-func TestGracefulStopCancelsRunningTask(t *testing.T) {
+func TestGracefulStopRequeuesRunningTask(t *testing.T) {
 	d := openTestDB(t)
 	m := newTestManager(t, d)
 
@@ -794,7 +794,8 @@ func TestGracefulStopCancelsRunningTask(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 
-	if _, err := m.Enqueue("test", "job", nil); err != nil {
+	runID, err := m.Enqueue("test", "job", nil)
+	if err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
 	<-started
@@ -806,11 +807,51 @@ func TestGracefulStopCancelsRunningTask(t *testing.T) {
 	default:
 		t.Fatal("task context was not cancelled on Stop")
 	}
-	// The run was running when we stopped; the row must not stay
-	// "running" forever (worker finalized it as cancelled/errored).
-	status, _ := fetchRun(t, d, 1)
-	if status == StatusRunning {
-		t.Fatal("run still marked running after graceful stop")
+	// The interrupted run must be REQUEUED, not cancelled: a graceful
+	// shutdown must not lose one-shot work the way a crash would not.
+	status, _ := fetchRun(t, d, runID)
+	if status != StatusPlanned {
+		t.Fatalf("run status after graceful stop = %q, want planned (requeued)", status)
+	}
+	var workerID *int
+	var startedAt, nextRunAt *string
+	var retryCount int
+	if err := d.QueryRow(`SELECT worker_id, started_at, next_run_at, retry_count FROM job_runs WHERE id = ?`, runID).
+		Scan(&workerID, &startedAt, &nextRunAt, &retryCount); err != nil {
+		t.Fatalf("read requeued row: %v", err)
+	}
+	if workerID != nil || startedAt != nil {
+		t.Errorf("requeued run kept its worker claim (worker_id=%v started_at=%v)", workerID, startedAt)
+	}
+	if nextRunAt == nil {
+		t.Error("requeued run must be due immediately (next_run_at set)")
+	}
+	if retryCount != 0 {
+		t.Errorf("graceful requeue must not count as a crash recovery, retry_count=%d", retryCount)
+	}
+
+	// The next manager on the same database reclaims the run and
+	// executes it to completion.
+	ran := make(chan struct{}, 1)
+	m2 := newTestManager(t, d)
+	if err := m2.UpsertDefinitions("test", []CronJob{{
+		Name: "job",
+		Task: func(context.Context, *RunContext) (string, error) {
+			ran <- struct{}{}
+			return "recovered", nil
+		},
+	}}); err != nil {
+		t.Fatalf("re-register: %v", err)
+	}
+	startManager(t, m2)
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("requeued run was not reclaimed by the next manager")
+	}
+	if !waitUntil(2*time.Second, func() bool { return statusDone(t, d, runID) }) {
+		status, _ := fetchRun(t, d, runID)
+		t.Fatalf("reclaimed run did not finish, got %q", status)
 	}
 	// Stop is idempotent.
 	m.Stop()

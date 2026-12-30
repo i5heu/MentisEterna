@@ -229,6 +229,13 @@ func (p *RecipeOverviewPlugin) Manifest() notetype.Manifest {
 				RefreshStrategy: "reload_view",
 				SuccessMessage:  "Grocery list updated",
 			},
+			{
+				ID:              "list_grocery_lists",
+				Label:           "List Grocery Lists",
+				Description:     "List the grocery lists stored for this overview",
+				Dangerous:       false,
+				RefreshStrategy: "none",
+			},
 		},
 		HasConfig:  false,
 		HasView:    true,
@@ -429,6 +436,9 @@ func (p *RecipeOverviewPlugin) HandleAction(ctx context.Context, db *sql.DB, use
 	case "delete_grocery_list":
 		return deleteGroceryList(db, noteID, params)
 	case "list_grocery_lists":
+		if db == nil {
+			return nil, fmt.Errorf("no database available")
+		}
 		return listGroceryLists(db, noteID)
 	case "print_grocery_list":
 		if db == nil {

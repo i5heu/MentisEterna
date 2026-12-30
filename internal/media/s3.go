@@ -162,6 +162,35 @@ type s3Object struct {
 	LastModified string
 }
 
+const (
+	// maxS3ListResponseBytes caps one ListObjectsV2 response body (audit
+	// finding L19 residual: the list reads were unbounded io.ReadAll on a
+	// server-controlled response, so a hostile endpoint could force an
+	// unbounded allocation). 8 MiB is far above any legitimate page of
+	// object metadata.
+	maxS3ListResponseBytes = 8 << 20
+
+	// maxS3ListPages caps ListObjectsV2 pagination (audit finding L19/M-25
+	// residual: pagination followed the server-controlled IsTruncated /
+	// NextContinuationToken with no bound, so a hostile endpoint could keep
+	// the client paginating forever). 1000 pages at the usual 1000 keys per
+	// page covers a million objects — far beyond any personal library.
+	maxS3ListPages = 1000
+)
+
+// readS3ListBody reads one list-response body bounded by
+// maxS3ListResponseBytes, returning an error when the stream exceeds it.
+func readS3ListBody(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxS3ListResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxS3ListResponseBytes {
+		return nil, fmt.Errorf("s3 list response exceeds the %d byte limit", maxS3ListResponseBytes)
+	}
+	return b, nil
+}
+
 // List returns all object keys under the given prefix using the ListObjectsV2 API.
 // Handles pagination automatically via continuation tokens.
 // Returns an empty slice (not error) if no objects exist under the prefix.
@@ -169,7 +198,10 @@ func (s *S3Store) List(ctx context.Context, ep EndpointConfig, prefix string) ([
 	var allKeys []string
 	var continuationToken string
 
-	for {
+	for page := 1; ; page++ {
+		if page > maxS3ListPages {
+			return nil, fmt.Errorf("s3 list: exceeded %d pages (endpoint controls pagination; possible continuation-token loop)", maxS3ListPages)
+		}
 		u := s.objectURL(ep, "")
 		parsed, err := url.Parse(u)
 		if err != nil {
@@ -177,14 +209,19 @@ func (s *S3Store) List(ctx context.Context, ep EndpointConfig, prefix string) ([
 		}
 
 		// Build RawQuery with unencoded values. canonicalQueryString does
-		// the single encoding pass. Using url.Values.Encode() would
+		// the single encoding pass (decoding first, so already-escaped
+		// values are encoded exactly once). Using url.Values.Encode() would
 		// double-encode because it encodes "/" as "%2F", and then
 		// canonicalQueryString re-encodes "%" to "%25".
 		var qparts []string
 		qparts = append(qparts, "list-type=2")
 		qparts = append(qparts, "prefix="+prefix)
 		if continuationToken != "" {
-			qparts = append(qparts, "continuation-token="+continuationToken)
+			// The token is server-controlled opaque data: it must be
+			// percent-escaped before splicing, otherwise a token containing
+			// '&', '=' or '+' injects query parameters / corrupts the wire
+			// query (audit finding L19/M-25 residual).
+			qparts = append(qparts, "continuation-token="+url.QueryEscape(continuationToken))
 		}
 		parsed.RawQuery = strings.Join(qparts, "&")
 
@@ -203,12 +240,12 @@ func (s *S3Store) List(ctx context.Context, ep EndpointConfig, prefix string) ([
 		}
 
 		if resp.StatusCode >= 300 {
-			b, _ := io.ReadAll(resp.Body)
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, maxS3ListResponseBytes))
 			_ = resp.Body.Close()
 			return nil, fmt.Errorf("s3 list: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readS3ListBody(resp.Body)
 		_ = resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("read list body: %w", err)
@@ -240,7 +277,10 @@ func (s *S3Store) ListObjects(ctx context.Context, ep EndpointConfig, prefix str
 	var allObjects []S3ObjectInfo
 	var continuationToken string
 
-	for {
+	for page := 1; ; page++ {
+		if page > maxS3ListPages {
+			return nil, fmt.Errorf("s3 list: exceeded %d pages (endpoint controls pagination; possible continuation-token loop)", maxS3ListPages)
+		}
 		u := s.objectURL(ep, "")
 		parsed, err := url.Parse(u)
 		if err != nil {
@@ -251,7 +291,9 @@ func (s *S3Store) ListObjects(ctx context.Context, ep EndpointConfig, prefix str
 		qparts = append(qparts, "list-type=2")
 		qparts = append(qparts, "prefix="+prefix)
 		if continuationToken != "" {
-			qparts = append(qparts, "continuation-token="+continuationToken)
+			// Percent-escape the server-controlled token before splicing
+			// (see List).
+			qparts = append(qparts, "continuation-token="+url.QueryEscape(continuationToken))
 		}
 		parsed.RawQuery = strings.Join(qparts, "&")
 
@@ -270,12 +312,12 @@ func (s *S3Store) ListObjects(ctx context.Context, ep EndpointConfig, prefix str
 		}
 
 		if resp.StatusCode >= 300 {
-			b, _ := io.ReadAll(resp.Body)
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, maxS3ListResponseBytes))
 			_ = resp.Body.Close()
 			return nil, fmt.Errorf("s3 list: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readS3ListBody(resp.Body)
 		_ = resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("read list body: %w", err)
@@ -377,19 +419,33 @@ func (s *S3Store) canonicalQueryString(u *url.URL) string {
 	if u.RawQuery == "" {
 		return ""
 	}
-	// URL-encode query parameters and sort by key
+	// URL-encode query parameters and sort by key. Names and values are
+	// DECODED first: callers splice already-escaped values (the
+	// continuation token) into RawQuery, and SigV4 canonicalization encodes
+	// the decoded value exactly once — encoding the raw (still-escaped)
+	// form would double-encode it and produce a signature the endpoint
+	// rejects. Raw unescaped values pass through unchanged.
 	var params []string
 	for _, p := range strings.Split(u.RawQuery, "&") {
 		kv := strings.SplitN(p, "=", 2)
-		k := urlEncode(kv[0])
+		k := urlEncode(queryUnescapeOrRaw(kv[0]))
 		v := ""
 		if len(kv) == 2 {
-			v = urlEncode(kv[1])
+			v = urlEncode(queryUnescapeOrRaw(kv[1]))
 		}
 		params = append(params, k+"="+v)
 	}
 	sort.Strings(params)
 	return strings.Join(params, "&")
+}
+
+// queryUnescapeOrRaw decodes a percent-escaped query component, returning
+// the input unchanged when it is not validly escaped.
+func queryUnescapeOrRaw(s string) string {
+	if u, err := url.QueryUnescape(s); err == nil {
+		return u
+	}
+	return s
 }
 
 func (s *S3Store) urlEncodePath(path string) string {

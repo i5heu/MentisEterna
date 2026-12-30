@@ -239,7 +239,11 @@ func TestUpdateNoteContentResolvesInlineUploads(t *testing.T) {
 	}
 }
 
-func TestUpdateNotePutOmissionSemanticsUnchanged(t *testing.T) {
+// TestUpdateNotePutOmissionPreserves pins the presence-based PUT semantics:
+// an omitted field keeps its current value (a partial send must not detach
+// parents, reset types, wipe tags, or append empty revisions), while an
+// explicit null still clears deliberately.
+func TestUpdateNotePutOmissionPreserves(t *testing.T) {
 	s := newTestServer(t)
 	initPluginSchemas(t, s)
 	parent := helperCreateNote(t, s, "Parent", "", nil)
@@ -248,26 +252,78 @@ func TestUpdateNotePutOmissionSemanticsUnchanged(t *testing.T) {
 		parent.ID,
 	))
 
-	r := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/notes/%d", created.ID), strings.NewReader(`{"title":"PUT title","body":"PUT body"}`))
-	w := httptest.NewRecorder()
-	s.updateNote(w, r)
-	if w.Code != http.StatusOK {
-		t.Fatalf("PUT: expected 200, got %d: %s", w.Code, w.Body.String())
+	put := func(payload string) NoteDetail {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/notes/%d", created.ID), strings.NewReader(payload))
+		w := httptest.NewRecorder()
+		s.updateNote(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("PUT: expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var updated NoteDetail
+		if err := json.NewDecoder(w.Body).Decode(&updated); err != nil {
+			t.Fatalf("decode PUT response: %v", err)
+		}
+		return updated
 	}
-	var updated NoteDetail
-	if err := json.NewDecoder(w.Body).Decode(&updated); err != nil {
-		t.Fatalf("decode PUT response: %v", err)
+	revisionCount := func() int {
+		t.Helper()
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM updates WHERE note_id = ?`, created.ID).Scan(&n); err != nil {
+			t.Fatalf("count revisions: %v", err)
+		}
+		return n
 	}
-	if updated.ParentID != nil {
-		t.Errorf("omitted parent_id = %v, want NULL", *updated.ParentID)
+
+	// Omitted parent_id/type/tags preserve; title/body update.
+	updated := put(`{"title":"PUT title","body":"PUT body"}`)
+	if updated.ParentID == nil || *updated.ParentID != parent.ID {
+		t.Errorf("omitted parent_id = %v, want preserved parent %d", updated.ParentID, parent.ID)
 	}
-	if updated.Type != "standard" {
-		t.Errorf("omitted type = %q, want standard", updated.Type)
+	if updated.Type != "table" {
+		t.Errorf("omitted type = %q, want preserved table", updated.Type)
 	}
-	if len(updated.Tags) != 0 {
-		t.Errorf("omitted tags = %v, want cleared tags", updated.Tags)
+	if !reflect.DeepEqual(updated.Tags, []string{"keep"}) {
+		t.Errorf("omitted tags = %v, want preserved [keep]", updated.Tags)
 	}
 	if !updated.HighPrivate {
 		t.Error("omitted high_private should remain preserved")
+	}
+	if updated.Title != "PUT title" || updated.Body != "PUT body" {
+		t.Errorf("present fields = title %q body %q, want the PUT values", updated.Title, updated.Body)
+	}
+	if got := revisionCount(); got != 2 {
+		t.Errorf("revisions after changed body = %d, want 2 (create + one new)", got)
+	}
+
+	// A title-only PUT appends no revision and keeps the body.
+	updated = put(`{"title":"Title only"}`)
+	if updated.Body != "PUT body" {
+		t.Errorf("omitted body = %q, want preserved %q", updated.Body, "PUT body")
+	}
+	if got := revisionCount(); got != 2 {
+		t.Errorf("revisions after body-omitted PUT = %d, want 2 (no empty revision)", got)
+	}
+
+	// A re-sent identical body appends no revision either.
+	put(`{"body":"PUT body"}`)
+	if got := revisionCount(); got != 2 {
+		t.Errorf("revisions after identical body = %d, want 2 (no duplicate revision)", got)
+	}
+
+	// Explicit null parent_id still detaches (deliberate clear), and the
+	// other omitted fields stay preserved.
+	updated = put(`{"parent_id":null}`)
+	if updated.ParentID != nil {
+		t.Errorf("explicit null parent_id = %v, want NULL (detached)", *updated.ParentID)
+	}
+	if updated.Type != "table" || !reflect.DeepEqual(updated.Tags, []string{"keep"}) || updated.Title != "Title only" {
+		t.Errorf("detaching PUT clobbered omitted fields: type=%q tags=%v title=%q", updated.Type, updated.Tags, updated.Title)
+	}
+
+	// An explicit empty tags list still clears deliberately.
+	updated = put(`{"tags":[]}`)
+	if len(updated.Tags) != 0 {
+		t.Errorf("explicit empty tags = %v, want cleared", updated.Tags)
 	}
 }

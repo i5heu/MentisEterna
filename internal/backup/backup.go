@@ -42,6 +42,17 @@ func NewService(db *sql.DB, store media.ReplicaStore, endpoints []media.Endpoint
 	}
 }
 
+// ParseBackupTime extracts the UTC timestamp embedded in a backup object
+// key (the exported form of parseBackupTime). The standalone restore tool
+// (cmd/restore) uses it to bind the requested object key to the restored
+// manifest's created_at — object-substitution detection (audit M10
+// residual): the MEB1 AAD binds label+version+index but not the key, so a
+// malicious endpoint can otherwise serve an older valid object for a
+// requested key undetected.
+func ParseBackupTime(key string) (time.Time, error) {
+	return parseBackupTime(key)
+}
+
 // Run performs a full backup: safe snapshot → bundle → encrypt → upload to all
 // S3 endpoints. The database, bundle, and encrypted object are streamed through
 // temp files; memory use is bounded by the media manifest and fixed-size copy

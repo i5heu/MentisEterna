@@ -233,9 +233,11 @@ func TestCovnotesUpdateNoteFaultInjection(t *testing.T) {
 
 	t.Run("history insert error", func(t *testing.T) {
 		// Why: a failed history append must roll back the whole update.
+		// The body must DIFFER from the latest revision — PUT only
+		// appends a revision when the sent body changed.
 		s, id := newServerWithNote(t)
 		covnotesExec(t, s, `CREATE TRIGGER covnotes_fail_upd_ins BEFORE INSERT ON updates BEGIN SELECT RAISE(ABORT, 'history blocked'); END;`)
-		w := covnotesDoJSON(t, http.MethodPut, fmt.Sprintf("/notes/%d", id), `{"title":"T4","body":"b"}`, s.updateNote)
+		w := covnotesDoJSON(t, http.MethodPut, fmt.Sprintf("/notes/%d", id), `{"title":"T4","body":"b2"}`, s.updateNote)
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500", w.Code)
 		}

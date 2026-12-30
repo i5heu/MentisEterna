@@ -49,7 +49,7 @@ func ingestTokenEqual(provided, configured string) bool {
 // itself and returns false when the request is not authorized. Callers check
 // s.ingestToken != "" (the 503 "not configured" case) before calling.
 func (s *Server) authorizeIngest(w http.ResponseWriter, r *http.Request) bool {
-	ip := clientIPFromRequest(r)
+	ip := s.clientIP(r)
 	if s.ingestThrottle != nil {
 		if wait, ok := s.ingestThrottle.allow(ip); !ok {
 			w.Header().Set("Retry-After", formatRetryAfter(wait))
@@ -509,6 +509,12 @@ func (s *Server) ingestSTTToNoteTask(ctx context.Context, rt *jobs.RunContext) (
 		return "", fmt.Errorf("stt_to_note: invalid payload: %w", err)
 	}
 
+	// Privacy guard: file content of a high_private note is not sent to a
+	// remote STT backend (mirrors sttFileTask).
+	if s.fileContentBlockedFromClient(ctx, db, p.FileID, s.sttClient) {
+		return fmt.Sprintf("Skipped STT for file %d: high_private note and remote STT endpoint", p.FileID), nil
+	}
+
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -561,6 +567,12 @@ func (s *Server) ingestOCRToNoteTask(ctx context.Context, rt *jobs.RunContext) (
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return "", fmt.Errorf("ocr_to_note: invalid payload: %w", err)
+	}
+
+	// Privacy guard: file content of a high_private note is not sent to a
+	// remote OCR backend (mirrors ocrFileTask).
+	if s.fileContentBlockedFromClient(ctx, db, p.FileID, s.ocrClient) {
+		return fmt.Sprintf("Skipped OCR for file %d: high_private note and remote OCR endpoint", p.FileID), nil
 	}
 
 	if err := ctx.Err(); err != nil {

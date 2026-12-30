@@ -16,12 +16,28 @@ type Config struct {
 	Recipe   RecipeConfig   `toml:"recipe"`
 	Device   DeviceConfig   `toml:"device"`
 	MCP      MCPConfig      `toml:"mcp"`
+	Backup   BackupConfig   `toml:"backup"`
+}
+
+// BackupConfig holds backup/restore policy. AcceptLegacyV1 is a *bool so
+// "unset" is distinguishable from an explicit true: nil keeps the package
+// default (legacy MEB1 v1 objects restorable, with a loud warning); an
+// explicit false refuses v1 objects entirely (audit: v1 truncation at a
+// chunk boundary is undetectable). Also settable via
+// MENTIS_BACKUP_ACCEPT_LEGACY_V1=0.
+type BackupConfig struct {
+	AcceptLegacyV1 *bool `toml:"accept_legacy_v1"`
 }
 
 type DatabaseConfig struct {
 	Path             string `toml:"path"`         // was DB_PATH
 	VecExtPath       string `toml:"vec_ext_path"` // was VEC_EXT_PATH
 	LegacyVSSExtPath string `toml:"vss_ext_path"` // was VSS_EXT_PATH (legacy alias)
+	// VecExtAllowUnpinned opts out of the pinned-sha256 verification of the
+	// vec0 extension (audit finding B.5). Default false: an extension whose
+	// digest does not match the pinned constant is refused. Also settable
+	// via MENTIS_DB_VEC_EXT_ALLOW_UNPINNED=1.
+	VecExtAllowUnpinned bool `toml:"vec_ext_allow_unpinned"`
 }
 
 type ServerConfig struct {
@@ -32,6 +48,11 @@ type ServerConfig struct {
 	MaxJSONBodyBytes     int64  `toml:"max_json_body_bytes"`     // was MAX_JSON_BODY_BYTES
 	TLSCertFile          string `toml:"tls_cert_file"`           // was TLS_CERT_FILE
 	TLSKeyFile           string `toml:"tls_key_file"`            // was TLS_KEY_FILE
+	// TrustedProxies lists reverse proxies (IPs/CIDRs) allowed to speak for
+	// clients via X-Forwarded-For (login/MCP/ingest throttle keying). Empty
+	// = ignore the header (spoof-proof default). Also settable via
+	// MENTIS_TRUSTED_PROXIES (comma/space-separated).
+	TrustedProxies []string `toml:"trusted_proxies"`
 }
 
 type AuthConfig struct {

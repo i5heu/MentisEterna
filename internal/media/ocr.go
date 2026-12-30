@@ -110,7 +110,7 @@ func (s *Service) RunOCRForFile(ctx context.Context, fileID int64, ocrClient llm
 	}
 	release := llm.BeginBackendUse(ocrClient)
 	defer release()
-	ocrText, err := ocrClient.RunOCR(plainData)
+	ocrText, err := llm.RunOCRWithContext(ctx, ocrClient, plainData)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}

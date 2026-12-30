@@ -74,8 +74,16 @@ const MAX_TRANSFER_BYTES = MAX_TRANSFER_CHUNKS * CHUNK_BYTES;
 const MAX_LIVE_TRANSFERS = 64;
 let incomingHandler = null; // fn({ kind, name, mime, size, text?, bytes? })
 let progressHandler = null; // fn({ peerId, transfer_id, sent, total })
-let sweepTimer = null;
 let pairTimeout = null; // requester-side request timeout
+
+// Module-level inbox for completed incoming transfers (M-9): an item that
+// assembles while the teleport modal is closed must not be lost. Completed
+// items are ALWAYS appended here first — the queue row is acked only after
+// dispatch returns, i.e. only once the item is safely stored — and a
+// registered handler (the modal) drains the inbox on subscribe and for each
+// new item. Bounded; oldest evicted first.
+const INBOX_MAX = 50;
+const incomingInbox = [];
 
 // Target-side: pairing requests awaiting the local user's confirmation.
 // Each entry: { requestId, name, id, pub, receivedAt }.
@@ -100,12 +108,33 @@ export function closeTeleportModal() {
 
 export function setIncomingHandler(fn) {
     incomingHandler = fn;
-    if (fn && !sweepTimer) {
-        sweepTimer = setInterval(sweepStaleTransfers, 15 * 1000);
-    } else if (!fn && sweepTimer) {
-        clearInterval(sweepTimer);
-        sweepTimer = null;
-        transfers.clear();
+    if (fn) {
+        // Drain items that completed while no handler was registered (e.g.
+        // the modal was closed at assembly time). Half-assembled transfers
+        // are deliberately NOT touched on unsubscribe: they stay
+        // module-level so a reopened modal resumes them.
+        flushIncomingInbox();
+    }
+}
+
+/**
+ * Deliver pending inbox items to the registered handler, oldest first (the
+ * modal unshifts each item, so oldest-first delivery keeps the newest on
+ * top). An item is removed only once the handler accepted it; a throwing
+ * handler leaves it queued for the next flush.
+ */
+function flushIncomingInbox() {
+    if (!incomingHandler) {
+        return;
+    }
+    while (incomingInbox.length > 0) {
+        const item = incomingInbox[0];
+        try {
+            incomingHandler(item);
+        } catch {
+            return;
+        }
+        incomingInbox.shift();
     }
 }
 
@@ -136,6 +165,15 @@ function sweepStaleTransfers() {
             transfers.delete(id);
         }
     }
+}
+
+// The stale sweep runs unconditionally from module load — NOT tied to the
+// modal's lifecycle — so half-assembled transfers are evicted even when the
+// teleport modal was never opened. unref() lets node/jest workers exit
+// naturally (browser interval ids are numbers and have no unref).
+const sweepTimer = setInterval(sweepStaleTransfers, 15 * 1000);
+if (typeof sweepTimer.unref === "function") {
+    sweepTimer.unref();
 }
 
 // ---------------------------------------------------------------------------
@@ -213,7 +251,7 @@ export async function sendPairRequest(payload) {
         id: me.id,
         pub: me.publicKeyJwk,
     };
-    request.sig = await signPayload(me.privateKeyJwk, request);
+    request.sig = await signPayload(me.privateKeyEcdsa, request);
 
     pairingState.value = {
         state: "pending",
@@ -271,22 +309,33 @@ export async function sendPairRequest(payload) {
     return request.request_id;
 }
 
-/** Requester cancels a pending request (also closes the prompt on the target). */
-export function cancelPairing() {
+/**
+ * Requester cancels a pending request (also closes the prompt on the
+ * target). The cancel is a pair.response like any other and is SIGNED:
+ * an unsigned cancel/decline carrying a known request_id would let a
+ * forger close the target's confirmation prompt.
+ */
+export async function cancelPairing() {
     const state = pairingState.value;
     clearPairTimeout();
     pairingState.value = null;
     if (state && state.state === "pending") {
+        const me = await getOrCreateDevice();
+        const cancel = {
+            kind: "pair.response",
+            v: 1,
+            request_id: state.requestId,
+            accepted: false,
+            name: getMyName() || "Device",
+            id: me.id,
+            pub: me.publicKeyJwk,
+        };
+        cancel.sig = await signPayload(me.privateKeyEcdsa, cancel);
         sendLiveMessage({
             type: "device.msg",
             to_device_id: state.targetId,
             channel: PAIR_CHANNEL,
-            data: JSON.stringify({
-                kind: "pair.response",
-                v: 1,
-                request_id: state.requestId,
-                accepted: false,
-            }),
+            data: JSON.stringify(cancel),
         });
     }
 }
@@ -326,16 +375,51 @@ export async function respondToPairRequest(requestId, accepted) {
         id: me.id,
         pub: me.publicKeyJwk,
     };
-    // Decline carries no identity claim, so only accept is signed.
-    if (accepted) {
-        response.sig = await signPayload(me.privateKeyJwk, response);
-    }
+    // Accept AND decline are signed: the canonical payload covers
+    // kind/request_id/accepted, so a decline signature cannot replay as an
+    // accept (or vice versa) — but an UNSIGNED decline would let a forger
+    // cancel a pending prompt with a known request_id.
+    response.sig = await signPayload(me.privateKeyEcdsa, response);
     sendLiveMessage({
         type: "device.msg",
         to_device_id: entry.id,
         channel: PAIR_CHANNEL,
         data: JSON.stringify(response),
     });
+}
+
+/**
+ * Verify a pair.response against a trusted device id. Inbound pairing
+ * traffic is untrusted, so every check must pass:
+ *  - msg.id must equal the trusted id and carry a pub + signature;
+ *  - when trustedPub is given (target side closing a prompt) the signature
+ *    must verify against THAT key — the key the original pair.request
+ *    carried — not against a key the response itself supplies;
+ *  - otherwise (requester side) the message's own pub must hash to the
+ *    trusted id and carry a valid signature — the same trust anchor the
+ *    accept path has always used.
+ * Returns false for any failure.
+ */
+async function verifyPairResponse(trustedId, trustedPub, msg) {
+    if (
+        !msg ||
+        msg.id !== trustedId ||
+        !msg.pub ||
+        !msg.pub.x ||
+        typeof msg.sig !== "string"
+    ) {
+        return false;
+    }
+    if (trustedPub) {
+        return verifyPayload(trustedPub, msg, msg.sig);
+    }
+    const [idOk, sigOk] = await Promise.all([
+        fingerprint(msg.pub)
+            .then((f) => f === msg.id)
+            .catch(() => false),
+        verifyPayload(msg.pub, msg, msg.sig),
+    ]);
+    return idOk && sigOk;
 }
 
 /** Inbound pairing message (channel "pairing", plaintext JSON — public data). */
@@ -389,7 +473,7 @@ async function handlePairingMsg(payload) {
                 id: me.id,
                 pub: me.publicKeyJwk,
             };
-            response.sig = await signPayload(me.privateKeyJwk, response);
+            response.sig = await signPayload(me.privateKeyEcdsa, response);
             sendLiveMessage({
                 type: "device.msg",
                 to_device_id: msg.id,
@@ -411,29 +495,44 @@ async function handlePairingMsg(payload) {
         return null;
     }
     if (msg.kind === "pair.response") {
-        // A cancel from the requester closes this device's open prompt.
+        // Target side: a cancel from the requester closes this device's open
+        // prompt — but only when it verifies against the key the original
+        // request carried. An unsigned or forged pair.response must not
+        // close a confirmation prompt.
         const qi = pendingPairRequests.value.findIndex(
             (r) => r.requestId === msg.request_id,
         );
         if (qi >= 0) {
-            pendingPairRequests.value.splice(qi, 1);
+            const entry = pendingPairRequests.value[qi];
+            if (await verifyPairResponse(entry.id, entry.pub, msg)) {
+                pendingPairRequests.value.splice(qi, 1);
+            }
         }
         const state = pairingState.value;
         if (!state || state.requestId !== msg.request_id) {
             return null;
         }
-        clearPairTimeout();
         if (msg.accepted !== true) {
-            pairingState.value = {
-                state: "declined",
-                requestId: msg.request_id,
-                targetName: state.targetName,
-                targetId: state.targetId,
-            };
+            // Requester side, decline: it must authenticate as the exact
+            // device we requested — an unsigned or forged decline must not
+            // cancel the pending prompt. A failed verification is IGNORED
+            // (the prompt stays pending, timeout included) rather than
+            // surfaced as an error: a forger able to inject declines could
+            // otherwise force the error state at will.
+            if (await verifyPairResponse(state.targetId, null, msg)) {
+                clearPairTimeout();
+                pairingState.value = {
+                    state: "declined",
+                    requestId: msg.request_id,
+                    targetName: state.targetName,
+                    targetId: state.targetId,
+                };
+            }
             return null;
         }
         // Accept must authenticate as the exact device we requested.
         if (msg.id !== state.targetId || !msg.pub || !msg.pub.x) {
+            clearPairTimeout();
             pairingState.value = {
                 state: "error",
                 requestId: msg.request_id,
@@ -450,6 +549,7 @@ async function handlePairingMsg(payload) {
             verifyPayload(msg.pub, msg, msg.sig),
         ]);
         if (!idOk || !sigOk) {
+            clearPairTimeout();
             pairingState.value = {
                 state: "error",
                 requestId: msg.request_id,
@@ -459,6 +559,7 @@ async function handlePairingMsg(payload) {
             };
             return null;
         }
+        clearPairTimeout();
         await addPeer(msg.name || "Device", msg.pub);
         notifyPeersChanged();
         reannounceDevice();
@@ -580,6 +681,18 @@ class TeleportDecryptError extends Error {
     }
 }
 
+// Marks a teleport frame from an unpaired sender. handleDeviceMsg refuses
+// to ack these queue rows as well: nothing was decrypted or authenticated,
+// so acking would let the relay retire a delivery this device never
+// processed (and would destroy it if the devices pair later). The row stays
+// queued for idempotent redelivery, bounded by the queue TTL.
+class UnpairedSenderError extends Error {
+    constructor() {
+        super("teleport frame from an unpaired sender");
+        this.name = "UnpairedSenderError";
+    }
+}
+
 /**
  * Handle an inbound device.msg relayed by the server. Pairing messages are
  * processed (they must work from unpaired senders); teleport frames are only
@@ -589,20 +702,29 @@ class TeleportDecryptError extends Error {
  * progress. Throws on teleport decryption failure (tampered/unkeyed payload).
  *
  * Queued frames (relayed from the server's offline queue) carry a queue_id:
- * processable frames are acked afterwards so the server retires the row. A
- * frame that FAILED DECRYPTION is deliberately not acked — it stays queued
- * for idempotent redelivery (bounded by the queue TTL) instead of being
- * silently destroyed by a tampering relay.
+ * processable frames are acked afterwards so the server retires the row —
+ * for a completed transfer only after the item is safely in the module-level
+ * inbox (dispatch returns after the inbox append). Frames that FAILED
+ * DECRYPTION or come from UNPAIRED senders are deliberately not acked — they
+ * stay queued for idempotent redelivery (bounded by the queue TTL) instead
+ * of being silently destroyed.
  */
 export async function handleDeviceMsg(payload) {
-    let decryptFailed = false;
+    let ack = true;
     try {
         return await dispatchDeviceMsg(payload);
     } catch (err) {
-        decryptFailed = err instanceof TeleportDecryptError;
+        // Never ack a row that was not processed: unpaired senders, decrypt
+        // failures, AND any unexpected dispatch error (e.g. base64 decode
+        // failures outside the TeleportDecryptError wrap) leave the queue
+        // row pending for redelivery instead of silently destroying it.
+        ack = false;
+        if (err instanceof UnpairedSenderError) {
+            return null; // unpaired sender: ignored, queue row left unacked
+        }
         throw err;
     } finally {
-        if (!decryptFailed) {
+        if (ack) {
             ackDeviceMsg(payload);
         }
     }
@@ -631,7 +753,9 @@ async function dispatchDeviceMsg(payload) {
     }
     const peer = listPeers().find((p) => p.id === payload.from_device_id);
     if (!peer) {
-        return null; // unpaired sender: ignore
+        // Unpaired sender: ignore the frame and leave its queue row unacked
+        // (handleDeviceMsg converts this to a null return without an ack).
+        throw new UnpairedSenderError();
     }
     const key = await sessionKeyForPeer(peer);
     let frame;
@@ -732,13 +856,20 @@ async function dispatchDeviceMsg(payload) {
             merged.set(chunk, offset);
             offset += chunk.length;
         }
-        if (entry.kind === "file") {
-            const item = { kind: "file", name: entry.name, mime: entry.mime, size: entry.size, bytes: merged };
-            if (incomingHandler) incomingHandler(item);
-            return item;
+        const item =
+            entry.kind === "file"
+                ? { kind: "file", name: entry.name, mime: entry.mime, size: entry.size, bytes: merged }
+                : { kind: "text", name: "", mime: "text/plain", size: entry.size, text: new TextDecoder().decode(merged) };
+        // M-9: the item lands in the module-level inbox FIRST, whether or
+        // not a handler is attached — handleDeviceMsg acks the queue row
+        // only after dispatch returns, i.e. only once the item is safely
+        // stored here. A handler (modal) drains the inbox via
+        // flushIncomingInbox; without one the item waits for the next mount.
+        incomingInbox.push(item);
+        while (incomingInbox.length > INBOX_MAX) {
+            incomingInbox.shift(); // oldest evicted first
         }
-        const item = { kind: "text", name: "", mime: "text/plain", size: entry.size, text: new TextDecoder().decode(merged) };
-        if (incomingHandler) incomingHandler(item);
+        flushIncomingInbox();
         return item;
     }
     return null;

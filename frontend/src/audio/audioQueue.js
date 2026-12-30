@@ -76,6 +76,33 @@ export function scrubIngestTokenFromURL(href) {
     }
 }
 
+/**
+ * Consume the ?token= credential from a recorder URL: read it AND scrub it
+ * from the address bar via history.replaceState in one synchronous step, so
+ * the credential never survives past setup into history entries, proxy logs,
+ * or screenshots (and is never re-added later — nothing in this module
+ * writes the URL). The recorder page calls this once at setup top level,
+ * before the first render.
+ * @param {{ search: string, href: string }} location e.g. window.location
+ * @param {{ replaceState: Function }} history e.g. window.history
+ * @returns {string} the token ("" when absent)
+ */
+export function consumeIngestTokenFromURL(location, history) {
+    const token = ingestTokenFromURL(location.search);
+    if (!token) {
+        return "";
+    }
+    const scrubbed = scrubIngestTokenFromURL(location.href);
+    if (scrubbed) {
+        try {
+            history.replaceState(null, "", scrubbed);
+        } catch {
+            // Best effort only.
+        }
+    }
+    return token;
+}
+
 /** Persist (or overwrite) a pending recording entry. */
 export async function addPendingAudio(entry) {
     const db = await openDB();

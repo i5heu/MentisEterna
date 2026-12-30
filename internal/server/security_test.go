@@ -183,6 +183,17 @@ func TestAppCSPScopesConnectSrcToTrustedHosts(t *testing.T) {
 		t.Fatalf("untrusted host leaked into CSP: %q", csp)
 	}
 
+	// Bracketed IPv6 literals are not valid CSP host-sources (Chromium
+	// ignores them), so they must be skipped rather than emitted.
+	s.cfg.TrustedHosts = map[string]struct{}{"[::1]:8080": {}, "localhost:8080": {}}
+	csp = s.appCSP()
+	if strings.Contains(csp, "[::1]") {
+		t.Fatalf("bracketed IPv6 literal must not be emitted into connect-src, got %q", csp)
+	}
+	if !strings.Contains(csp, "ws://localhost:8080") {
+		t.Fatalf("hostname source must still be emitted alongside the skipped IPv6 literal, got %q", csp)
+	}
+
 	// No trusted hosts → base policy unchanged.
 	s.cfg.TrustedHosts = map[string]struct{}{}
 	if got := s.appCSP(); got != appContentSecurityPolicy {

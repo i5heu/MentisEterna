@@ -82,7 +82,9 @@ func batchEligible(res llminferencer.ResolvedChat) bool {
 // newBatchClassifyClient is the classify SUBMIT seam. It resolves through
 // the privacy-guarded path (the classification prompt is built from note
 // bodies): a high_private reader or prompt note downgrades to the local LLM
-// and never reaches the batch API.
+// (never batch-eligible) or is refused when no local endpoint exists, so
+// private content never reaches the batch API. On resolver failure it
+// returns nil (fail closed).
 var newBatchClassifyClient = func(db *sql.DB, readerNoteID, promptNoteID int64) *llm.BatchClient {
 	client, res, err := llminferencer.ResolveChatForNotes(db, "rss_classify", readerNoteID, promptNoteID)
 	if err != nil || client == nil || !batchEligible(res) {
@@ -105,12 +107,19 @@ var newPollBatchClient = func(db *sql.DB, usage string) *llm.BatchClient {
 	return llm.NewBatchClientFromChat(client)
 }
 
-// newBatchSummarizeClient is the summarize SUBMIT seam. The summarizer
-// prompt is built-in (no note bodies), so there is no privacy-guarded
-// variant — it shares the unguarded resolution with the poll path.
+// newBatchSummarizeClient is the summarize SUBMIT seam. Resolution goes
+// through the privacy guard WITH the reader note id: a high_private
+// reader's articles are never submitted to a remote batch API — the
+// resolution downgrades to the local LLM (never batch-eligible) or is
+// refused when no local endpoint exists. On resolver failure it returns nil
+// (fail closed); the stage then falls back to the direct drain, which is
+// itself privacy-guarded.
 var newBatchSummarizeClient = func(db *sql.DB, noteID int64) *llm.BatchClient {
-	_ = noteID // resolution is global (llm_inferencer singleton)
-	return newPollBatchClient(db, "rss_summarize")
+	client, res, err := llminferencer.ResolveChatForNotes(db, "rss_summarize", noteID)
+	if err != nil || client == nil || !batchEligible(res) {
+		return nil
+	}
+	return llm.NewBatchClientFromChat(client)
 }
 
 // --- job bookkeeping ---

@@ -19,6 +19,19 @@ func (c *EmbeddingClient) EndpointBaseURL() string { return c.BaseURL }
 func (c *OCRClient) EndpointBaseURL() string       { return c.BaseURL }
 func (c *STTClient) EndpointBaseURL() string       { return c.BaseURL }
 
+// Compile-time assertions: every production client type must keep exposing
+// its endpoint. The high_private guards treat clients WITHOUT
+// EndpointExposer as local (ClientEndpointIsRemote returns false), so a
+// future wrapper that hides EndpointBaseURL would silently disable every
+// privacy guard at once — these assertions make that a build failure
+// instead (audit re-verification note).
+var (
+	_ EndpointExposer = (*ChatClient)(nil)
+	_ EndpointExposer = (*EmbeddingClient)(nil)
+	_ EndpointExposer = (*OCRClient)(nil)
+	_ EndpointExposer = (*STTClient)(nil)
+)
+
 // BaseURLIsRemote reports whether an LLM endpoint base URL lives outside the
 // operator's local trust zone. The high_private contract is "a remote LLM
 // provider never receives content of a high_private note"; config.toml

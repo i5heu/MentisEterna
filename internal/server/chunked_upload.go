@@ -35,6 +35,21 @@ const maxChunkedUploadChunkSize = 64 << 20
 // maxActiveChunkedUploadSessionsPerNote caps concurrently open upload
 // sessions per note (each can pin up to max_upload_bytes in temp storage).
 const maxActiveChunkedUploadSessionsPerNote = 32
+
+// maxActiveChunkedUploadSessionsGlobal caps concurrently open upload sessions
+// across ALL notes (audit finding L20 residual: the per-note cap alone lets a
+// client fan sessions out over many notes and pin unbounded temp storage).
+const maxActiveChunkedUploadSessionsGlobal = 128
+
+// chunkedStartGlobalMu serializes every chunked-upload start in the process
+// so the global active-session count in handleChunkedStart is atomic across
+// notes — the per-note start lock alone cannot see other notes' starts. It is
+// a dedicated mutex (not an uploadLock stripe): a stripe shared with
+// chunkedStartLock could collide on the same RWMutex and self-deadlock.
+// Lock order is always global first, then the per-note lock, and no other
+// path takes chunkedStartGlobalMu, so no lock cycle is possible.
+var chunkedStartGlobalMu sync.Mutex
+
 const uploadStatusFinishFailed = "finish_failed"
 const uploadStatusCancelled = "cancelled"
 
@@ -269,6 +284,11 @@ func (s *Server) handleChunkedStart(w http.ResponseWriter, r *http.Request, note
 		placeholderToken = &req.PlaceholderToken
 	}
 
+	// The global mutex is taken before the per-note lock (the only order used
+	// anywhere) so the global count-then-insert below is atomic process-wide.
+	chunkedStartGlobalMu.Lock()
+	defer chunkedStartGlobalMu.Unlock()
+
 	lock := s.chunkedStartLock(noteID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -322,6 +342,25 @@ func (s *Server) handleChunkedStart(w http.ResponseWriter, r *http.Request, note
 	}
 	if activeSessions >= maxActiveChunkedUploadSessionsPerNote {
 		http.Error(w, "too many active upload sessions for this note", http.StatusTooManyRequests)
+		return
+	}
+
+	// Global cap across all notes: without it a client could pin unbounded
+	// temp storage by opening the per-note maximum on many notes at once.
+	// chunkedStartGlobalMu (held above) makes this count-then-insert atomic
+	// against every other start in the process; multiple server processes
+	// sharing one DB would still need a database-level constraint, same as
+	// the per-note cap.
+	var activeSessionsGlobal int
+	if err := s.db.QueryRowContext(r.Context(), `
+		SELECT COUNT(*) FROM upload_sessions
+		WHERE status IN ('', 'uploading', 'finish_failed')
+		  AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')`).Scan(&activeSessionsGlobal); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if activeSessionsGlobal >= maxActiveChunkedUploadSessionsGlobal {
+		http.Error(w, "too many active upload sessions", http.StatusTooManyRequests)
 		return
 	}
 
@@ -468,8 +507,15 @@ func (s *Server) handleChunkedChunk(w http.ResponseWriter, r *http.Request, note
 	}
 
 	lock := s.uploadLock(uploadID)
-	lock.RLock()
-	defer lock.RUnlock()
+	// The WRITE lock (not RLock) serializes chunk POSTs of one session for
+	// the whole handler: two concurrent same-index POSTs must not interleave
+	// into a torn chunk file (audit finding L20). Readers that only inspect
+	// state stay lock-free; finalize/cleanup/cancel take the same lock and
+	// therefore wait for an in-flight chunk write to finish. The auto-finish
+	// kicked off below runs in its own goroutine, so holding the lock here
+	// cannot deadlock it.
+	lock.Lock()
+	defer lock.Unlock()
 
 	row, err := s.loadUploadSession(uploadID, noteID)
 	if err != nil {
@@ -581,15 +627,35 @@ func (s *Server) handleChunkedChunk(w http.ResponseWriter, r *http.Request, note
 		}
 	}
 
-	// Save chunk to disk.
+	// Save chunk to disk. The chunk is written to a temp file in the same
+	// directory and atomically renamed into place, so readers (finalize
+	// assembly, status polls, a concurrent same-index re-upload) only ever
+	// see the previous complete file or the new complete file — never a
+	// partially written chunk (audit finding L20).
 	dir := chunksDir(uploadID)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		writeErr(w, fmt.Errorf("create chunk dir: %w", err))
 		return
 	}
 	chunkPath := filepath.Join(dir, fmt.Sprintf("%d.chunk", chunkIndex))
-	if err := os.WriteFile(chunkPath, chunkBytes, 0600); err != nil {
+	tmp, err := os.CreateTemp(dir, fmt.Sprintf("%d.chunk.tmp-*", chunkIndex))
+	if err != nil {
+		writeErr(w, fmt.Errorf("create chunk temp: %w", err))
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if _, err := tmp.Write(chunkBytes); err != nil {
+		_ = tmp.Close()
 		writeErr(w, fmt.Errorf("write chunk: %w", err))
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		writeErr(w, fmt.Errorf("close chunk temp: %w", err))
+		return
+	}
+	if err := os.Rename(tmpPath, chunkPath); err != nil {
+		writeErr(w, fmt.Errorf("rename chunk into place: %w", err))
 		return
 	}
 

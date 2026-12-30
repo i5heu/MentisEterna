@@ -1,9 +1,12 @@
 // Pairing handshake (mutual-consent) + teleport channel gate — node jest env.
 //
-// store.js persists to localStorage, which does not exist in node, so this
-// file installs a tiny in-memory shim. api.js is mocked (teleport.js imports
-// sendLiveMessage from it), so the tests drive the handshake purely through
-// the module functions and the captured relayed messages.
+// store.js persists peers to localStorage (shimmed in-memory here) and the
+// device identity to IndexedDB (fake-indexeddb here). api.js is mocked
+// (teleport.js imports sendLiveMessage from it), so the tests drive the
+// handshake purely through the module functions and the captured relayed
+// messages.
+
+import { indexedDB } from "fake-indexeddb";
 
 const storage = new Map();
 global.localStorage = {
@@ -12,6 +15,7 @@ global.localStorage = {
     removeItem: (k) => storage.delete(k),
     clear: () => storage.clear(),
 };
+global.indexedDB = indexedDB;
 
 import { jest } from "@jest/globals";
 import {
@@ -190,7 +194,7 @@ describe("device pairing handshake", () => {
             id: requester.id,
             pub: requester.publicKeyJwk,
         };
-        firstRequest.sig = await signPayload(requester.privateKeyJwk, firstRequest);
+        firstRequest.sig = await signPayload(requester.privateKeyEcdsa, firstRequest);
         await deliverPairingMsg(requester.id, firstRequest);
         expect(pendingPairRequests.value).toHaveLength(1);
         await respondToPairRequest("re-pair-1", true);
@@ -206,7 +210,7 @@ describe("device pairing handshake", () => {
             id: requester.id,
             pub: requester.publicKeyJwk,
         };
-        secondRequest.sig = await signPayload(requester.privateKeyJwk, secondRequest);
+        secondRequest.sig = await signPayload(requester.privateKeyEcdsa, secondRequest);
         await deliverPairingMsg(requester.id, secondRequest);
         expect(pendingPairRequests.value).toHaveLength(0);
 
@@ -246,10 +250,143 @@ describe("device pairing handshake", () => {
             kind: "pair.response",
             accepted: false,
         });
+        // Declines are signed too — an unsigned decline would let a forger
+        // cancel a pending prompt with a known request_id.
+        expect(typeof responseMsg.sig).toBe("string");
 
-        await deliverPairingMsg(targetId, responseMsg);
+        // This simulation shares one identity store, so the local decline
+        // authenticates as the requester — NOT as the requested device — and
+        // the requester must reject it (the same artifact as the accept
+        // test above): the pending prompt survives.
+        await deliverPairingMsg(responseMsg.id, responseMsg);
+        expect(pairingState.value.state).toBe("pending");
+
+        // The real target declines: a response signed with the target's
+        // private key, claiming the target's id.
+        const realDecline = {
+            kind: "pair.response",
+            v: 1,
+            request_id: requestMsg.request_id,
+            accepted: false,
+            name: "Dev B",
+            id: targetId,
+            pub: target.publicKeyJwk,
+        };
+        realDecline.sig = await signPayload(target.privateKeyJwk, realDecline);
+        await deliverPairingMsg(targetId, realDecline);
+
         expect(pairingState.value.state).toBe("declined");
         expect(listPeers().length).toBe(0); // requester never added the target
+    });
+
+    test("unsigned or forged declines do not cancel the pending prompt", async () => {
+        const target = await generateDeviceKeyPair();
+        const targetId = await fingerprint(target.publicKeyJwk);
+
+        const requestId = await sendPairRequest({
+            v: 1,
+            name: "Dev B",
+            id: targetId,
+            pub: target.publicKeyJwk,
+        });
+        expect(pairingState.value.state).toBe("pending");
+
+        // Unsigned decline carrying the known request_id (the pre-fix
+        // forgery): rejected, prompt stays pending.
+        await deliverPairingMsg(targetId, {
+            kind: "pair.response",
+            v: 1,
+            request_id: requestId,
+            accepted: false,
+        });
+        expect(pairingState.value.state).toBe("pending");
+
+        // Forged decline: signed by an attacker key but claiming the
+        // target's id — the pub does not hash to the claimed id.
+        const attacker = await generateDeviceKeyPair();
+        const forged = {
+            kind: "pair.response",
+            v: 1,
+            request_id: requestId,
+            accepted: false,
+            name: "Dev B",
+            id: targetId,
+            pub: attacker.publicKeyJwk,
+        };
+        forged.sig = await signPayload(attacker.privateKeyJwk, forged);
+        await deliverPairingMsg(targetId, forged);
+        expect(pairingState.value.state).toBe("pending");
+
+        // A properly signed decline from the real target cancels the prompt.
+        const decline = {
+            kind: "pair.response",
+            v: 1,
+            request_id: requestId,
+            accepted: false,
+            name: "Dev B",
+            id: targetId,
+            pub: target.publicKeyJwk,
+        };
+        decline.sig = await signPayload(target.privateKeyJwk, decline);
+        await deliverPairingMsg(targetId, decline);
+        expect(pairingState.value.state).toBe("declined");
+        expect(listPeers().length).toBe(0);
+    });
+
+    test("a forged cancel does not close the target's confirmation prompt", async () => {
+        const requester = await getOrCreateDevice();
+        const requestMsg = {
+            kind: "pair.request",
+            v: 1,
+            request_id: "cancel-forge-1",
+            name: "Laptop",
+            id: requester.id,
+            pub: requester.publicKeyJwk,
+        };
+        requestMsg.sig = await signPayload(requester.privateKeyEcdsa, requestMsg);
+        await deliverPairingMsg(requester.id, requestMsg);
+        expect(pendingPairRequests.value).toHaveLength(1);
+
+        // Unsigned cancel with the known request_id: prompt stays open.
+        await deliverPairingMsg(requester.id, {
+            kind: "pair.response",
+            v: 1,
+            request_id: "cancel-forge-1",
+            accepted: false,
+        });
+        expect(pendingPairRequests.value).toHaveLength(1);
+
+        // Cancel signed by an ATTACKER key (claiming the requester's id):
+        // the signature must verify against the key the original request
+        // carried, not against a key the cancel itself supplies.
+        const attacker = await generateDeviceKeyPair();
+        const forged = {
+            kind: "pair.response",
+            v: 1,
+            request_id: "cancel-forge-1",
+            accepted: false,
+            name: "Laptop",
+            id: requester.id,
+            pub: attacker.publicKeyJwk,
+        };
+        forged.sig = await signPayload(attacker.privateKeyJwk, forged);
+        await deliverPairingMsg(requester.id, forged);
+        expect(pendingPairRequests.value).toHaveLength(1);
+
+        // The real requester's signed cancel closes the prompt.
+        const cancel = {
+            kind: "pair.response",
+            v: 1,
+            request_id: "cancel-forge-1",
+            accepted: false,
+            name: "Laptop",
+            id: requester.id,
+            pub: requester.publicKeyJwk,
+        };
+        cancel.sig = await signPayload(requester.privateKeyEcdsa, cancel);
+        await deliverPairingMsg(requester.id, cancel);
+        expect(pendingPairRequests.value).toHaveLength(0);
+        expect(listPeers().length).toBe(0);
     });
 
     test("forged pair.request is ignored (id/pub mismatch, sender spoof, bad sig)", async () => {
@@ -314,7 +451,7 @@ describe("device pairing handshake", () => {
         await deliverPairingMsg(requester.id, requestMsg);
         expect(pendingPairRequests.value).toHaveLength(1);
 
-        cancelPairing();
+        await cancelPairing();
         expect(pairingState.value).toBeNull();
         const cancelMsg = JSON.parse(lastSent().data);
         expect(cancelMsg).toMatchObject({
@@ -322,6 +459,11 @@ describe("device pairing handshake", () => {
             accepted: false,
             request_id: requestMsg.request_id,
         });
+        // The cancel is signed by the requester — an unsigned cancel would
+        // let a forger close the target's prompt with a known request_id.
+        expect(
+            await verifyPayload(requester.publicKeyJwk, cancelMsg, cancelMsg.sig),
+        ).toBe(true);
 
         // Target receives the cancel -> prompt closes, nothing paired.
         await deliverPairingMsg(requester.id, cancelMsg);

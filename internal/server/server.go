@@ -46,13 +46,13 @@ type Server struct {
 	sessionStore  *webAuthnSessionStore
 	loginThrottle *loginThrottle
 	mcpThrottle   *keyThrottle
+	// mcpAuthLimit bounds the AUTHORIZED /mcp request rate per credential /
+	// client IP (M-4 residual), so a valid credential cannot spam tool
+	// fan-out (add_todo job storms) without limit.
+	mcpAuthLimit *tokenBucket
 	// ingestThrottle rate-limits /ingest/* bearer-token failures per client
 	// IP so the shared ingest secret cannot be guessed online without bound.
 	ingestThrottle *keyThrottle
-	// pwVerifySem bounds concurrent argon2id verifications (64 MiB each) so an
-	// unauthenticated concurrent-login burst cannot amplify memory without
-	// bound; excess attempts are answered 429 before any KDF work runs.
-	pwVerifySem chan struct{}
 	// webauthnBeginLim rate-limits the public /webauthn/login/begin endpoint.
 	webauthnBeginLim *webAuthnBeginLimiter
 	jobManager       *jobs.Manager
@@ -135,6 +135,13 @@ type Dependencies struct {
 	STT        llm.STTer
 }
 
+// loginMaxConcurrentVerifies bounds concurrent argon2id password
+// verifications (64 MiB each) so an unauthenticated concurrent-login burst
+// cannot amplify memory without bound; excess attempts are answered 429
+// before any KDF work runs. The semaphore lives in the login throttle so the
+// block check and the slot reservation are atomic (auth #3 residual).
+const loginMaxConcurrentVerifies = 4
+
 // New preserves the original constructor for existing callers. New code should
 // use NewWithDependencies so configuration and plugins have an explicit owner.
 func New(d *db.DB, addr string, llmClient llm.Embedder, titleClient llm.Generator, autoTagger llm.AutoTagger, subtaskGen llm.SubTaskGenerator, ocrClient llm.OCRer, sttClient llm.STTer) *Server {
@@ -186,6 +193,14 @@ func NewWithDependencies(d *db.DB, addr string, deps Dependencies) *Server {
 
 	jobMgr := jobs.NewManager(d.DB, appConfig.Jobs.Workers, appConfig.Jobs.FastWorkers)
 	liveHub := newLiveHub()
+	// L10: the hub janitor re-validates each connection's session token
+	// against the sessions table, so revocation (logout, password rotation,
+	// expiry) terminates open websockets even when it happens outside this
+	// process.
+	liveHub.validateSession = func(token string) error {
+		_, err := d.ValidateSession(token)
+		return err
+	}
 	// Device-to-device queue: persisted offline delivery for the device
 	// channel (opaque payloads, FIFO, acked on receipt, TTL-bounded).
 	liveHub.attachDeviceQueue(newDeviceQueue(d.DB, deviceQueueConfigFrom(appConfig)))
@@ -223,6 +238,11 @@ func NewWithDependencies(d *db.DB, addr string, deps Dependencies) *Server {
 	}
 
 	// Backup subsystem: AES-256-GCM encrypted SQLite backups to S3.
+	// [backup] accept_legacy_v1 wires the restore policy into internal/backup
+	// (which deliberately does not depend on internal/config).
+	if v := config.Get().Backup.AcceptLegacyV1; v != nil {
+		backup.AcceptLegacyV1 = *v
+	}
 	var backupSvc *backup.Service
 	if hexKey := os.Getenv("BACKUP_ENCRYPTION_KEY"); hexKey != "" {
 		key, keyErr := backup.KeyFromHex(hexKey)
@@ -238,6 +258,11 @@ func NewWithDependencies(d *db.DB, addr string, deps Dependencies) *Server {
 		log.Printf("backup: BACKUP_ENCRYPTION_KEY not set — backups disabled")
 	}
 
+	// The login throttle owns the password-verification semaphore so the
+	// block check and the slot reservation are one atomic step (auth #3).
+	loginThrottle := newLoginThrottle()
+	loginThrottle.verifySem = make(chan struct{}, loginMaxConcurrentVerifies)
+
 	s := &Server{
 		db:               d,
 		addr:             addr,
@@ -252,10 +277,10 @@ func NewWithDependencies(d *db.DB, addr string, deps Dependencies) *Server {
 		sttClient:        sttClient,
 		webauthn:         w,
 		sessionStore:     newWebAuthnSessionStore(),
-		loginThrottle:    newLoginThrottle(),
+		loginThrottle:    loginThrottle,
 		mcpThrottle:      newKeyThrottle(mcpThrottleFreeFailures, mcpThrottleMaxDelay),
+		mcpAuthLimit:     newTokenBucket(mcpAuthRatePerSec, mcpAuthBurst),
 		ingestThrottle:   newKeyThrottle(ingestThrottleFreeFailures, ingestThrottleMaxDelay),
-		pwVerifySem:      make(chan struct{}, 4),
 		webauthnBeginLim: newWebAuthnBeginLimiter(),
 		jobManager:       jobMgr,
 		mediaService:     mediaSvc,
@@ -264,6 +289,10 @@ func NewWithDependencies(d *db.DB, addr string, deps Dependencies) *Server {
 		ingestToken:      os.Getenv("INGEST_TOKEN"),
 		mcpToken:         os.Getenv("MCP_TOKEN"),
 	}
+	// One L-16 residual: wire the websocket upgrader's origin check to the
+	// same trusted-origin validation the HTTP middleware uses (the
+	// in-handler check in handleWebSocket stays as defense in depth).
+	liveHub.upgrader.CheckOrigin = s.wsCheckOrigin
 	s.outbox = newNoteOutboxDispatcher(d.DB, jobMgr, liveHub)
 	s.mcpServer = newMCPRegistry(s)
 	if len(s.mcpServer.Tools()) > 0 {
@@ -325,8 +354,11 @@ const mcpTunnelTokenBytes = 32
 //
 //  1. MCP_TUNNEL_TOKEN env var (operator-managed, overrides the DB).
 //  2. The secrets-table value persisted on an earlier start.
-//  3. A freshly generated 32-byte random token (hex), persisted and printed
-//     to stdout exactly once, like the initial admin password.
+//  3. A freshly generated 32-byte random token (hex), persisted in the DB
+//     secrets table. It is NOT printed by default (stdout lands in container
+//     logs, journald, and log shippers that are routinely broader-read than
+//     the host); an operator who needs it once can opt in with
+//     MENTIS_PRINT_TUNNEL_TOKEN=1.
 //
 // The agents' MCP_TOKEN is deliberately never used for the tunnel: the tunnel
 // token must stay meaningless to MentisEterna itself so a compromised proxy
@@ -362,7 +394,14 @@ func (s *Server) resolveMCPTunnelToken() (token, source string, err error) {
 		}
 		return stored, "stored secret (secrets/" + mcpTunnelTokenKey + ")", nil
 	}
-	fmt.Printf("\n*** MCP tunnel token (shown only once, configure it as the proxy binding's tunnel_token): %s ***\n\n", generated)
+	// Auth residual: never print the token by default — stdout lands in
+	// container logs, journald, and log shippers. Log only where it was
+	// stored; printing is an explicit one-time opt-in.
+	if os.Getenv("MENTIS_PRINT_TUNNEL_TOKEN") == "1" {
+		fmt.Printf("\n*** MCP tunnel token (shown only once, configure it as the proxy binding's tunnel_token): %s ***\n\n", generated)
+	} else {
+		log.Printf("mcp tunnel: auto-generated token stored in the DB secrets table (key %s); set MENTIS_PRINT_TUNNEL_TOKEN=1 to print it once", mcpTunnelTokenKey)
+	}
 	return generated, "auto-generated (stored in DB as secrets/" + mcpTunnelTokenKey + ")", nil
 }
 

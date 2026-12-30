@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,11 +42,15 @@ func (c *EmbeddingClient) BeginBackendUse() func() {
 }
 
 func (c *ChatClient) BeginBackendUse() func() {
-	// An API-keyed chat client targets an external hosted provider
-	// (OpenRouter, Mistral, ...): the idle-stop machinery is a LocalAI-only
-	// behavior (POST /backend/shutdown) and must not fire against a
-	// third-party endpoint.
-	if c.APIKey != "" {
+	// Idle-stop is a LocalAI-only behavior (POST /backend/shutdown) and must
+	// never fire against a third-party or note-sourced endpoint:
+	//   - ssrfGuarded clients dial note-sourced base URLs (the llm_inferencer
+	//     note's provider config, editable by any session) — a keyless one
+	//     would otherwise POST {model:...} lifecycle requests at a
+	//     note-controlled URL on every idle transition;
+	//   - API-keyed clients target external hosted providers (OpenRouter,
+	//     Mistral, ...).
+	if c.ssrfGuarded || c.APIKey != "" {
 		return func() {}
 	}
 	return sharedBackendUseRegistry.begin(c.BaseURL, c.Model, c.http)
@@ -110,7 +115,7 @@ func (r *backendUseRegistry) begin(baseURL, model string, httpClient *http.Clien
 			}
 
 			stop := func() {
-				if err := shutdownBackend(baseURL, model, httpClient); err != nil {
+				if err := shutdownBackendContext(context.Background(), baseURL, model, httpClient); err != nil {
 					log.Printf("llm: shutdown backend for model %q: %v", model, err)
 					return
 				}
@@ -149,6 +154,13 @@ type backendShutdownRequest struct {
 }
 
 func shutdownBackend(baseURL, model string, httpClient *http.Client) error {
+	return shutdownBackendContext(context.Background(), baseURL, model, httpClient)
+}
+
+// shutdownBackendContext is the ctx-aware variant of shutdownBackend: the
+// request is built with http.NewRequestWithContext, so a canceled ctx aborts
+// the in-flight idle-stop request.
+func shutdownBackendContext(ctx context.Context, baseURL, model string, httpClient *http.Client) error {
 	payload, err := json.Marshal(backendShutdownRequest{Model: model})
 	if err != nil {
 		return fmt.Errorf("marshal shutdown request: %w", err)
@@ -159,7 +171,7 @@ func shutdownBackend(baseURL, model string, httpClient *http.Client) error {
 		endpoint = "/backend/shutdown"
 	}
 	url := strings.TrimRight(strings.TrimSpace(baseURL), "/") + endpoint
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return fmt.Errorf("create shutdown request: %w", err)
 	}
@@ -186,7 +198,10 @@ func shutdownBackend(baseURL, model string, httpClient *http.Client) error {
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
+		// Bounded preview: a hostile endpoint must not be able to force an
+		// unbounded error-body read through the idle-stop path (M-14
+		// residual).
+		body := readErrorPreview(resp.Body)
 		return fmt.Errorf("shutdown returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 

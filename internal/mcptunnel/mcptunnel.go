@@ -21,7 +21,9 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/gorilla/websocket"
 )
@@ -199,6 +201,18 @@ type Client struct {
 	connectCount    int64
 	lastConnectedAt time.Time
 	lastError       string
+
+	// abandoned counts timed-out handler goroutines that are still
+	// running (they ignored their canceled context). Past
+	// maxAbandonedHandlers new requests are answered 503 until it drains,
+	// so MaxConcurrency stays a hard cap on live handler goroutines.
+	abandoned atomic.Int64
+}
+
+// maxAbandonedHandlers bounds how many timed-out-but-still-running handler
+// goroutines are tolerated before new requests are refused with 503.
+func (c *Client) maxAbandonedHandlers() int64 {
+	return int64(2 * c.cfg.MaxConcurrency)
 }
 
 // New creates a tunnel client. It does nothing until Run is called.
@@ -331,10 +345,13 @@ func (c *Client) connectAndServe(ctx context.Context) time.Duration {
 	_ = conn.Close()
 	errText := ""
 	if reason != nil && !errors.Is(reason, context.Canceled) {
-		errText = reason.Error()
+		// The close reason can carry proxy-controlled text (gorilla's
+		// CloseError embeds the close frame's reason string): sanitize
+		// before it reaches logs or status surfaces.
+		errText = stripControlChars(reason.Error())
 	}
 	c.setStatus(false, errText)
-	log.Printf("mcp tunnel: disconnected after %s (%v)", lifetime.Round(time.Second), reason)
+	log.Printf("mcp tunnel: disconnected after %s (%q)", lifetime.Round(time.Second), errText)
 	return lifetime
 }
 
@@ -451,7 +468,13 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn, writes chan
 		switch env.Type {
 		case "req":
 			var f reqFrame
-			if jsonErr := json.Unmarshal(data, &f); jsonErr != nil || f.ID == "" || len(f.ID) > maxFrameIDLen {
+			jsonErr := json.Unmarshal(data, &f)
+			// L-18/B.15: neutralize the proxy-controlled frame id BEFORE
+			// any use (logging, echo) — strip control characters so a
+			// forged id cannot inject log lines. Downstream log sites
+			// additionally format the id with %q.
+			f.ID = sanitizeFrameID(f.ID)
+			if jsonErr != nil || f.ID == "" || len(f.ID) > maxFrameIDLen {
 				c.trySend(ctx, writes, newErrorFrame(codeBadRequest, "req frame: id is missing or invalid"))
 				continue
 			}
@@ -497,8 +520,20 @@ func (c *Client) worker(ctx context.Context, f reqFrame, writes chan<- any) {
 // handler cannot occupy a worker forever. ok=false means the tunnel was torn
 // down while the request was in flight and no answer should be sent. The
 // abandoned handler goroutine gets a canceled context (best effort — Go code
-// that ignores ctx may linger, but it cannot hold the pool hostage).
+// that ignores ctx may linger); lingering handlers are counted in
+// c.abandoned and past maxAbandonedHandlers new requests are answered 503
+// until the count drains, so abandonment cannot grow without bound.
 func (c *Client) runHandler(ctx context.Context, f reqFrame) (resFrame, bool) {
+	if c.abandoned.Load() >= c.maxAbandonedHandlers() {
+		return resFrame{
+			Type:        "res",
+			ID:          f.ID,
+			Status:      http.StatusServiceUnavailable,
+			Body:        "overloaded",
+			ContentType: "text/plain; charset=utf-8",
+		}, true
+	}
+
 	reqCtx, cancelReq := context.WithTimeout(ctx, c.cfg.RequestTimeout)
 	defer cancelReq()
 
@@ -506,7 +541,7 @@ func (c *Client) runHandler(ctx context.Context, f reqFrame) (resFrame, bool) {
 	go func() {
 		defer func() {
 			if err := recover(); err != nil {
-				log.Printf("mcp tunnel: panic handling req %s: %v", f.ID, err)
+				log.Printf("mcp tunnel: panic handling req %q: %v", f.ID, err)
 				done <- resFrame{
 					Type: "res", ID: f.ID, Status: http.StatusInternalServerError,
 					ContentType: "text/plain; charset=utf-8", Body: "internal server error",
@@ -523,6 +558,15 @@ func (c *Client) runHandler(ctx context.Context, f reqFrame) (resFrame, bool) {
 		if ctx.Err() != nil {
 			return resFrame{}, false
 		}
+		// Timeout: the handler goroutine may still be running. Count it
+		// until it actually exits — the reaper drains `done`, which the
+		// handler sends to exactly once (also on panic), so the gauge
+		// stays balanced even when the result raced the timeout.
+		c.abandoned.Add(1)
+		go func() {
+			<-done
+			c.abandoned.Add(-1)
+		}()
 		return resFrame{
 			Type:        "res",
 			ID:          f.ID,
@@ -533,8 +577,30 @@ func (c *Client) runHandler(ctx context.Context, f reqFrame) (resFrame, bool) {
 	}
 }
 
-// truncateLog bounds attacker-influenced strings before they hit the log.
+// stripControlChars removes Unicode control characters (C0/C1/DEL) from s —
+// the log-forging defense for proxy-controlled strings.
+func stripControlChars(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// sanitizeFrameID neutralizes a proxy-controlled frame id before any use:
+// control characters are stripped so a forged id cannot inject fake log
+// lines. The id is still echoed back in res frames, so only characters
+// that are dangerous in logs are removed.
+func sanitizeFrameID(id string) string {
+	return stripControlChars(id)
+}
+
+// truncateLog bounds attacker-influenced strings before they hit the log:
+// control characters are stripped first (log forging), then the length is
+// capped.
 func truncateLog(s string, max int) string {
+	s = stripControlChars(s)
 	if len(s) <= max {
 		return s
 	}
@@ -604,7 +670,7 @@ func (c *Client) handleReq(ctx context.Context, f reqFrame) resFrame {
 	// the body, so the size check runs on the encoded frame; an oversized
 	// response is answered inline with a 500 instead of wedging the relay.
 	if encoded, err := json.Marshal(res); err != nil || len(encoded) > maxFrameBytes {
-		log.Printf("mcp tunnel: res %s too large to relay (%d bytes body) — answering 500", f.ID, len(res.Body))
+		log.Printf("mcp tunnel: res %q too large to relay (%d bytes body) — answering 500", f.ID, len(res.Body))
 		res = resFrame{
 			Type:        "res",
 			ID:          f.ID,

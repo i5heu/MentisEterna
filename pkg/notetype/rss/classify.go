@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -279,6 +280,14 @@ func (l llmClassifier) BeginUse() func() {
 	return llm.BeginBackendUse(l.client)
 }
 
+// failClosedClassifier is returned by newClassifier when resolution fails
+// and no verified-local fallback exists: every Classify call returns the
+// resolution error, so no request ever leaves the machine (fail closed).
+type failClosedClassifier struct{ err error }
+
+func (f failClosedClassifier) Classify(_, _ string) (string, error) { return "", f.err }
+func (f failClosedClassifier) BeginUse() func()                     { return func() {} }
+
 // newClassifier is the production seam for tests. The classifier resolves
 // through the app's single llm_inferencer note (a singleton — one global LLM
 // provider configuration): when it binds the "rss_classify" usage
@@ -288,15 +297,26 @@ func (l llmClassifier) BeginUse() func() {
 // (the local LLM). The prompt is built from note bodies (the rss_prompt
 // note's body, the reader note's rules scope), so resolution goes through
 // the privacy guard: when the reader or prompt note is marked high_private,
-// a remote binding is downgraded to the local LLM for the call. On resolver
-// failure the config client is used so a broken inferencer note degrades
-// gracefully rather than blocking classification.
+// a remote resolution is downgraded to the local LLM for the call — or
+// refused when no local endpoint exists. On resolver failure the config
+// client is used ONLY when its endpoint is verified local
+// (llm.ClientEndpointIsRemote): a remote config endpoint must not silently
+// receive note content when the privacy check could not run. When no local
+// fallback exists the classifier fails closed (failClosedClassifier).
 var newClassifier = func(db *sql.DB, readerNoteID, promptNoteID int64) classifier {
 	client, _, err := llminferencer.ResolveChatForNotes(db, "rss_classify", readerNoteID, promptNoteID)
-	if err != nil || client == nil {
-		return llmClassifier{client: llminferencer.NewConfigChatClient(db, "rss_classify")}
+	if err == nil && client != nil {
+		return llmClassifier{client: client}
 	}
-	return llmClassifier{client: client}
+	// Guarded fallback: a verified-LOCAL config client stays inside the
+	// operator's trust zone even when the privacy check could not run.
+	if local := llminferencer.NewConfigChatClient(db, "rss_classify"); local != nil && !llm.ClientEndpointIsRemote(local) {
+		return llmClassifier{client: local}
+	}
+	if err == nil {
+		err = fmt.Errorf("rss: classify: no client resolved")
+	}
+	return failClosedClassifier{err: err}
 }
 
 // classifyUserMessage builds the user message for one article.
@@ -569,6 +589,13 @@ func classifyPendingItems(db *sql.DB, noteID int64, cfg Config) int {
 	scoring := classificationScoring(db, noteID)
 
 	cls := newClassifier(db, noteID, promptRef.NoteID)
+	if fc, ok := cls.(failClosedClassifier); ok {
+		// Fail closed: resolution failed and no verified-local fallback
+		// exists — skip the drain (items stay pending) with a logged
+		// warning rather than sending note content to a remote endpoint.
+		log.Printf("rss: classify: skipping reader %d: %v", noteID, fc.err)
+		return 0
+	}
 	release := cls.BeginUse()
 	defer release()
 

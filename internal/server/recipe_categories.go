@@ -42,6 +42,25 @@ func (s *Server) classifyRecipeIngredientsForNotes(noteIDs ...int64) {
 	}
 }
 
+// filterPrivateRecipeNotes returns the subset of noteIDs whose ingredient
+// text may be sent to the given client: high_private notes are dropped when
+// the endpoint is remote (their content must not egress). Local/LAN endpoints
+// keep the full list, matching the server privacy guard's semantics.
+func (s *Server) filterPrivateRecipeNotes(ctx context.Context, db *sql.DB, noteIDs []int64, client any) []int64 {
+	if !llm.ClientEndpointIsRemote(client) {
+		return noteIDs
+	}
+	kept := make([]int64, 0, len(noteIDs))
+	for _, id := range noteIDs {
+		if s.noteContentBlockedFromClient(ctx, db, id, client) {
+			log.Printf("recipe: skipping high_private note %d (remote endpoint)", id)
+			continue
+		}
+		kept = append(kept, id)
+	}
+	return kept
+}
+
 // classifyRecipeIngredientsTask is the job task for per-note recipe
 // ingredient classification (enqueued after recipe import actions).
 func (s *Server) classifyRecipeIngredientsTask(ctx context.Context, rt *jobs.RunContext) (string, error) {
@@ -58,13 +77,20 @@ func (s *Server) classifyRecipeIngredientsTask(ctx context.Context, rt *jobs.Run
 		return "", fmt.Errorf("classify_recipe_ingredients: no note_ids in payload")
 	}
 
+	// Privacy guard: a high_private recipe note's ingredient text is not
+	// sent to a remote endpoint.
+	noteIDs := s.filterPrivateRecipeNotes(ctx, rt.DB, p.NoteIDs, s.llm)
+	if len(noteIDs) == 0 {
+		return "Skipped recipe ingredient classification: all notes high_private and the endpoint is remote", nil
+	}
+
 	release := llm.BeginBackendUse(s.llm)
 	defer release()
-	if err := recipeplugin.CategorizeIngredientsForNotesWithWorkers(ctx, rt.DB, s.llm, p.NoteIDs, s.recipeCategoryWorkerCount()); err != nil {
+	if err := recipeplugin.CategorizeIngredientsForNotesWithWorkers(ctx, rt.DB, s.llm, noteIDs, s.recipeCategoryWorkerCount()); err != nil {
 		return "", fmt.Errorf("classify_recipe_ingredients: %w", err)
 	}
-	s.notifyNotesChanged("recipe_categories_updated", p.NoteIDs...)
-	return fmt.Sprintf("Classified ingredients for %d recipe notes", len(p.NoteIDs)), nil
+	s.notifyNotesChanged("recipe_categories_updated", noteIDs...)
+	return fmt.Sprintf("Classified ingredients for %d recipe notes", len(noteIDs)), nil
 }
 
 func (s *Server) maybePostProcessRecipeAction(noteType string, actionID string, noteID int64, result any) {
@@ -113,6 +139,10 @@ func (s *Server) classifyAllRecipeIngredients(ctx context.Context, dbConn *sql.D
 	if err := rows.Err(); err != nil {
 		return 0, 0, err
 	}
+
+	// Privacy guard: high_private recipe notes are excluded from the
+	// classification batch when the endpoint is remote.
+	noteIDs = s.filterPrivateRecipeNotes(ctx, dbConn, noteIDs, s.llm)
 
 	var ingredientCount int
 	if err := dbConn.QueryRowContext(ctx, `

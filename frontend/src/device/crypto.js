@@ -3,15 +3,27 @@
 // ECDH P-256 key agreement + AES-GCM-256 payload encryption. P-256 is used
 // because crypto.subtle X25519 support is not universal across browsers;
 // P-256 is supported everywhere. All exports are pure functions over the
-// WebCrypto API — no DOM, no localStorage — so this module runs under the
-// node jest environment as-is.
+// WebCrypto API — no DOM, no localStorage, no IndexedDB — so this module
+// runs under the node jest environment as-is.
+//
+// Private-key arguments accept EITHER a JWK object OR a CryptoKey (the
+// store keeps the device private key as non-extractable CryptoKeys in
+// IndexedDB — L-14/L-11 — and passes those here directly).
 
 const ECDH_PARAMS = { name: "ECDH", namedCurve: "P-256" };
 const ECDSA_PARAMS = { name: "ECDSA", namedCurve: "P-256" };
 const AES_PARAMS = { name: "AES-GCM", length: 256 };
 const IV_BYTES = 12;
 
-/** Generate a fresh ECDH P-256 keypair, exported as JWK objects. */
+/**
+ * Generate a fresh ECDH P-256 keypair, exported as JWK objects.
+ *
+ * The private JWK this returns is EXTRACTABLE key material: it must exist
+ * only transiently in memory (test peers, or the moment of identity
+ * creation inside store.js, which immediately re-imports it as
+ * non-extractable CryptoKeys via importDevicePrivateKeys). It must never be
+ * persisted — that is what IndexedDB storage in store.js is for.
+ */
 export async function generateDeviceKeyPair() {
     const pair = await crypto.subtle.generateKey(ECDH_PARAMS, true, ["deriveKey"]);
     const [publicKeyJwk, privateKeyJwk] = await Promise.all([
@@ -21,20 +33,67 @@ export async function generateDeviceKeyPair() {
     return { publicKeyJwk, privateKeyJwk };
 }
 
+// A JWK is a plain object with a string kty member; a CryptoKey is not.
+// Private-key parameters throughout this module accept either form so the
+// store can hand over the non-extractable CryptoKeys it keeps in IndexedDB.
+function isJwk(key) {
+    return !!key && typeof key === "object" && typeof key.kty === "string";
+}
+
+// WebCrypto exports JWKs with a key_ops member derived from the generating
+// algorithm (e.g. ["deriveKey"] for ECDH keys). Importing that same key
+// material under a second algorithm (ECDSA) with different usages fails the
+// key_ops check, so the member is stripped — the key material itself is
+// algorithm-neutral.
+function withoutKeyOps(jwk) {
+    const { key_ops: _key_ops, ...clean } = jwk;
+    return clean;
+}
+
+/** Private key as an ECDH CryptoKey (imported from JWK when needed). */
+async function asEcdhPrivateKey(key) {
+    if (!isJwk(key)) {
+        return key; // already a CryptoKey (e.g. non-extractable, from IndexedDB)
+    }
+    return crypto.subtle.importKey("jwk", withoutKeyOps(key), ECDH_PARAMS, false, [
+        "deriveKey",
+    ]);
+}
+
+/** Private key as an ECDSA CryptoKey (imported from JWK when needed). */
+async function asEcdsaPrivateKey(key) {
+    if (!isJwk(key)) {
+        return key; // already a CryptoKey (e.g. non-extractable, from IndexedDB)
+    }
+    return crypto.subtle.importKey("jwk", withoutKeyOps(key), ECDSA_PARAMS, false, [
+        "sign",
+    ]);
+}
+
 /**
- * Derive the shared AES-GCM-256 session key from one device's private key and
- * the other's public key. ECDH is commutative, so both sides of a pairing
- * derive the same key: deriveSessionKey(A_priv, B_pub) ===
- * deriveSessionKey(B_priv, A_pub).
+ * Import JWK private key material as TWO non-extractable CryptoKeys: one
+ * ECDH (deriveKey) and one ECDSA (sign). A CryptoKey is bound to a single
+ * algorithm, and the device key serves both key agreement and identity
+ * signatures, so both imports are needed. The resulting keys cannot be
+ * exported back to JWK — this is the form store.js persists in IndexedDB.
  */
-export async function deriveSessionKey(privateKeyJwk, publicKeyJwk) {
-    const priv = await crypto.subtle.importKey(
-        "jwk",
-        privateKeyJwk,
-        ECDH_PARAMS,
-        false,
-        ["deriveKey"],
-    );
+export async function importDevicePrivateKeys(privateKeyJwk) {
+    const clean = withoutKeyOps(privateKeyJwk);
+    const [ecdh, ecdsa] = await Promise.all([
+        crypto.subtle.importKey("jwk", clean, ECDH_PARAMS, false, ["deriveKey"]),
+        crypto.subtle.importKey("jwk", clean, ECDSA_PARAMS, false, ["sign"]),
+    ]);
+    return { ecdh, ecdsa };
+}
+
+/**
+ * Derive the shared AES-GCM-256 session key from one device's private key
+ * (JWK or CryptoKey) and the other's public key JWK. ECDH is commutative,
+ * so both sides of a pairing derive the same key:
+ * deriveSessionKey(A_priv, B_pub) === deriveSessionKey(B_priv, A_pub).
+ */
+export async function deriveSessionKey(privateKey, publicKeyJwk) {
+    const priv = await asEcdhPrivateKey(privateKey);
     const pub = await crypto.subtle.importKey(
         "jwk",
         publicKeyJwk,
@@ -51,11 +110,41 @@ export async function deriveSessionKey(privateKeyJwk, publicKeyJwk) {
     );
 }
 
-/** Stable per-device routing id: SHA-256 over the public JWK, hex-encoded. */
+/**
+ * RFC 7638 canonical form of a P-256 public JWK: ONLY the required members
+ * {crv, kty, x, y}, with lexicographically sorted member names and no
+ * whitespace. crv < kty < x < y is already lexicographic order, so the
+ * object literal below serializes to exactly the canonical string.
+ *
+ * Aliased serializations of the same key (extra members like ext/key_ops/
+ * alg, different member order, different whitespace) all reduce to these
+ * same bytes — which is what makes the fingerprint canonical over the key
+ * material rather than over one particular JSON serialization.
+ */
+export function canonicalJwkString(publicKeyJwk) {
+    return JSON.stringify({
+        crv: publicKeyJwk.crv,
+        kty: publicKeyJwk.kty,
+        x: publicKeyJwk.x,
+        y: publicKeyJwk.y,
+    });
+}
+
+/**
+ * Stable per-device routing id: SHA-256 over the RFC 7638 canonical
+ * public-JWK bytes (JWK thumbprint), hex-encoded. Any serialization of the
+ * same key yields the same id.
+ *
+ * NOTE: this differs from the legacy SHA-256 over JSON.stringify(jwk), so
+ * device ids change across the upgrade and existing pairings must be
+ * re-established. signDeviceHello sends the same canonical bytes as
+ * public_key_jwk, which keeps the server's raw-bytes fingerprint check
+ * (it hashes the exact string the client sends) consistent with this id.
+ */
 export async function fingerprint(publicKeyJwk) {
     const digest = await crypto.subtle.digest(
         "SHA-256",
-        new TextEncoder().encode(JSON.stringify(publicKeyJwk)),
+        new TextEncoder().encode(canonicalJwkString(publicKeyJwk)),
     );
     return [...new Uint8Array(digest)]
         .map((b) => b.toString(16).padStart(2, "0"))
@@ -129,32 +218,17 @@ function pairingCanonicalBytes(payload) {
     );
 }
 
-// WebCrypto exports JWKs with a key_ops member derived from the generating
-// algorithm (e.g. ["deriveKey"] for ECDH keys). Importing that same key
-// material under a second algorithm (ECDSA) with different usages fails the
-// key_ops check, so the member is stripped — the key material itself is
-// algorithm-neutral.
-function withoutKeyOps(jwk) {
-    const { key_ops: _key_ops, ...clean } = jwk;
-    return clean;
-}
-
 /**
  * ECDSA-SHA-256 signature over a pairing payload, using this device's P-256
- * private key. The same key material serves ECDH (key agreement) and ECDSA
- * (identity) via separate algorithm imports; the pairing messages themselves
- * are not secret, but the signature proves the sender holds the private key
- * matching the advertised public key — the trust anchor of the confirmation
- * flow (an attacker who claims a device id cannot impersonate it).
+ * private key (JWK or CryptoKey). The same key material serves ECDH (key
+ * agreement) and ECDSA (identity) via separate algorithm imports; the
+ * pairing messages themselves are not secret, but the signature proves the
+ * sender holds the private key matching the advertised public key — the
+ * trust anchor of the confirmation flow (an attacker who claims a device id
+ * cannot impersonate it).
  */
-export async function signPayload(privateKeyJwk, payload) {
-    const key = await crypto.subtle.importKey(
-        "jwk",
-        withoutKeyOps(privateKeyJwk),
-        ECDSA_PARAMS,
-        false,
-        ["sign"],
-    );
+export async function signPayload(privateKey, payload) {
+    const key = await asEcdsaPrivateKey(privateKey);
     const sig = await crypto.subtle.sign(
         { name: "ECDSA", hash: "SHA-256" },
         key,
@@ -173,24 +247,20 @@ export async function signPayload(privateKeyJwk, payload) {
  *
  * @returns {{ publicKeyJwk: string, signature: string }} — publicKeyJwk is
  * the exact JSON string whose SHA-256 fingerprint is the device id (the
- * server hashes these same bytes), signature is base64(r||s).
+ * server hashes these same bytes): the RFC 7638 canonical serialization
+ * from canonicalJwkString, identical to what fingerprint() hashes.
+ * signature is base64(r||s).
  */
-export async function signDeviceHello(privateKeyJwk, publicKeyJwk, deviceId, nonce) {
+export async function signDeviceHello(privateKey, publicKeyJwk, deviceId, nonce) {
     const payload = `mentis-device-hello-v1|${deviceId}|${nonce}`;
-    const key = await crypto.subtle.importKey(
-        "jwk",
-        withoutKeyOps(privateKeyJwk),
-        ECDSA_PARAMS,
-        false,
-        ["sign"],
-    );
+    const key = await asEcdsaPrivateKey(privateKey);
     const sig = await crypto.subtle.sign(
         { name: "ECDSA", hash: "SHA-256" },
         key,
         new TextEncoder().encode(payload),
     );
     return {
-        publicKeyJwk: JSON.stringify(publicKeyJwk),
+        publicKeyJwk: canonicalJwkString(publicKeyJwk),
         signature: bufToB64(new Uint8Array(sig)),
     };
 }

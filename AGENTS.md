@@ -74,6 +74,9 @@ The server populates `plugin.config` and `plugin.view` on note detail responses 
 - `GET /note-types` — catalog of all available note types (includes synthetic `standard` type)
 - `GET /notes/:id` — note detail with `plugin.config` and `plugin.view`
 - Note create/update validate `type` against the plugin registry (+ synthetic `standard`) and map a non-existent `parent_id` to 400, not 500 (§3.24); tag names are capped at 100 runes in `tags.NormalizeName` (M-13), the choke point for manual, auto-tag, and MCP writes; search queries are capped (500 runes / 24 FTS terms / 500 candidates per FTS scan, M-12)
+- `PUT /notes/:id` uses presence semantics: an omitted field preserves its current value, an explicit `null` clears it (`parent_id` detaches, `tags` clears, blank `title` → "Untitled", blank `type` → "standard"); a body revision is appended only when the body is present AND changed (audit: partial sends used to silently detach notes). The note history endpoint returns at most 200 revisions (`?limit=` bounded by that cap) and flags truncation via the `X-Note-History-Truncated: true` response header
+- `POST /account/password` (session-authenticated) rotates the admin password: `{current_password, new_password}` (min 12 chars), deletes all other sessions and closes their websockets
+- Plugin action dispatch enforces the manifest: an `actionID` not declared in the plugin's `Manifest().Actions` is refused with 404 before reaching the handler (audit: the manifest was advisory)
 - `POST /notes/:id/privacy` — toggle the `high_private` flag (remote LLM providers never read the note)
 - `GET /notes/:id/related` — semantic neighbor notes (vector search, excludes self/ancestors/children)
 - `POST /notes/chat` — archive chat (RAG): answers questions over your notes, NDJSON stream (see "Archive Chat & Related Notes")
@@ -161,8 +164,10 @@ is the complete requirements document for it. The client side lives in
 
 - Enable with `[mcp] proxy_url = "wss://host/tunnel"` (empty = off). Requires
   `[mcp] disabled = false`. Tunnel auth token: the `MCP_TUNNEL_TOKEN` env var
-  if set, otherwise a 32-byte random token is generated once, printed on
-  startup, and persisted in the DB (`secrets` table, key `mcp_tunnel_token`).
+  if set, otherwise a 32-byte random token is generated once and persisted
+  in the DB (`secrets` table, key `mcp_tunnel_token`). It is NOT printed by
+  default (audit L-18: stdout persists in journald/log shippers); set
+  `MENTIS_PRINT_TUNNEL_TOKEN=1` to print it once on first boot.
   `MCP_TOKEN` is never used for the tunnel — the proxy must not hold a valid
   app credential.
 - The client dials out once and keeps the WebSocket (subprotocol
@@ -513,7 +518,14 @@ Three intertwined features built on the chunked vector index
     fresh, non-private note). The proxy tunnel runs the same `handleMCP`
     handler, so relayed requests are covered identically.
 - Local paths (embeddings, search, related notes, backups) are
-  unaffected: the flag only guards outbound remote inference.
+  unaffected: the flag only guards outbound remote inference. It also does
+  not guard owner-local paths: MentisEterna is single-admin, every
+  authenticated HTTP session belongs to the owner, so owner-invoked local
+  actions (e.g. the print plugin printing any target note — including
+  high_private — to the local USB printer, or returning the preview when
+  no printer is attached) are intended behavior and must not be refused.
+  Plugin actions are not exposed over MCP (the MCP bridge refuses
+  high_private notes and non-task actions).
 - Plugintest's notes-table schema carries the column; tests that create
   notes tables manually must include it.
 
@@ -951,7 +963,8 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
   shows depends on when its getTypeOptions() snapshot ran. Assert either
   (see the hierarchy regression case).
 - **The teleport modal must be open to receive**: chunks completing
-  while the receiving modal is closed are dropped by design; the offline
+  while the receiving modal is closed land in the module-level inbox and
+  are delivered when the modal opens (audit M-9 fix); the offline
   queue test therefore asserts the server-side queue draining
   (`GET /devices` queued counts), not an inbox item after a cold boot.
 - **Chromium does not flip `video.ended` when a MediaStream's tracks
@@ -1273,7 +1286,11 @@ refreshes, backups, media sweeps, plugin cron jobs) runs on the job system in
   clears lost claims, cron ticks that never pile up behind a slow run, context
   cancellation (user cancel / timeout / shutdown) into every task, exactly-once
   terminal transitions (guarded status writes in one transaction with the
-  stats bump).
+  stats bump). Graceful shutdown REQUEUES interrupted runs (back to
+  `planned`, claim cleared) instead of cancelling them, so one-shot runs
+  (vss_index/OCR/STT/auto-tags) survive a restart; only user-initiated
+  cancel finalizes as `cancelled` (audit: graceful shutdown used to drop
+  in-flight runs forever).
 - **Task contract**: `func(ctx context.Context, rt *jobs.RunContext)
   (string, error)` — rt carries DB, RunID, Payload, and a throttled
   `Progress(done, total, message)` reporter; notetype.CronJob (mirrored in
@@ -1303,7 +1320,10 @@ Key sections (see `config.default.toml` for all fields):
 | Section / field | Former env var | Purpose |
 |---|---|---|
 | `[database] path` | `DB_PATH` | SQLite database path |
-| `[database] vec_ext_path` | `VEC_EXT_PATH` | Directory containing `vec0.so` (auto-detected) |
+| `[database] vec_ext_path` | `VEC_EXT_PATH` | Directory containing `vec0.so` (auto-detected: CWD `lib/`, then executable-dir `lib/`) |
+| `[database] vec_ext_allow_unpinned` | `MENTIS_DB_VEC_EXT_ALLOW_UNPINNED` | Opt out of the pinned-sha256 verification of `vec0.so` (default false = refuse mismatches) |
+| `[server] trusted_proxies` | `MENTIS_TRUSTED_PROXIES` | Reverse proxies (IPs/CIDRs) allowed to speak for clients via `X-Forwarded-For` for throttle keying (empty = ignore the header) |
+| `[backup] accept_legacy_v1` | `MENTIS_BACKUP_ACCEPT_LEGACY_V1` | Restore legacy MEB1 v1 backup objects (default true, with a loud warning; false refuses v1 entirely) |
 | `[server] addr` | `ADDR` | HTTP listen address |
 | `[server] public_base_url` | `PUBLIC_BASE_URL` | Public origin for cookie/CSRF/WebAuthn |
 | `[server] max_upload_bytes` / `max_inline_upload_bytes` / `max_json_body_bytes` | `MAX_*` | Request/body size limits |
@@ -1343,7 +1363,16 @@ S3 endpoint definitions moved to `[media] endpoints` (keys stay env).
 
 **Vector extension loading**: `db.Open()` loads the `sqlite-vec` loadable
 extension (`vec0`) when available and gracefully falls back to standard
-SQLite otherwise. Tests that require vector search auto-skip with
+SQLite otherwise. Discovery is restricted to the configured `vec_ext_path`,
+the working directory's `lib/` subdir, and the executable's directory
+`lib/` subdir (test binaries also find the module root's `lib/` via
+go.mod) — the pre-hardening walk up to the filesystem root was removed
+(audit: a writable ancestor could choose the native binary). Every load is
+verified against the pinned sha256 (`pinnedVec0SHA256` in
+`internal/db/db.go`, same digest CI checks); a mismatch refuses the load
+unless `[database] vec_ext_allow_unpinned = true` /
+`MENTIS_DB_VEC_EXT_ALLOW_UNPINNED=1`. When updating `lib/vec0.so`, update
+the constant and the CI pin together. Tests that require vector search auto-skip with
 `t.Skip(...)` when the extension is unavailable — this is intentional,
 not a bug. `lib/vec0.so` is **committed to the repo** (sqlite-vec,
 MIT OR Apache-2.0, attribution in `lib/vec0.LICENSE`), so fresh clones
@@ -1465,12 +1494,20 @@ internal/server/live_device_queue_test.go — offline queue, at-least-once
                                      pairing live-only, /devices, restart
 frontend/src/device/crypto.js      — WebCrypto primitives (ECDH P-256, AES-GCM-256,
                                      fingerprint, ECDSA sign/verify for pairing)
-frontend/src/device/store.js       — persisted device identity + peers (localStorage)
+frontend/src/device/store.js       — persisted device identity (IndexedDB,
+                                     non-extractable CryptoKeys; legacy
+                                     localStorage JWK migrated on first run)
+                                     + peers (localStorage, public data only)
 frontend/src/device/pairing.js     — share payloads (paste code / QR via `qrcode` + `jsqr`)
 frontend/src/device/teleport.js    — pairing handshake state + the "DataChannel":
                                      chunked encrypted send/receive; per-chunk
                                      device.status correlation, queue acks,
-                                     completed-transfer dedup
+                                     completed-transfer dedup; module-level
+                                     inbox (completed transfers are stored
+                                     there and acked only after storage, so
+                                     items sent while the teleport modal is
+                                     closed are delivered when it opens —
+                                     audit M-9)
 frontend/src/components/PairRequestModal.vue — global confirmation prompt
 frontend/src/components/DeviceTeleportModal.vue — global teleport UI (paired
                                      devices with online/queued badges, send to
@@ -1494,9 +1531,16 @@ frontend/src/liveEvents.js         — the live event bus: announces
 
 Design notes:
 
-- The browser is the device: `localStorage` holds one ECDH keypair
-  (`mentis.device.key`), shared across tabs; last connection wins in the server
-  registry. Teleport targets the browser, not the tab.
+- The browser is the device: one ECDH keypair per browser profile, shared
+  across tabs; last connection wins in the server registry. Since the
+  device-key hardening (audit L-14/L-11) the private keys live in IndexedDB
+  as non-extractable `CryptoKey`s (`mentis-device-identity` DB); a legacy
+  extractable JWK in localStorage (`mentis.device.key`) is migrated
+  (imported non-extractable, then removed) on first run. Only public data
+  (peer list, display name) stays in localStorage. The device id is the
+  RFC 7638 JWK thumbprint (SHA-256 over the canonical {crv,kty,x,y} JSON) —
+  note this changed all existing device ids, so pre-hardening pairings must
+  be re-created. Teleport targets the browser, not the tab.
 - The same P-256 key material serves ECDH (key agreement) and ECDSA (pairing
   identity) via separate algorithm imports; `key_ops` is stripped from JWKs
   before the ECDSA import, which WebCrypto rejects otherwise.
@@ -1519,12 +1563,14 @@ Design notes:
   opened by clicking the app title (NotesView sidebar); pairing lives in
   Options → Devices &amp; Teleport. The modal re-announces `device.hello` on
   open (presence sync + queue drain) and registers the incoming/progress
-  handlers only while open — items sent while it is closed are dropped (as
-  before). Pairing confirmations are global (modal lives in App.vue).
+  handlers only while open — items sent while it is closed are stored in
+  teleport.js's module-level inbox and shown when the modal opens (audit
+  M-9 fix; the queue row is acked only after the item is safely stored).
+  Pairing confirmations are global (modal lives in App.vue).
 
 ## Encrypted Backups
 
-AES-256-GCM encrypted database backups to S3, with automated retention (max 3/day for 7d, 1/week for 3m, 1/month for 5y). New objects use the streaming `MEB1` version 2 format: bounded-memory chunks plus an authenticated final chunk-count marker that rejects strict-prefix truncation and trailing data. Single-chunk version 1 streams and legacy one-shot objects (≤512 MiB) remain restorable; multi-chunk v1 streams are refused (no final marker ⇒ truncation undetectable) and ambiguous header-only v1 payloads are rejected. Restore runs SQLite `PRAGMA integrity_check` plus a semantic gate before atomic installation: all triggers/views are dropped (migrations rebuild them at next boot), `sessions`/`webauthn_credentials`/`secrets`/`note_outbox`/`upload_sessions` are wiped, and non-terminal `job_runs` rows are deleted — a restore is data-only. Media uploads happen only after the gate passes. Full documentation: [`docs/Backups.md`](docs/Backups.md).
+AES-256-GCM encrypted database backups to S3, with automated retention (max 3/day for 7d, 1/week for 3m, 1/month for 5y). New objects use the streaming `MEB1` version 2 format: bounded-memory chunks plus an authenticated final chunk-count marker that rejects strict-prefix truncation and trailing data. Single-chunk version 1 streams and legacy one-shot objects (≤512 MiB) remain restorable **with a loud warning** (v1 truncation at a chunk boundary is undetectable); multi-chunk v1 streams are refused and ambiguous header-only v1 payloads are rejected. `[backup] accept_legacy_v1 = false` (or `MENTIS_BACKUP_ACCEPT_LEGACY_V1=0`) refuses v1 entirely. The restore CLI additionally verifies object identity: the timestamp embedded in the requested key must match the bundle's `created_at` (±1 h), so a malicious endpoint cannot silently substitute an older object (audit M-10 detection half; full AAD key-binding needs a v3 format). Restore runs SQLite `PRAGMA integrity_check` plus a semantic gate before atomic installation: all triggers/views are dropped (migrations rebuild them at next boot), `sessions`/`webauthn_credentials`/`secrets`/`note_outbox`/`upload_sessions`/`auth`/`device_queue`/`device_registry` are wiped, and non-terminal `job_runs` rows are deleted — a restore is data-only (wiping `auth` means the next boot requires `MENTIS_INITIAL_PASSWORD`). Media uploads happen only after the gate passes. Full documentation: [`docs/Backups.md`](docs/Backups.md).
 
 Key files:
 

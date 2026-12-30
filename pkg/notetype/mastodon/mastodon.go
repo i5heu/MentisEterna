@@ -218,9 +218,8 @@ func (p *Plugin) Manifest() notetype.Manifest {
 					"type": "object",
 					"properties": {
 						"instance": {"type": "string"},
-						"redirect_base": {"type": "string"}
-					},
-					"required": ["redirect_base"]
+						"redirect_base": {"type": "string", "description": "Ignored: the redirect base is derived from [server] public_base_url only (audit L-9). Set public_base_url before connecting."}
+					}
 				}`),
 				Dangerous:       false,
 				RefreshStrategy: "none",

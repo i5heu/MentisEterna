@@ -1,11 +1,14 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	stdpath "path"
 	"strings"
@@ -109,29 +112,29 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	usernameKey := throttleKeyUsername(strings.ToLower(in.Username))
-	ipKey := throttleKeyIP(clientIPFromRequest(r))
-	if wait, allowed := s.loginThrottle.allow(usernameKey, ipKey); !allowed {
+	ipKey := throttleKeyIP(s.clientIP(r))
+	// Auth #3 residual: the block check and the password-verification slot
+	// reservation are one atomic step (allowReserve), so a concurrent burst
+	// cannot pass the check more times than there are argon2 slots. The slot
+	// is released by recordFailure/recordSuccess or an explicit releaseSlot
+	// on the error path.
+	wait, allowResult := s.loginThrottle.allowReserve(usernameKey, ipKey)
+	switch allowResult {
+	case loginAllowBlocked:
 		w.Header().Set("Retry-After", formatRetryAfter(wait))
+		http.Error(w, "invalid credentials", http.StatusTooManyRequests)
+		return
+	case loginAllowNoSlot:
+		// Bound concurrent argon2id verifications (64 MiB each): excess
+		// attempts are answered 429 before any KDF work runs.
+		w.Header().Set("Retry-After", "1")
 		http.Error(w, "invalid credentials", http.StatusTooManyRequests)
 		return
 	}
 
-	// Bound concurrent argon2id verifications: each costs 64 MiB, so an
-	// unauthenticated concurrent burst must not multiply that without limit.
-	// (Nil semaphore = directly-constructed test server: no bound.)
-	if s.pwVerifySem != nil {
-		select {
-		case s.pwVerifySem <- struct{}{}:
-			defer func() { <-s.pwVerifySem }()
-		default:
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "invalid credentials", http.StatusTooManyRequests)
-			return
-		}
-	}
-
 	ok, err := s.db.CheckPassword(in.Username, in.Password)
 	if err != nil {
+		s.loginThrottle.releaseSlot()
 		writeErr(w, err)
 		return
 	}
@@ -158,11 +161,22 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
-	if token := sessionTokenFromRequest(r); token != "" {
+	token := sessionTokenFromRequest(r)
+	username := ""
+	if token != "" {
+		// Resolve the owner BEFORE deleting the row: revoking a session must
+		// terminate its open websockets too (L10), and the hub keys
+		// connections by username.
+		if name, err := s.db.ValidateSession(token); err == nil {
+			username = name
+		}
 		if err := s.db.DeleteSession(token); err != nil && !errors.Is(err, db.ErrNotFound) {
 			writeErr(w, err)
 			return
 		}
+	}
+	if username != "" && s.liveHub != nil {
+		s.liveHub.CloseUser(username)
 	}
 	s.clearAuthCookie(w)
 	w.WriteHeader(http.StatusNoContent)
@@ -208,6 +222,7 @@ func isAPIPath(p string) bool {
 		strings.HasPrefix(p, "/webauthn/") || strings.HasPrefix(p, "/file/") ||
 		p == "/files" || strings.HasPrefix(p, "/files/") ||
 		strings.HasPrefix(p, "/system/") || strings.HasPrefix(p, "/backup/") || strings.HasPrefix(p, "/maintenance/") ||
+		strings.HasPrefix(p, "/account/") ||
 		p == "/tags" || strings.HasPrefix(p, "/tags?")
 }
 
@@ -278,4 +293,129 @@ func clientIPFromRequest(r *http.Request) string {
 		return host
 	}
 	return strings.TrimSpace(r.RemoteAddr)
+}
+
+// clientIP returns the effective client IP for throttling. When the immediate
+// peer is a trusted proxy (cfg.TrustedProxies, fix 15 / there 3.2), the
+// X-Forwarded-For chain is honored: walking from the right (the side the
+// trusted proxy appended to), the first entry that is not itself a trusted
+// proxy is the client — entries further left are client-supplied and
+// spoofable, so they are never trusted. Without trusted proxies configured,
+// or when the peer is not one, this is exactly clientIPFromRequest.
+func (s *Server) clientIP(r *http.Request) string {
+	remote := clientIPFromRequest(r)
+	if s == nil || len(s.cfg.TrustedProxies) == 0 {
+		return remote
+	}
+	remoteAddr, err := netip.ParseAddr(strings.Trim(remote, "[]"))
+	if err != nil || !s.isTrustedProxy(remoteAddr) {
+		return remote
+	}
+	xff := r.Header.Get("X-Forwarded-For")
+	if strings.TrimSpace(xff) == "" {
+		return remote
+	}
+	entries := strings.Split(xff, ",")
+	for i := len(entries) - 1; i >= 0; i-- {
+		candidate := strings.TrimSpace(entries[i])
+		addr, err := netip.ParseAddr(strings.Trim(candidate, "[]"))
+		if err != nil {
+			// Unparseable entry: fail closed to the immediate peer rather
+			// than letting a client-controlled string become a rotatable
+			// throttle key.
+			return remote
+		}
+		if !s.isTrustedProxy(addr) {
+			return candidate
+		}
+	}
+	// Every entry is a trusted proxy: the left-most is the original client.
+	return strings.TrimSpace(entries[0])
+}
+
+// isTrustedProxy reports whether addr matches one of the configured trusted
+// proxy prefixes.
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	for _, p := range s.cfg.TrustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionTokenHash mirrors internal/db's unexported hashSessionToken
+// (SHA-256, hex-encoded; L-4): the sessions table stores digests only, so
+// server-side session maintenance must hash tokens the same way.
+func sessionTokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// minPasswordLen is the minimum accepted password length, matching the
+// MENTIS_INITIAL_PASSWORD boot requirement.
+const minPasswordLen = 12
+
+// handleAccountPassword rotates the account password (there 3.15 residual:
+// no rotation path existed). Session-authenticated and origin-checked like
+// other mutations (the route is registered behind requireAuth, and cookie
+// mutations go through validateTrustedOrigin). It verifies the current
+// password, enforces the minimum length, rehashes with the current argon2
+// parameters, deletes every other session (the current one survives), and
+// closes the other sessions' open websockets.
+func (s *Server) handleAccountPassword(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	username, token, err := s.sessionUsername(r)
+	if errors.Is(err, db.ErrNotFound) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if !s.decodeJSONBody(w, r, &in) {
+		return
+	}
+	if in.CurrentPassword == "" || in.NewPassword == "" {
+		http.Error(w, "current_password and new_password required", http.StatusBadRequest)
+		return
+	}
+	if len(in.NewPassword) < minPasswordLen {
+		http.Error(w, "new_password must be at least 12 characters", http.StatusBadRequest)
+		return
+	}
+	ok, err := s.db.CheckPassword(username, in.CurrentPassword)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !ok {
+		http.Error(w, "current password is incorrect", http.StatusUnauthorized)
+		return
+	}
+	// Single-account invariant (L-22): the only auth row is 'admin', and
+	// SetAdminPassword is the exported rehash path — it hashes with the
+	// current argon2 parameters.
+	if err := s.db.SetAdminPassword(in.NewPassword); err != nil {
+		writeErr(w, fmt.Errorf("rotate password: %w", err))
+		return
+	}
+	// Delete every other session; the current one survives the rotation.
+	if _, err := s.db.Exec(`DELETE FROM sessions WHERE username = ? AND token != ?`, username, sessionTokenHash(token)); err != nil {
+		writeErr(w, fmt.Errorf("rotate password: delete other sessions: %w", err))
+		return
+	}
+	// The deleted sessions may still hold open websockets; close them now
+	// (the hub janitor would also catch them on its next revalidation tick).
+	if s.liveHub != nil {
+		s.liveHub.CloseOtherUserSessions(username, token)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rotated": true})
 }

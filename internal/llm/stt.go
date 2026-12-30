@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -15,6 +16,25 @@ import (
 // This allows mocking in tests without requiring a running LocalAI instance.
 type STTer interface {
 	RunSTT(audioData []byte, filename string) (string, error)
+}
+
+// ContextSTTer is implemented by STT clients whose transcription honors a
+// context (the production *STTClient does). RunSTTWithContext prefers it so a
+// canceled run aborts the in-flight HTTP request; plain STTer mocks fall back
+// to the pre-context method.
+type ContextSTTer interface {
+	RunSTTContext(ctx context.Context, audioData []byte, filename string) (string, error)
+}
+
+// RunSTTWithContext transcribes audioData honoring ctx when the client
+// supports it (see ContextSTTer), falling back to the plain STTer method
+// otherwise. Callers that hold a context (job runs) should use this instead
+// of calling STTer.RunSTT directly.
+func RunSTTWithContext(ctx context.Context, c STTer, audioData []byte, filename string) (string, error) {
+	if cc, ok := c.(ContextSTTer); ok {
+		return cc.RunSTTContext(ctx, audioData, filename)
+	}
+	return c.RunSTT(audioData, filename)
 }
 
 // STTClient communicates with an OpenAI-compatible /v1/audio/transcriptions
@@ -66,7 +86,18 @@ func SafeAudioExt(filename, fallback string) string {
 
 // RunSTT sends audio bytes to the LocalAI /v1/audio/transcriptions endpoint
 // as a multipart form upload and returns the transcribed text.
+// It is the pre-context compatibility wrapper; callers that hold a context
+// should use RunSTTContext (or RunSTTWithContext) so a canceled run aborts
+// the in-flight request.
 func (c *STTClient) RunSTT(audioData []byte, filename string) (string, error) {
+	return c.RunSTTContext(context.Background(), audioData, filename)
+}
+
+// RunSTTContext is the context-aware variant of RunSTT: the request is built
+// with http.NewRequestWithContext, so canceling ctx aborts the in-flight
+// transcription (the throttled transport honors req.Context() for cooldown
+// waits, concurrency-slot waits, and retries).
+func (c *STTClient) RunSTTContext(ctx context.Context, audioData []byte, filename string) (string, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 
@@ -90,7 +121,7 @@ func (c *STTClient) RunSTT(audioData []byte, filename string) (string, error) {
 	}
 
 	url := OpenAIEndpoint(c.BaseURL, "audio/transcriptions")
-	req, err := http.NewRequest(http.MethodPost, url, &buf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &buf)
 	if err != nil {
 		return "", fmt.Errorf("create STT request: %w", err)
 	}

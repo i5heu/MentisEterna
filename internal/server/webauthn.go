@@ -297,7 +297,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if s.webauthnBeginLim != nil && !s.webauthnBeginLim.allow(clientIPFromRequest(r)) {
+	if s.webauthnBeginLim != nil && !s.webauthnBeginLim.allow(s.clientIP(r)) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return

@@ -14,6 +14,7 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +59,10 @@ const (
 	// (replay_request) instead of falling back to a blind full refetch.
 	eventLogMaxEvents = 4096
 	eventLogMaxBytes  = 8 << 20
+
+	// liveJanitorInterval is the hub janitor's tick: queue sweeping plus
+	// session revalidation of open websockets (L10).
+	liveJanitorInterval = 30 * time.Second
 )
 
 type liveUploadResolution struct {
@@ -130,6 +135,14 @@ type liveHub struct {
 	devices  map[string]*liveClient
 	upgrader websocket.Upgrader
 
+	// validateSession re-checks a connection's session token against the
+	// sessions table (L10). Wired once at server construction; nil disables
+	// the janitor's session revalidation (directly-constructed test hubs).
+	validateSession func(token string) error
+	// janitorInterval is the session-revalidation / queue-sweep tick.
+	// Tests may shorten it; production uses liveJanitorInterval.
+	janitorInterval time.Duration
+
 	// testDisableDeviceHelloPoP bypasses device.hello proof-of-possession
 	// verification (M-5/M-6). Unexported and only settable from in-package
 	// tests — never from config, env, or production code paths. Existing
@@ -172,6 +185,10 @@ type liveClient struct {
 	stop     chan struct{}
 	username string
 	deviceID string
+	// sessionToken is the raw session token this connection authenticated
+	// with; the janitor re-validates it periodically so revocation
+	// (logout, password rotation, expiry) terminates the socket (L10).
+	sessionToken string
 	// helloNonce is the per-connection challenge for device.hello
 	// proof-of-possession (M-5/M-6). Generated once at upgrade time and
 	// sent in live.ready; the client must sign it with the private key
@@ -183,6 +200,12 @@ type liveClient struct {
 	// only touched by this connection's read loop, so no lock is needed.
 	ephemeralTokens float64
 	ephemeralLast   time.Time
+
+	// helloTokens/helloLast are the token bucket rate-limiting device.hello
+	// frames per connection (device-frontend #17 residual: bound
+	// presence-flood force-disconnects). Read-loop only, no lock needed.
+	helloTokens float64
+	helloLast   time.Time
 
 	// queueWatermark is the highest queue id handed to this connection
 	// (guarded by the per-device drain lock): rows at or below it were
@@ -199,6 +222,8 @@ func newLiveHub() *liveHub {
 		drainLocks:   make(map[string]*sync.Mutex),
 		logMaxEvents: eventLogMaxEvents,
 		logMaxBytes:  eventLogMaxBytes,
+		// janitorInterval defaults to liveJanitorInterval; tests may shorten it.
+		janitorInterval: liveJanitorInterval,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 4096,
@@ -280,36 +305,136 @@ func (h *liveHub) replayTo(c *liveClient, afterSeq int64) bool {
 	return true
 }
 
-// startJanitor periodically sweeps expired queue rows until ctx is done.
-// Safe to call on a hub without a queue (no-op).
+// startJanitor periodically sweeps expired queue rows and re-validates open
+// connections' session tokens until ctx is done. Safe to call on a hub with
+// neither a queue nor a session validator (no-op).
 func (h *liveHub) startJanitor(ctx context.Context) {
-	if h == nil || h.queue == nil {
+	if h == nil || (h.queue == nil && h.validateSession == nil) {
 		return
 	}
+	interval := h.janitorInterval
+	if interval <= 0 {
+		interval = liveJanitorInterval
+	}
 	go func() {
-		if err := h.queue.sweepExpired(); err != nil {
-			log.Printf("device queue: initial sweep: %v", err)
+		if h.queue != nil {
+			if err := h.queue.sweepExpired(); err != nil {
+				log.Printf("device queue: initial sweep: %v", err)
+			}
 		}
-		ticker := time.NewTicker(30 * time.Second)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := h.queue.sweepExpired(); err != nil {
-					log.Printf("device queue: sweep: %v", err)
+				if h.queue != nil {
+					if err := h.queue.sweepExpired(); err != nil {
+						log.Printf("device queue: sweep: %v", err)
+					}
 				}
+				h.revalidateSessions()
 			}
 		}
 	}()
+}
+
+// revalidateSessions closes every connection whose session token no longer
+// validates (logged out, rotated, or expired) — L10: revocation must
+// terminate open sockets, and the periodic check catches revocations that
+// happen outside this process as well as plain expiry. Connections without a
+// recorded token (test-constructed clients) are skipped.
+func (h *liveHub) revalidateSessions() {
+	if h == nil || h.validateSession == nil {
+		return
+	}
+	h.mu.RLock()
+	clients := make([]*liveClient, 0, len(h.clients))
+	for c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range clients {
+		if c.sessionToken == "" {
+			continue
+		}
+		if err := h.validateSession(c.sessionToken); err == nil {
+			continue
+		}
+		h.mu.Lock()
+		_, still := h.clients[c]
+		if still {
+			h.removeLocked(c)
+		}
+		h.mu.Unlock()
+		if still && c.conn != nil {
+			_ = c.conn.Close()
+		}
+	}
+}
+
+// CloseUser terminates every live connection belonging to username (L10:
+// logout must kill open sockets, not just delete the session row). Device
+// registry entries are dropped and peers learn the devices went offline,
+// mirroring unregister.
+func (h *liveHub) CloseUser(username string) {
+	h.closeUserWhere(username, "")
+}
+
+// CloseOtherUserSessions terminates every connection of username EXCEPT the
+// one holding keepToken (password rotation keeps the current session alive
+// while revoking all others).
+func (h *liveHub) CloseOtherUserSessions(username, keepToken string) {
+	h.closeUserWhere(username, keepToken)
+}
+
+// closeUserWhere closes all of username's connections, skipping the one whose
+// session token equals keepToken (empty keepToken = close all).
+func (h *liveHub) closeUserWhere(username, keepToken string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	var targets []*liveClient
+	var offlineIDs []string
+	for c := range h.clients {
+		if c.username != username {
+			continue
+		}
+		if keepToken != "" && c.sessionToken == keepToken {
+			continue
+		}
+		targets = append(targets, c)
+		if c.deviceID != "" && h.devices[c.deviceID] == c {
+			offlineIDs = append(offlineIDs, c.deviceID)
+		}
+		h.removeLocked(c)
+	}
+	h.mu.Unlock()
+	for _, c := range targets {
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+	}
+	for _, id := range offlineIDs {
+		var queued int64
+		if h.queue != nil {
+			queued = h.queue.pendingCountFor(username, id)
+		}
+		h.broadcastToUser(username, nil, liveMessage{
+			Type:     liveTypeDeviceOffline,
+			DeviceID: id,
+			Queued:   queued,
+		})
+	}
 }
 
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	username, _, err := s.sessionUsername(r)
+	username, token, err := s.sessionUsername(r)
 	if errors.Is(err, db.ErrNotFound) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -343,12 +468,13 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	helloNonce := hex.EncodeToString(nonceBytes)
 
 	client := &liveClient{
-		hub:        s.liveHub,
-		conn:       conn,
-		send:       make(chan liveMessage, 64),
-		stop:       make(chan struct{}),
-		username:   username,
-		helloNonce: helloNonce,
+		hub:          s.liveHub,
+		conn:         conn,
+		send:         make(chan liveMessage, 64),
+		stop:         make(chan struct{}),
+		username:     username,
+		sessionToken: token,
+		helloNonce:   helloNonce,
 	}
 	s.liveHub.register(client)
 	// live.ready reports the server's current event seq: a client that has
@@ -366,6 +492,18 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	client.readLoop()
 }
 
+// wsCheckOrigin is the websocket upgrader's CheckOrigin, wired to the same
+// trusted-origin validation the HTTP middleware uses (one L-16 residual): a
+// browser socket carrying an untrusted Origin is refused at upgrade time.
+// Requests without an Origin header (non-browser clients) pass; the
+// in-handler check in handleWebSocket remains as defense in depth.
+func (s *Server) wsCheckOrigin(r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("Origin")) == "" {
+		return true
+	}
+	return s.validateTrustedOrigin(r) == nil
+}
+
 func (s *Server) notifyNotesChanged(reason string, noteIDs ...int64) {
 	if s == nil || s.liveHub == nil {
 		return
@@ -375,9 +513,9 @@ func (s *Server) notifyNotesChanged(reason string, noteIDs ...int64) {
 		return
 	}
 	s.liveHub.publishReplayable(liveMessage{
-		Type:     liveTypeNotesChange,
-		Reason:   reason,
-		NoteIDs:  normalized,
+		Type:    liveTypeNotesChange,
+		Reason:  reason,
+		NoteIDs: normalized,
 	})
 }
 
@@ -442,19 +580,40 @@ func (h *liveHub) register(client *liveClient) {
 	h.mu.Unlock()
 }
 
-func (h *liveHub) registerDevice(c *liveClient, deviceID string) {
+// registerDevice announces deviceID on connection c. It returns an error when
+// the hello must be refused — currently only for a cross-user device-id claim
+// (device-frontend #5 residual: the registry must not let one account take
+// over another account's device id; proof-of-possession already requires the
+// victim's private key, this is defense in depth). Transient registry
+// failures are logged and do not block the live path.
+func (h *liveHub) registerDevice(c *liveClient, deviceID string) error {
 	// Persist the registry entry BEFORE anything is broadcast: from this
 	// point on peers may queue messages for the device even while it is
-	// offline. A failure is logged but does not block the live path.
+	// offline. Cross-user claims are refused BEFORE persisting anything.
 	if h.queue != nil {
+		if owner, err := h.queue.ownerOf(deviceID); err != nil {
+			log.Printf("device registry: ownership lookup: %v", err)
+		} else if owner != "" && owner != c.username {
+			return ErrDeviceRegistryConflict
+		}
 		if err := h.queue.registerSeen(c.username, deviceID); err != nil {
 			log.Printf("device registry: %v", err)
 		}
 	}
 
 	h.mu.Lock()
-	if c.deviceID != "" && h.devices[c.deviceID] == c {
-		delete(h.devices, c.deviceID)
+	oldID := c.deviceID
+	if oldID != "" && h.devices[oldID] == c {
+		delete(h.devices, oldID)
+		// Device-frontend #2 residual: evict the previous id's drain lock on
+		// re-hello (same TryLock pattern as removeLocked) so re-announcing
+		// under a new id does not pin a map entry for the process lifetime.
+		h.drainMu.Lock()
+		if mu, ok := h.drainLocks[oldID]; ok && mu.TryLock() {
+			mu.Unlock()
+			delete(h.drainLocks, oldID)
+		}
+		h.drainMu.Unlock()
 	}
 	c.deviceID = deviceID
 	h.devices[deviceID] = c // last connection wins if the same id reconnects
@@ -493,6 +652,7 @@ func (h *liveHub) registerDevice(c *liveClient, deviceID string) {
 	if h.queue != nil {
 		go h.drainDevice(c.username, deviceID, 0, nil, "")
 	}
+	return nil
 }
 
 func (h *liveHub) routeToDevice(toDeviceID string, from *liveClient, msg liveMessage) {
@@ -637,9 +797,9 @@ func deviceHelloSignedPayload(deviceID, nonce string) []byte {
 }
 
 // verifyDeviceHelloPoP verifies a device.hello proof-of-possession:
-//   1. The provided public key JWK's SHA-256 fingerprint (over the exact JWK
+//  1. The provided public key JWK's SHA-256 fingerprint (over the exact JWK
 //     JSON string the client used) must equal the claimed device id.
-//   2. The ECDSA-P256 signature over deviceHelloSignedPayload must verify
+//  2. The ECDSA-P256 signature over deviceHelloSignedPayload must verify
 //     against that public key.
 //
 // publicKeyJWKRaw is the exact JSON string the client hashed for its
@@ -869,9 +1029,14 @@ func (h *liveHub) deliver(c *liveClient, msg liveMessage) {
 
 // isEphemeralLiveType reports whether a message type is transient
 // (drop-on-floor safe) rather than a state change that must be delivered or
-// answered with a resync.
+// answered with a resync. Presence frames (device.online/device.offline) are
+// ephemeral too: presence is re-synced on every device.hello, so dropping
+// them on a full buffer is safe — evicting the slow client instead would let
+// a flooding peer force-disconnect it (device-frontend #17 residual).
+// device.msg data frames are NOT ephemeral: they carry payloads.
 func isEphemeralLiveType(t string) bool {
-	return t == liveTypeEditSync || t == liveTypeEditBody || t == "pong"
+	return t == liveTypeEditSync || t == liveTypeEditBody || t == "pong" ||
+		t == liveTypeDeviceOnline || t == liveTypeDeviceOffline
 }
 
 // Ephemeral inbound rate limit: the frontend debounces edit.body to one
@@ -901,6 +1066,37 @@ func (c *liveClient) allowEphemeralFrame() bool {
 		return false
 	}
 	c.ephemeralTokens--
+	return true
+}
+
+// Device-hello rate limit (device-frontend #17 residual): each hello
+// broadcasts presence and persists a registry row, so a flooding connection
+// must not force-disconnect slow peers or grow the registry without bound.
+// The bucket allows a short burst (re-hellos after reloads) and then
+// sustains ~10 hellos/minute. Excess hellos are dropped silently, never
+// answered with a disconnect.
+const (
+	deviceHelloRatePerSec = 10.0 / 60.0 // sustained hellos/sec per connection
+	deviceHelloBurst      = 20.0
+)
+
+// allowDeviceHello consumes one token from the connection's device.hello
+// bucket. Called only from the connection's read loop.
+func (c *liveClient) allowDeviceHello() bool {
+	now := time.Now()
+	if c.helloLast.IsZero() {
+		c.helloLast = now
+		c.helloTokens = deviceHelloBurst
+	}
+	c.helloTokens += now.Sub(c.helloLast).Seconds() * deviceHelloRatePerSec
+	if c.helloTokens > deviceHelloBurst {
+		c.helloTokens = deviceHelloBurst
+	}
+	c.helloLast = now
+	if c.helloTokens < 1 {
+		return false
+	}
+	c.helloTokens--
 	return true
 }
 
@@ -1048,6 +1244,13 @@ func (c *liveClient) readLoop() {
 				if !c.allowEphemeralFrame() {
 					continue // flood protection: drop, never disconnect
 				}
+				// Device-frontend #16 residual: a registered connection may
+				// not claim a different device id in edit presence. (The drop
+				// applies when the connection HAS a registered id; see the
+				// edit.body case for the full rule.)
+				if c.deviceID != "" && m.DeviceID != "" && m.DeviceID != c.deviceID {
+					continue // spoofed device id: drop silently
+				}
 				c.hub.broadcastToUser(c.username, c, liveMessage{
 					Type:     liveTypeEditSync,
 					NoteID:   m.NoteID,
@@ -1060,6 +1263,18 @@ func (c *liveClient) readLoop() {
 				}
 				if !c.allowEphemeralFrame() {
 					continue // flood protection: drop, never disconnect
+				}
+				// Device-frontend #16 residual: bind the claimed device id to
+				// the connection's registered id. A connection that has
+				// announced a device may not relay edit frames claiming a
+				// different one. Connections that never sent device.hello keep
+				// the legacy relay behavior (existing clients/tests); the id
+				// they claim is presence metadata only — edit frames broadcast
+				// solely to same-user connections in this single-account app.
+				// Strict binding for unregistered connections would require
+				// updating live_sync_test.go (integrator follow-up).
+				if c.deviceID != "" && m.DeviceID != "" && m.DeviceID != c.deviceID {
+					continue // spoofed device id: drop silently
 				}
 				c.hub.broadcastToUser(c.username, c, liveMessage{
 					Type:     liveTypeEditBody,
@@ -1075,6 +1290,12 @@ func (c *liveClient) readLoop() {
 				// bound (measured ~100 MB/s of DB growth with multi-MB ids).
 				if !validDeviceID(m.DeviceID) {
 					log.Printf("live: refusing device.hello with invalid device id (len=%d)", len(m.DeviceID))
+					continue
+				}
+				// Presence-flood guard: bound hellos per connection before
+				// any signature work or registry writes (drop, never
+				// disconnect).
+				if !c.allowDeviceHello() {
 					continue
 				}
 				// M-5/M-6: proof-of-possession. The client must sign the
@@ -1095,7 +1316,12 @@ func (c *liveClient) readLoop() {
 						continue
 					}
 				}
-				c.hub.registerDevice(c, m.DeviceID)
+				if err := c.hub.registerDevice(c, m.DeviceID); err != nil {
+					// Cross-user device-id claim (device-frontend #5): refuse
+					// the registration entirely.
+					log.Printf("live: refusing device.hello for %s: %v", m.DeviceID, err)
+					continue
+				}
 			case liveTypeDeviceMsg:
 				c.hub.handleDeviceMsg(c, liveMessage{
 					ToDeviceID:  m.ToDeviceID,

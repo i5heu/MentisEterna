@@ -111,6 +111,7 @@ func covrsNewEnv(t *testing.T) *covrsEnv {
 		return nil, fmt.Errorf("stat %s: %w", name, os.ErrNotExist)
 	}
 	deps.loadConfig = func(path string) error { return nil }
+	deps.applyBackupConfig = func(path string) error { return nil }
 	deps.getenv = func(key string) string {
 		if key == "BACKUP_ENCRYPTION_KEY" {
 			return covrsTestKeyHex
@@ -202,8 +203,8 @@ func covrsBuildBundle(t *testing.T, dbBytes []byte) []byte {
 
 func TestCovrsDefaultDepsAreFullyWired(t *testing.T) {
 	deps := defaultRestoreDeps()
-	if deps.stat == nil || deps.loadConfig == nil || deps.getenv == nil ||
-		deps.keyFromHex == nil || deps.buildEndpoints == nil || deps.newStore == nil ||
+	if deps.stat == nil || deps.loadConfig == nil || deps.applyBackupConfig == nil ||
+		deps.getenv == nil || deps.keyFromHex == nil || deps.buildEndpoints == nil || deps.newStore == nil ||
 		deps.decryptToPath == nil || deps.restorePayload == nil || deps.createTemp == nil ||
 		deps.openFile == nil || deps.logf == nil || deps.stdout == nil || deps.stderr == nil {
 		t.Fatal("defaultRestoreDeps returned nil fields")
@@ -446,8 +447,12 @@ func TestCovrsRestoreBundleBackup(t *testing.T) {
 	dbBytes := covrsDBBytes(t)
 	env.store.getData = covrsBuildBundle(t, dbBytes)
 
+	// The key must carry the same timestamp as the manifest created_at
+	// (2026-05-12T03:00:00Z): the object-identity check binds the requested
+	// key to the restored manifest and refuses unparseable or disagreeing
+	// keys (audit M10 residual).
 	outputPath := filepath.Join(t.TempDir(), "restored.db")
-	if code := runRestore([]string{"remote-key", outputPath}, env.deps); code != 0 {
+	if code := runRestore([]string{"backups/mentis-2026-05-12T03-00-00.bundle.enc", outputPath}, env.deps); code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %q)", code, env.stderr.String())
 	}
 	wantMsg := fmt.Sprintf("Successfully restored bundle-v1 (%d DB bytes, 0 media file(s), 0 media upload(s)) to %s",

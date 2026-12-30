@@ -21,7 +21,7 @@ import (
 	"github.com/i5heu/MentisEterna/internal/searchindex"
 )
 
-// Usage: go run ./cmd/backfill/ [--db mentis.db] [--batch 5] [--sleep 500ms]
+// Usage: go run ./cmd/backfill/ [--db mentis.db] [--batch 5] [--sleep 500ms] [--include-private]
 func main() {
 	// SIGINT/SIGTERM cancel the run context: the in-flight embedding request
 	// aborts (the production embedder honors ctx) and the loop stops between
@@ -86,6 +86,8 @@ func runBackfill(ctx context.Context, args []string, deps backfillDeps) int {
 	configPath := fs.String("config", "config.toml", "path to TOML config file; if absent, defaults are used")
 	batchSize := fs.Int("batch", 5, "how many notes to index before sleeping")
 	sleepDur := fs.Duration("sleep", 500*time.Millisecond, "sleep duration between batches")
+	includePrivate := fs.Bool("include-private", false,
+		"DANGEROUS: embed high_private notes even when the embedding endpoint is remote — their content leaves the machine")
 	if err := fs.Parse(args); err != nil {
 		// Match the default CommandLine's ExitOnError semantics: usage
 		// requests (-h/-help) exit 0, parse failures exit 2.
@@ -123,14 +125,26 @@ func runBackfill(ctx context.Context, args []string, deps backfillDeps) int {
 	release := deps.beginUse(client)
 	defer release()
 
-	rows, err := database.Query(`
+	// Privacy guard (the same destination-based rule as the server's): when
+	// the configured embedding endpoint is remote per llm.BaseURLIsRemote, a
+	// high_private note's content must not be embedded — it would leave the
+	// machine. Local/LAN endpoints embed everything, matching the server
+	// guard's semantics; --include-private overrides the skip explicitly.
+	skipPrivate := llm.ClientEndpointIsRemote(client) && !*includePrivate
+
+	query := `
 		SELECT n.id
 		FROM notes n
 		WHERE NOT EXISTS (
 			SELECT 1 FROM note_search_chunks c WHERE c.note_id = n.id
-		)
-		ORDER BY n.id ASC
-	`)
+		)`
+	if skipPrivate {
+		query += `
+		  AND n.high_private = 0`
+	}
+	query += `
+		ORDER BY n.id ASC`
+	rows, err := database.Query(query)
 	if err != nil {
 		deps.logf("query notes: %v", err)
 		return 1
@@ -151,20 +165,61 @@ func runBackfill(ctx context.Context, args []string, deps backfillDeps) int {
 		return 1
 	}
 
+	// Report how many unindexed notes the privacy guard excluded.
+	skippedPrivate := 0
+	if skipPrivate {
+		if err := database.QueryRow(`
+			SELECT COUNT(*) FROM notes n
+			WHERE n.high_private = 1
+			  AND NOT EXISTS (SELECT 1 FROM note_search_chunks c WHERE c.note_id = n.id)
+		`).Scan(&skippedPrivate); err != nil {
+			deps.logf("query skipped private notes: %v", err)
+			return 1
+		}
+		if skippedPrivate > 0 {
+			deps.logf("backfill: skipping %d high_private note(s): the embedding endpoint is remote (pass --include-private to embed them anyway)", skippedPrivate)
+		}
+	}
+
 	if len(noteIDs) == 0 {
-		writef(deps.stdout, "All notes already have search embeddings. Nothing to do.\n")
+		if skippedPrivate > 0 {
+			writef(deps.stdout, "All remaining unindexed notes are high_private and the embedding endpoint is remote. Nothing to do (pass --include-private to embed them anyway).\n")
+		} else {
+			writef(deps.stdout, "All notes already have search embeddings. Nothing to do.\n")
+		}
 		return 0
 	}
 
 	writef(deps.stdout, "Generating search embeddings for %d notes (batch size %d, sleep %s)...\n",
 		len(noteIDs), *batchSize, *sleepDur)
 
+	// When the endpoint is remote, ancestor titles of high_private notes must
+	// not reach the embedder either (a public child's path segments carry its
+	// private ancestors' titles) — the same filter the server's
+	// syncEmbeddingTask applies via ancestorFilterForEmbedding.
+	loadDoc := deps.loadDocument
+	if skipPrivate {
+		loadDoc = func(ctx context.Context, db *sql.DB, noteID int64) (searchindex.Document, error) {
+			return searchindex.LoadDocumentContextFiltered(ctx, db, noteID, func(ancestorID int64) (bool, error) {
+				var private int
+				err := db.QueryRowContext(ctx, `SELECT high_private FROM notes WHERE id = ?`, ancestorID).Scan(&private)
+				if errors.Is(err, sql.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				return private != 0, nil
+			})
+		}
+	}
+
 	for i, noteID := range noteIDs {
 		if err := ctx.Err(); err != nil {
 			deps.logf("canceled: %v", err)
 			return 1
 		}
-		doc, err := deps.loadDocument(ctx, database.DB, noteID)
+		doc, err := loadDoc(ctx, database.DB, noteID)
 		if err != nil {
 			deps.logf("ERROR load note %d: %v", noteID, err)
 			continue

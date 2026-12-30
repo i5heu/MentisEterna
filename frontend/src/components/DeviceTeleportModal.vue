@@ -174,7 +174,7 @@
 
 <script setup>
 import { onMounted, onUnmounted, reactive, ref } from "vue";
-import { onDevicePresence, sendLiveMessage } from "../liveEvents.js";
+import { onDevicePresence, sendDeviceHello } from "../liveEvents.js";
 import { getOrCreateDevice, listPeers, removePeer } from "../device/store.js";
 import {
     closeTeleportModal,
@@ -341,6 +341,9 @@ let offDevicePresence = null;
 onMounted(async () => {
     offDevicePresence = onDevicePresence(onDeviceFrame);
     window.addEventListener("device:peers-changed", refreshPeers);
+    // Subscribing drains the module-level inbox (teleport.js): items that
+    // assembled while this modal was closed are delivered here, and new
+    // completions are pushed as they arrive.
     setIncomingHandler((item) => {
         incomingItems.value.unshift({ ...item, receivedAt: Date.now() });
     });
@@ -348,11 +351,14 @@ onMounted(async () => {
     refreshPeers();
     // Re-announce so presence converges immediately (the hello returns the
     // same-user registry to this connection — see the server presence sync).
+    // Goes through sendDeviceHello so the announce carries the proof-of-
+    // possession signature (M-5/M-6) — a bare device.hello is refused.
     try {
-        const me = await getOrCreateDevice();
-        sendLiveMessage({ type: "device.hello", device_id: me.id });
+        await getOrCreateDevice();
+        sendDeviceHello();
     } catch {
-        // Device identity unavailable (no WebCrypto); teleport stays disabled.
+        // Device identity unavailable (no WebCrypto/IndexedDB); teleport
+        // stays disabled.
     }
 });
 
@@ -360,6 +366,9 @@ onUnmounted(() => {
     offDevicePresence?.();
     offDevicePresence = null;
     window.removeEventListener("device:peers-changed", refreshPeers);
+    // Unsubscribing only detaches the handler: half-assembled transfers and
+    // undelivered inbox items stay module-level in teleport.js so a reopened
+    // modal resumes/drains them (M-9).
     setIncomingHandler(null);
     setProgressHandler(null);
 });

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -83,6 +84,25 @@ func (s *Server) dispatchAction(w http.ResponseWriter, r *http.Request, noteID i
 	ah, ok := plugin.(notetype.ActionHandler)
 	if !ok {
 		http.Error(w, "no actions for this note type", http.StatusNotFound)
+		return
+	}
+
+	// Manifest enforcement (super-deep audit: the manifest was advisory and
+	// dispatch never checked actionID against it, so any handled-but-
+	// undeclared action was reachable). Refuse actionIDs the plugin does not
+	// declare in Manifest().Actions before they reach the handler.
+	declared := false
+	for _, a := range plugin.Manifest().Actions {
+		if a.ID == actionID {
+			declared = true
+			break
+		}
+	}
+	if !declared {
+		// Same shape as the handler's own ErrUnknownAction refusal so
+		// clients (and the OpenAPI conformance pins) see one format.
+		handler := fmt.Errorf("%w: %s", notetype.ErrUnknownAction, actionID)
+		http.Error(w, handler.Error(), http.StatusNotFound)
 		return
 	}
 

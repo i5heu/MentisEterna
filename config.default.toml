@@ -13,11 +13,19 @@
 path = "mentis.db"
 
 # [Advanced] Directory containing the prebuilt sqlite-vec extension (vec0.so).
-# Empty = auto-detect relative to the repo root; only set this to override.
+# Empty = auto-detect: the working directory's lib/ subdir, then the
+# executable's directory lib/ subdir (test binaries also find the module
+# root's lib/). Every load is verified against the pinned sha256.
 # Container example: vec_ext_path = "/app/lib"
 vec_ext_path = ""
 # Legacy alias for vec_ext_path; deprecated, prefer vec_ext_path.
 vss_ext_path = ""
+
+# [Advanced] Opt out of the pinned-sha256 verification of vec0.so (e.g. you
+# built your own extension for another platform). Default false: a digest
+# mismatch refuses the load and the server falls back to no-VSS. Also
+# settable via MENTIS_DB_VEC_EXT_ALLOW_UNPINNED=1.
+# vec_ext_allow_unpinned = false
 
 [server]
 # TCP listen address and port.
@@ -37,6 +45,13 @@ max_json_body_bytes = 1048576
 # TLS certificate + key to enable HTTPS. Both must be set (or both empty).
 tls_cert_file = ""
 tls_key_file = ""
+
+# Reverse proxies allowed to speak for clients via X-Forwarded-For (used for
+# login/MCP/ingest throttle keying behind a reverse proxy). Empty = ignore
+# the header entirely (spoof-proof default). Comma-separated IPs/CIDRs, e.g.
+# trusted_proxies = "127.0.0.1, 10.0.0.0/8". Also settable via
+# MENTIS_TRUSTED_PROXIES.
+# trusted_proxies = ""
 
 [auth]
 # WebAuthn relying-party ID. Empty = derived from public_base_url host.
@@ -212,3 +227,12 @@ write_delay_ms = 0           # 0 = built-in default: 50 ms
 #                                     auth header (local LocalAI). See the
 #                                     stt_dedicated_model comment above.
 # ---------------------------------------------------------------------------
+
+
+[backup]
+# Legacy MEB1 version-1 backup objects remain restorable by default (with a
+# loud warning on restore: truncation at a chunk boundary is undetectable in
+# v1). Set to false to refuse v1 objects entirely — new backups are always
+# written in the authenticated v2 format. Also settable via
+# MENTIS_BACKUP_ACCEPT_LEGACY_V1=0.
+# accept_legacy_v1 = true

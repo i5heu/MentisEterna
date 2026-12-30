@@ -524,6 +524,10 @@ func TestOpenAPISpecOperationCoverage(t *testing.T) {
 	plans := []specRequestPlan{
 		{operationID: "health", method: http.MethodGet, specPath: "/health", requestPath: "/health", wantStatus: http.StatusOK, public: true, bodyContains: `"status":"ok"`},
 		{operationID: "login", method: http.MethodPost, specPath: "/login", requestPath: "/login", body: `{"username":"admin","password":"testpass"}`, wantStatus: http.StatusOK, public: true, bodyContains: `"token"`},
+		// Password rotation: exercise the non-destructive refusal path (wrong
+		// current password) so the contract plan does not rotate the test
+		// credential other plans rely on.
+		{operationID: "changePassword", method: http.MethodPost, specPath: "/account/password", requestPath: "/account/password", body: `{"current_password":"definitely-wrong","new_password":"newpassword123"}`, wantStatus: http.StatusUnauthorized, bodyContains: "current password is incorrect"},
 		{operationID: "webauthnRegisterBegin", method: http.MethodGet, specPath: "/webauthn/register/begin", requestPath: "/webauthn/register/begin", wantStatus: http.StatusOK},
 		{operationID: "webauthnRegisterFinish", method: http.MethodPost, specPath: "/webauthn/register/finish", requestPath: "/webauthn/register/finish", body: `{}`, wantStatus: http.StatusBadRequest},
 		{operationID: "webauthnLoginBegin", method: http.MethodGet, specPath: "/webauthn/login/begin", requestPath: "/webauthn/login/begin", wantStatus: http.StatusOK, public: true},

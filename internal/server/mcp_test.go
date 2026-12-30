@@ -717,9 +717,12 @@ func TestMCPHighPrivateWall(t *testing.T) {
 	}
 
 	text, isErr, rpcErr = mcpToolCall(t, s, token, "toggle_subtask", fmt.Sprintf(`{"subtask_id":%d,"checked":true}`, subtaskID))
+	// L-7: a private parent's subtask must answer the same uniform
+	// not-found as a missing subtask, echoing only the requested subtask id
+	// — never the parent note id or the privacy flag.
 	if rpcErr == nil || rpcErr.Code != -32602 || isErr ||
-		rpcErr.Message != fmt.Sprintf("note %d not found", privateID) {
-		t.Fatalf("toggle_subtask private: rpc=%+v isErr=%v text=%s, want uniform -32602 not-found", rpcErr, isErr, text)
+		rpcErr.Message != fmt.Sprintf("subtask %d not found", subtaskID) {
+		t.Fatalf("toggle_subtask private: rpc=%+v isErr=%v text=%s, want uniform -32602 subtask-not-found", rpcErr, isErr, text)
 	}
 	var checked int
 	if err := s.db.QueryRow(`SELECT checked FROM ct_task_subtasks WHERE id = ?`, subtaskID).Scan(&checked); err != nil {

@@ -72,6 +72,7 @@ func TestCovmasConfiguredRedirectBaseEdges(t *testing.T) {
 func TestCovmasStartOAuthEdges(t *testing.T) {
 	ctx := context.Background()
 	p := &Plugin{}
+	requirePublicBaseURL(t, "https://app.example")
 
 	// Nil db: graceful 400.
 	if _, err := p.HandleAction(ctx, nil, 0, 1, "start_oauth", json.RawMessage(`{"redirect_base":"https://app.example"}`)); err == nil {
@@ -131,6 +132,7 @@ func TestCovmasStartOAuthEdges(t *testing.T) {
 // stored; the view can live without the cached account).
 func TestCovmasCompleteOAuthEdges(t *testing.T) {
 	ctx := context.Background()
+	requirePublicBaseURL(t, "https://app.example")
 
 	if _, err := CompleteOAuth(ctx, nil, "code", "state"); err == nil {
 		t.Error("nil db must fail CompleteOAuth")

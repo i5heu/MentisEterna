@@ -176,7 +176,7 @@ func (s *Service) transcribeOpenFile(ctx context.Context, sttClient llm.STTer, t
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	text, err := sttClient.RunSTT(data, filename)
+	text, err := llm.RunSTTWithContext(ctx, sttClient, data, filename)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", false, ctxErr
 	}
@@ -208,7 +208,7 @@ func (s *Service) transcribeFile(ctx context.Context, sttClient llm.STTer, data 
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	text, err := sttClient.RunSTT(data, filename)
+	text, err := llm.RunSTTWithContext(ctx, sttClient, data, filename)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
 	}
@@ -271,7 +271,7 @@ func (s *Service) transcribeChunkedPath(ctx context.Context, sttClient llm.STTer
 		if readErr != nil {
 			return "", false, fmt.Errorf("stt: read chunk %d: %w", i, readErr)
 		}
-		text, err := sttClient.RunSTT(chunkBytes, filepath.Base(outPath))
+		text, err := llm.RunSTTWithContext(ctx, sttClient, chunkBytes, filepath.Base(outPath))
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", false, ctxErr
 		}

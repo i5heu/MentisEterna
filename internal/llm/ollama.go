@@ -307,7 +307,7 @@ func (c *EmbeddingClient) GenerateEmbeddingContext(ctx context.Context, text str
 	}
 
 	var er embeddingResponse
-	if err := json.NewDecoder(resp.Body).Decode(&er); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxEmbeddingResponseBytes)).Decode(&er); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
 

@@ -24,8 +24,10 @@ import (
 // resolution with the concrete IP — every dial (TLS handshakes and each
 // redirect hop included) is checked, so DNS rebinding cannot bypass it.
 // Refused addresses: loopback, private (RFC1918 + IPv6 ULA), link-local,
-// multicast, unspecified, and the CGNAT/Tailscale shared space
-// (100.64.0.0/10, which net.IP.IsPrivate does not cover).
+// multicast, unspecified, the CGNAT/Tailscale shared space
+// (100.64.0.0/10, which net.IP.IsPrivate does not cover), and the IPv6
+// transition ranges (6to4, Teredo, NAT64) that embed or tunnel IPv4 —
+// see ipv6TransitionNets.
 //
 // Escape hatch for self-hosters whose provider gateway lives on the
 // LAN/tailnet: MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1 (mirrors
@@ -43,6 +45,25 @@ func init() {
 // and carrier-grade NAT live here.
 var cgnatNet = mustCIDR("100.64.0.0/10")
 
+// ipv6TransitionNets are the IPv6 transition ranges that embed or tunnel
+// IPv4 while presenting as global unicast. net.IP's IsLoopback/IsPrivate/
+// IsLinkLocalUnicast checks do not cover them, so without an explicit
+// refusal they bypass every guard above (audit finding A.7 residual: a
+// note-sourced URL could reach 127.0.0.1 as 64:ff9b::7f00:1 or a 6to4
+// address, and rss/fetch.go + mastodon/client.go inherit the same bypass
+// through IsPublicIP). Refused outright:
+//   - 2002::/16      6to4 — embeds the IPv4 address in bits 16..48
+//   - 2001::/32      Teredo — embeds an obfuscated IPv4 in the last 32 bits
+//   - 64:ff9b::/96   NAT64 well-known prefix (RFC 6052) — embeds IPv4 in
+//     the last 32 bits (64:ff9b::7f00:1 is 127.0.0.1)
+//   - 64:ff9b:1::/48 NAT64 local-use prefix (RFC 8215)
+var ipv6TransitionNets = []*net.IPNet{
+	mustCIDR("2002::/16"),
+	mustCIDR("2001::/32"),
+	mustCIDR("64:ff9b::/96"),
+	mustCIDR("64:ff9b:1::/48"),
+}
+
 func mustCIDR(s string) *net.IPNet {
 	_, n, err := net.ParseCIDR(s)
 	if err != nil {
@@ -59,6 +80,13 @@ func IsPublicIP(ip net.IP) bool {
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		ip.IsMulticast() || ip.IsUnspecified() {
 		return false
+	}
+	// IPv6 transition ranges embed/tunnel IPv4 and can reach internal
+	// addresses while looking like global unicast (see ipv6TransitionNets).
+	for _, n := range ipv6TransitionNets {
+		if n.Contains(ip) {
+			return false
+		}
 	}
 	return !cgnatNet.Contains(ip)
 }

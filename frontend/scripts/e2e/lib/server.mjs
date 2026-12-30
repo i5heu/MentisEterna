@@ -30,18 +30,18 @@ export async function bootServer({ serverDir, env = {}, configExtra = "", log = 
         `[database]\npath = "${dbPath}"\n\n[server]\naddr = "127.0.0.1:${port}"\n\n[auth]\nwebauthn_rpid = "localhost"\n${configExtra}`,
     );
 
+    // Since the auth hardening (64cbac4) the initial admin password comes
+    // from MENTIS_INITIAL_PASSWORD (min 12 chars) and is never printed —
+    // the harness sets a fixed one instead of parsing it from stdout.
+    const adminPassword = "e2e-test-password-123";
     const server = spawn(binPath, ["-config", configPath, "-create-db"], {
         cwd: serverDir,
-        env: { ...process.env, ...env },
+        env: { ...process.env, MENTIS_INITIAL_PASSWORD: adminPassword, ...env },
     });
 
-    let adminPassword = null;
     let serverLog = "";
     server.stdout.on("data", (d) => {
-        const s = d.toString();
-        serverLog += s;
-        const m = s.match(/Admin password \(shown only once\): (\S+)/);
-        if (m) adminPassword = m[1];
+        serverLog += d.toString();
     });
     server.stderr.on("data", (d) => {
         serverLog += d.toString();

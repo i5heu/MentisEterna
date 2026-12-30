@@ -38,9 +38,9 @@ func openFileTestDB(t testing.TB, maxOpenConns int) (*sql.DB, string) {
 
 // TestRestartCycleOverFileDatabase walks the full graceful-restart
 // cycle across two manager instances on the same database file:
-// run in flight → Stop (cancels it) → handle closed → file reopened →
-// definitions re-registered → queued run executes to completion, and
-// the stats ledger carries over.
+// run in flight → Stop (requeues it) → handle closed → file reopened →
+// definitions re-registered → BOTH the requeued and the queued run
+// execute to completion, and the stats ledger carries over.
 func TestRestartCycleOverFileDatabase(t *testing.T) {
 	t.Parallel()
 	d1, path := openFileTestDB(t, 2)
@@ -83,15 +83,16 @@ func TestRestartCycleOverFileDatabase(t *testing.T) {
 		t.Fatalf("run2 should be queued while run1 runs, got %q", status)
 	}
 
-	// Graceful shutdown: run1 finalizes as cancelled, workers exit
-	// without draining run2 — exactly what a server stop leaves behind.
+	// Graceful shutdown: run1 is REQUEUED to planned (not cancelled — a
+	// graceful stop must not lose one-shot work), workers exit without
+	// draining run2 — exactly what a server stop leaves behind.
 	m1.Stop()
 	if !waitUntil(2*time.Second, func() bool {
 		status, _ := fetchRun(t, d1, run1)
-		return status == StatusCancelled
+		return status == StatusPlanned
 	}) {
 		status, _ := fetchRun(t, d1, run1)
-		t.Fatalf("run1 not cancelled by graceful stop, got %q", status)
+		t.Fatalf("run1 not requeued by graceful stop, got %q", status)
 	}
 	// Simulate process death: the handle goes away, the queue lives on
 	// in the file (double Close is a no-op with the cleanup).
@@ -99,15 +100,15 @@ func TestRestartCycleOverFileDatabase(t *testing.T) {
 
 	// A "new process" opens the same file.
 	d2 := openFileTestDBAt(t, path, 2)
-	if status, _ := fetchRun(t, d2, run1); status != StatusCancelled {
-		t.Fatalf("run1 did not survive restart as cancelled, got %q", status)
+	if status, _ := fetchRun(t, d2, run1); status != StatusPlanned {
+		t.Fatalf("run1 did not survive restart as requeued-planned, got %q", status)
 	}
 	if status, _ := fetchRun(t, d2, run2); status != StatusPlanned {
 		t.Fatalf("run2 did not survive restart as planned, got %q", status)
 	}
 
 	m2 := newTestManager(t, d2)
-	gotPayload := make(chan []byte, 1)
+	gotPayload := make(chan []byte, 2)
 	if err := m2.UpsertDefinitions("restart", []CronJob{{
 		Name: "cycle", // same plugin/name → the persisted definition row is reused
 		Task: func(_ context.Context, rt *RunContext) (string, error) {
@@ -122,30 +123,37 @@ func TestRestartCycleOverFileDatabase(t *testing.T) {
 	}
 	startManager(t, m2)
 
-	// The queued run executes under the new process, with its payload.
-	if !waitUntil(2*time.Second, func() bool { return statusDone(t, d2, run2) }) {
-		status, _ := fetchRun(t, d2, run2)
-		t.Fatalf("queued run did not continue after restart, got %q", status)
+	// Both the requeued run and the queued run execute under the new
+	// process, each with its own payload.
+	if !waitUntil(2*time.Second, func() bool { return statusDone(t, d2, run1) && statusDone(t, d2, run2) }) {
+		status1, _ := fetchRun(t, d2, run1)
+		status2, _ := fetchRun(t, d2, run2)
+		t.Fatalf("runs did not continue after restart, got run1=%q run2=%q", status1, status2)
 	}
-	select {
-	case p := <-gotPayload:
-		if string(p) != `{"n":2}` {
-			t.Fatalf("restarted run got payload %q, want %q", p, `{"n":2}`)
+	seen := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case p := <-gotPayload:
+			seen[string(p)] = true
+		case <-time.After(2 * time.Second):
+			t.Fatal("restarted runs never handed their payloads to the task")
 		}
-	default:
-		t.Fatal("restarted run never handed its payload to the task")
+	}
+	if !seen[`{"n":1}`] || !seen[`{"n":2}`] {
+		t.Fatalf("restarted payloads = %v, want both {\"n\":1} and {\"n\":2}", seen)
 	}
 
-	// Ledger continuity across the restart: one cancelled (m1), one
-	// done (m2) — the aggregate history survives the process boundary.
+	// Ledger continuity across the restart: two dones (both runs
+	// finished under m2), no cancellation — the requeue is not a
+	// terminal transition and bumps no stats.
 	var total, done, cancelled int
 	if err := d2.QueryRow(
 		`SELECT runs_total, runs_done, runs_cancelled FROM job_definition_stats WHERE job_id = ?`, defID,
 	).Scan(&total, &done, &cancelled); err != nil {
 		t.Fatalf("ledger read: %v", err)
 	}
-	if total != 2 || done != 1 || cancelled != 1 {
-		t.Fatalf("ledger after restart = total %d/done %d/cancelled %d, want 2/1/1", total, done, cancelled)
+	if total != 2 || done != 2 || cancelled != 0 {
+		t.Fatalf("ledger after restart = total %d/done %d/cancelled %d, want 2/2/0", total, done, cancelled)
 	}
 }
 

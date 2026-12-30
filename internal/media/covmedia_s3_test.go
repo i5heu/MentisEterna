@@ -57,15 +57,28 @@ func covmediaCanonicalQuery(rawQuery string) string {
 	var params []string
 	for _, p := range strings.Split(rawQuery, "&") {
 		kv := strings.SplitN(p, "=", 2)
-		k := covmediaAWSEncode(kv[0])
+		// Decode first, then AWS-encode: SigV4 canonicalization encodes the
+		// DECODED value exactly once, so an already-escaped value on the
+		// wire (e.g. the percent-escaped continuation token) must not be
+		// double-encoded here.
+		k := covmediaAWSEncode(covmediaQueryUnescapeOrRaw(kv[0]))
 		v := ""
 		if len(kv) == 2 {
-			v = covmediaAWSEncode(kv[1])
+			v = covmediaAWSEncode(covmediaQueryUnescapeOrRaw(kv[1]))
 		}
 		params = append(params, k+"="+v)
 	}
 	sort.Strings(params)
 	return strings.Join(params, "&")
+}
+
+// covmediaQueryUnescapeOrRaw decodes a percent-escaped query component,
+// returning the input unchanged when it is not validly escaped.
+func covmediaQueryUnescapeOrRaw(s string) string {
+	if u, err := url.QueryUnescape(s); err == nil {
+		return u
+	}
+	return s
 }
 
 func covmediaCanonicalPath(path string) string {
@@ -406,6 +419,7 @@ func TestCovmediaS3CancelledContext(t *testing.T) {
 // parameters, and per-request signatures.
 func TestCovmediaS3ListPagination(t *testing.T) {
 	var rawQueries []string
+	var decodedTokens []string
 	page := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := covmediaVerifySigV4(r, nil, "AKIDEXAMPLE", "secretkey"); err != nil {
@@ -414,6 +428,7 @@ func TestCovmediaS3ListPagination(t *testing.T) {
 			return
 		}
 		rawQueries = append(rawQueries, r.URL.RawQuery)
+		decodedTokens = append(decodedTokens, r.URL.Query().Get("continuation-token"))
 		page++
 		w.Header().Set("Content-Type", "application/xml")
 		if page == 1 {
@@ -461,10 +476,17 @@ func TestCovmediaS3ListPagination(t *testing.T) {
 	if strings.Contains(rawQueries[0], "continuation-token") {
 		t.Errorf("first request must not carry a continuation token: %q", rawQueries[0])
 	}
-	// The token travels raw in the query; the signature canonicalization
-	// encodes it (verified per-request above).
-	if !strings.Contains(rawQueries[1], "continuation-token=tok/1+2") {
-		t.Errorf("second request query = %q, want continuation-token=tok/1+2", rawQueries[1])
+	// The token travels percent-escaped in the query (audit finding: a raw
+	// splice let a server-controlled token inject query parameters); the
+	// signature canonicalization decodes then re-encodes it exactly once
+	// (verified per-request above).
+	if !strings.Contains(rawQueries[1], "continuation-token=tok%2F1%2B2") {
+		t.Errorf("second request query = %q, want it to contain %q", rawQueries[1], "continuation-token=tok%2F1%2B2")
+	}
+	// And it round-trips: the server decodes the escaped wire form back to
+	// the exact token it issued.
+	if got := decodedTokens[1]; got != "tok/1+2" {
+		t.Errorf("decoded continuation-token = %q, want %q", got, "tok/1+2")
 	}
 }
 

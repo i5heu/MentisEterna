@@ -1,10 +1,13 @@
 // Teleport queue semantics (node jest env): per-chunk delivery status
 // correlation, inbound queue acks, redelivery dedup, and refusal handling.
 //
-// store.js persists to localStorage, which does not exist in node, so this
-// file installs a tiny in-memory shim. api.js is mocked (teleport.js imports
-// sendLiveMessage from it), so the tests drive the channel purely through
-// the module functions and the captured relayed messages.
+// store.js persists peers to localStorage (shimmed in-memory here) and the
+// device identity to IndexedDB (fake-indexeddb here). api.js is mocked
+// (teleport.js imports sendLiveMessage from it), so the tests drive the
+// channel purely through the module functions and the captured relayed
+// messages.
+
+import { indexedDB } from "fake-indexeddb";
 
 const storage = new Map();
 global.localStorage = {
@@ -13,6 +16,7 @@ global.localStorage = {
     removeItem: (k) => storage.delete(k),
     clear: () => storage.clear(),
 };
+global.indexedDB = indexedDB;
 
 import { jest } from "@jest/globals";
 import {
@@ -113,10 +117,10 @@ describe("teleport queue send/ack semantics", () => {
         setIncomingHandler(null);
         setProgressHandler(null);
     });
-    // afterEach stops the 15 s sweep interval that setIncomingHandler(fn)
-    // starts — without it the last test leaks the timer and the jest worker
-    // cannot exit gracefully ("force exited" warning).
     afterEach(() => {
+        // Detach handlers so no test leaks a subscription into the next.
+        // (The stale-sweep interval is module-level and unref'd — it does
+        // not need stopping here.)
         setIncomingHandler(null);
         setProgressHandler(null);
     });
@@ -321,7 +325,7 @@ describe("teleport queue send/ack semantics", () => {
         expect(incoming).toHaveLength(1);
     });
 
-    test("unpaired senders are ignored, and their queued rows are acked away", async () => {
+    test("unpaired senders are ignored, and their queued rows are NOT acked", async () => {
         const stranger = await generateDeviceKeyPair();
         const me = await getOrCreateDevice();
         const key = await deriveSessionKey(stranger.privateKeyJwk, me.publicKeyJwk);
@@ -335,11 +339,12 @@ describe("teleport queue send/ack semantics", () => {
         });
         expect(result).toBeNull();
         expect(listPeers()).toHaveLength(0);
-        // The frame is ignored, but the queue row is still acked: this device
-        // will never process it, and leaving it unacked would just re-deliver
-        // a poison frame on every reconnect until the TTL runs out.
+        // The frame is ignored and the queue row is NOT acked: nothing was
+        // decrypted or authenticated, so acking would let the relay retire a
+        // delivery this device never processed (and destroy it if the devices
+        // pair later). The row stays queued until the TTL runs out.
         const acks = sentEnvelopes().filter((m) => m.type === "device.ack");
-        expect(acks).toEqual([{ type: "device.ack", queue_id: 99 }]);
+        expect(acks).toHaveLength(0);
     });
 });
 

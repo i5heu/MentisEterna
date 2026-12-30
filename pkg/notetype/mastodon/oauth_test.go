@@ -29,11 +29,22 @@ func startOAuthViaAction(t *testing.T, p *Plugin, db *sql.DB, noteID int64, para
 	return out
 }
 
+// requirePublicBaseURL sets the configured public origin that start_oauth
+// derives the OAuth redirect base from (the client-supplied redirect_base
+// is ignored), restoring the global config when the test ends.
+func requirePublicBaseURL(t *testing.T, base string) {
+	t.Helper()
+	config.Reset()
+	t.Cleanup(config.Reset)
+	config.Get().Server.PublicBaseURL = base
+}
+
 func TestOAuthFlowHappyPath(t *testing.T) {
 	mock := newMockMastodon(t)
 	p := &Plugin{}
 	db := newTestDB(t)
 	noteID := createNote(t, db, "Masto")
+	requirePublicBaseURL(t, "https://notes.example.org")
 
 	res := startOAuthViaAction(t, p, db, noteID,
 		`{"instance":"`+mock.instance+`","redirect_base":"https://notes.example.org"}`)
@@ -139,6 +150,7 @@ func TestOAuthFlowKeepsExistingPollMinutes(t *testing.T) {
 	mock := newMockMastodon(t)
 	db := newTestDB(t)
 	noteID := createNote(t, db, "Masto")
+	requirePublicBaseURL(t, "https://app.example.org")
 	saveConfig(t, db, noteID, `{"instance":"`+mock.instance+`","poll_minutes":60}`)
 
 	res := startOAuthViaAction(t, &Plugin{}, db, noteID, `{"redirect_base":"https://app.example.org"}`)
@@ -160,50 +172,54 @@ func TestOAuthFlowStartErrors(t *testing.T) {
 	db := newTestDB(t)
 	noteID := createNote(t, db, "Masto")
 
-	cases := map[string]struct {
-		params  string
-		wantErr string
-	}{
-		"no redirect base": {
-			params:  `{"instance":"` + mock.instance + `"}`,
-			wantErr: "redirect_base",
-		},
-		"redirect base with path": {
-			params:  `{"instance":"` + mock.instance + `","redirect_base":"https://app.example.org/sub"}`,
-			wantErr: "origin without a path",
-		},
-		"redirect base with query": {
-			params:  `{"instance":"` + mock.instance + `","redirect_base":"https://app.example.org?x=1"}`,
-			wantErr: "origin without a path",
-		},
-		"bad scheme": {
-			params:  `{"instance":"` + mock.instance + `","redirect_base":"ftp://app.example.org"}`,
-			wantErr: "http(s) origin",
-		},
-		"no instance anywhere": {
-			params:  `{"redirect_base":"https://app.example.org"}`,
-			wantErr: "instance",
-		},
+	// Unset public_base_url: refused with an operator-actionable error no
+	// matter what redirect_base the client supplies — the client value is
+	// ignored entirely (L-9 residual), never a fallback.
+	config.Reset()
+	t.Cleanup(config.Reset)
+	for _, params := range []string{
+		`{"instance":"` + mock.instance + `"}`,
+		`{"instance":"` + mock.instance + `","redirect_base":"https://evil.example"}`,
+		`{"instance":"` + mock.instance + `","redirect_base":"ftp://evil.example"}`,
+		`{"instance":"` + mock.instance + `","redirect_base":"https://app.example.org/sub"}`,
+	} {
+		_, err := p.HandleAction(context.Background(), db, 0, noteID, "start_oauth", json.RawMessage(params))
+		var bre *notetype.BadRequestError
+		if !errors.As(err, &bre) {
+			t.Fatalf("unset public_base_url (params %s): want a BadRequestError, got %T: %v", params, err, err)
+		}
+		if !strings.Contains(err.Error(), "public_base_url") {
+			t.Fatalf("error %q must tell the operator to set public_base_url", err.Error())
+		}
 	}
-	for name, tc := range cases {
-		tc := tc
-		t.Run(name, func(t *testing.T) {
-			_, err := p.HandleAction(context.Background(), db, 0, noteID, "start_oauth", json.RawMessage(tc.params))
-			if err == nil {
-				t.Fatal("expected an error")
-			}
-			var bre *notetype.BadRequestError
-			if !errors.As(err, &bre) {
-				t.Fatalf("want a BadRequestError, got %T: %v", err, err)
-			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("error %q must mention %q", err.Error(), tc.wantErr)
-			}
-		})
+
+	// An invalid CONFIGURED public_base_url is refused the same way (the
+	// client-supplied origin must not rescue the flow).
+	config.Get().Server.PublicBaseURL = "https://notes.example.org/sub"
+	_, err := p.HandleAction(context.Background(), db, 0, noteID, "start_oauth", json.RawMessage(
+		`{"instance":"` + mock.instance + `","redirect_base":"https://app.example.org"}`))
+	var bre *notetype.BadRequestError
+	if !errors.As(err, &bre) {
+		t.Fatalf("invalid configured public_base_url: want a BadRequestError, got %T: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), "public_base_url") {
+		t.Fatalf("error %q must mention the invalid public_base_url", err.Error())
+	}
+
+	// No instance anywhere still fails on the instance, before the
+	// redirect base is resolved.
+	config.Reset()
+	_, err = p.HandleAction(context.Background(), db, 0, noteID, "start_oauth", json.RawMessage(
+		`{"redirect_base":"https://app.example.org"}`))
+	if !errors.As(err, &bre) {
+		t.Fatalf("no instance: want a BadRequestError, got %T: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), "instance") {
+		t.Fatalf("error %q must mention the instance", err.Error())
 	}
 }
 
-func TestOAuthRedirectBasePrefersConfiguredPublicURL(t *testing.T) {
+func TestOAuthRedirectBaseConfigOnly(t *testing.T) {
 	mock := newMockMastodon(t)
 	db := newTestDB(t)
 	noteID := createNote(t, db, "Masto")
@@ -211,9 +227,7 @@ func TestOAuthRedirectBasePrefersConfiguredPublicURL(t *testing.T) {
 	// With public_base_url configured, it wins over the tab origin — a
 	// port-forwarded or proxy-redirected tab sitting on http://localhost:8080
 	// must NOT register localhost as the OAuth bounce URL.
-	config.Reset()
-	t.Cleanup(config.Reset)
-	config.Get().Server.PublicBaseURL = "https://notes.example.org"
+	requirePublicBaseURL(t, "https://notes.example.org")
 
 	res := startOAuthViaAction(t, &Plugin{}, db, noteID,
 		`{"instance":"`+mock.instance+`","redirect_base":"http://localhost:8080"}`)
@@ -234,15 +248,28 @@ func TestOAuthRedirectBasePrefersConfiguredPublicURL(t *testing.T) {
 		t.Fatalf("stored redirect_uri = %q, want the configured public URL", ruri)
 	}
 
-	// Unset → the frontend-supplied tab origin is the fallback.
-	config.Reset()
+	// A client-supplied evil origin is ignored entirely: the registered
+	// redirect stays the configured one.
 	res = startOAuthViaAction(t, &Plugin{}, db, noteID,
-		`{"instance":"`+mock.instance+`","redirect_base":"http://192.168.1.5:8080"}`)
-	if !strings.Contains(res.AuthorizeURL, "redirect_uri=http%3A%2F%2F192.168.1.5%3A8080") {
-		t.Fatalf("unset public_base_url must fall back to the tab origin: %s", res.AuthorizeURL)
+		`{"instance":"`+mock.instance+`","redirect_base":"https://evil.example"}`)
+	if res.RedirectBase != "https://notes.example.org" {
+		t.Fatalf("redirect_base = %q, want the configured public URL (client value ignored)", res.RedirectBase)
 	}
-	if res.RedirectBase != "http://192.168.1.5:8080" {
-		t.Fatalf("redirect_base = %q, want the tab origin fallback", res.RedirectBase)
+	if !strings.Contains(res.AuthorizeURL, "redirect_uri=https%3A%2F%2Fnotes.example.org") {
+		t.Fatalf("evil client origin leaked into the authorize URL: %s", res.AuthorizeURL)
+	}
+
+	// Unset → refused with a clear operator error; there is no
+	// client-supplied fallback anymore.
+	config.Reset()
+	_, err := (&Plugin{}).HandleAction(context.Background(), db, 0, noteID, "start_oauth", json.RawMessage(
+		`{"instance":"`+mock.instance+`","redirect_base":"http://192.168.1.5:8080"}`))
+	var bre *notetype.BadRequestError
+	if !errors.As(err, &bre) {
+		t.Fatalf("unset public_base_url: want a BadRequestError, got %T: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), "public_base_url") {
+		t.Fatalf("error %q must tell the operator to set public_base_url", err.Error())
 	}
 }
 
@@ -256,6 +283,7 @@ func TestOAuthClientIdentity(t *testing.T) {
 	db := newTestDB(t)
 	noteID := createNote(t, db, "Masto")
 	p := &Plugin{}
+	requirePublicBaseURL(t, "https://notes.example.org")
 
 	registeredApps := func() []url.Values {
 		mock.mu.Lock()
@@ -308,6 +336,7 @@ func TestOAuthCompleteErrors(t *testing.T) {
 	mock := newMockMastodon(t)
 	db := newTestDB(t)
 	noteID := createNote(t, db, "Masto")
+	requirePublicBaseURL(t, "https://app.example.org")
 
 	// Unknown state.
 	if _, err := CompleteOAuth(context.Background(), db, "code-ok", "no-such-state"); err == nil {

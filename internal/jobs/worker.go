@@ -223,10 +223,22 @@ func (m *Manager) execute(claim dqClaim, fast bool) {
 		log.Printf("jobs: worker=%d timed-out run=%d %s", claim.workerID, claim.runID, formatJobMeta(meta))
 		return
 	case cancelled && (taskErr == nil || errors.Is(taskErr, context.Canceled)):
-		// Cancelled (user or shutdown): if CancelRun already flipped
-		// the row its transaction bumped the stats and this finishRun
-		// no-ops; otherwise (shutdown) it wins here. Either way the
-		// run is finalized and counted exactly once.
+		// Cancelled (user or shutdown). On graceful shutdown the run is
+		// REQUEUED instead of finalized: a crash would re-plan it via
+		// zombie recovery, so a graceful stop must not lose one-shot
+		// work either. A user cancel committed its terminal write first
+		// (CancelRun), so the guarded requeue no-ops against it and the
+		// row stays cancelled — exactly-once is preserved either way.
+		if m.shuttingDown.Load() {
+			log.Printf("jobs: worker=%d requeueing interrupted run=%d %s on shutdown",
+				claim.workerID, claim.runID, formatJobMeta(meta))
+			m.requeueOnShutdown(claim.runID)
+			return
+		}
+		// User cancel: if CancelRun already flipped the row its
+		// transaction bumped the stats and this finishRun no-ops;
+		// otherwise this wins here. Either way the run is finalized and
+		// counted exactly once.
 		log.Printf("jobs: worker=%d cancelled run=%d %s duration=%s",
 			claim.workerID, claim.runID, formatJobMeta(meta), time.Since(started))
 		m.finishRun(claim.runID, claim.defID, meta, StatusCancelled, "", "Cancelled", durationMS)
@@ -285,6 +297,38 @@ func (m *Manager) unclaimOnShutdown(claim dqClaim) {
 		return
 	}
 	log.Printf("jobs: shutdown unclaimed run=%d back to planned", claim.runID)
+}
+
+// requeueOnShutdown returns a run interrupted by graceful shutdown to the
+// planned queue, due immediately, with the worker claim cleared (so the
+// watchdog's lost-claim sweep and the next boot's zombie recovery never
+// mistake it for a wedged or crashed run — no double-run). The UPDATE is
+// guarded by the non-terminal statuses: a concurrent user cancel or
+// watchdog timeout that already finalized the row wins, and this call
+// no-ops — the same exactly-once discipline as every other transition.
+// No stats ledger bump: requeueing is not a terminal transition.
+func (m *Manager) requeueOnShutdown(runID int64) {
+	res, err := m.db.Exec(
+		`UPDATE job_runs
+		 SET status = ?, started_at = NULL, progress_at = NULL, worker_id = NULL,
+		     next_run_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+		 WHERE id = ? AND status IN (?, ?)`,
+		StatusPlanned, runID, StatusRunning, StatusPlanned,
+	)
+	if err != nil {
+		// Leave the row running: the next startup's zombie recovery
+		// resets it — never worse than a crash mid-run.
+		log.Printf("jobs: shutdown requeue run=%d failed: %v", runID, err)
+		return
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		// A concurrent cancel/timeout finalized the row first — the
+		// guarded transition kept it exactly-once; nothing to undo.
+		log.Printf("jobs: shutdown requeue run=%d skipped (row already finalized)", runID)
+		return
+	}
+	log.Printf("jobs: shutdown requeued run=%d back to planned", runID)
 }
 
 // runTaskWithRecover invokes the task, converting a panic into an error

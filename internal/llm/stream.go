@@ -14,6 +14,7 @@ package llm
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -150,13 +151,27 @@ type chatStreamChunk struct {
 // stripped from the answer). Stats accounting mirrors Complete: usage is
 // taken from the backend's final usage chunk when it sends one
 // (stream_options.include_usage), else the call is counted with zero tokens.
+//
+// It is the pre-context compatibility wrapper; callers that hold a context
+// (request handlers, job runs) should use CompleteStreamContext so a canceled
+// ctx aborts the in-flight stream instead of pinning the backend's
+// concurrency slot until the request timeout.
 func (c *ChatClient) CompleteStream(messages []ChatMessage, onDelta func(ChatDelta) error) (string, string, error) {
+	return c.CompleteStreamContext(context.Background(), messages, onDelta)
+}
+
+// CompleteStreamContext is the context-aware variant of CompleteStream: the
+// request is built with http.NewRequestWithContext, so canceling ctx aborts
+// the in-flight stream. The throttled transport honors req.Context() for
+// cooldown waits, concurrency-slot waits, and retries, so a canceled run
+// releases the backend's semaphore slot promptly rather than wedging it.
+func (c *ChatClient) CompleteStreamContext(ctx context.Context, messages []ChatMessage, onDelta func(ChatDelta) error) (string, string, error) {
 	internal := make([]chatMessage, len(messages))
 	for i, m := range messages {
 		internal[i] = chatMessage(m)
 	}
 	start := time.Now()
-	answer, thinking, usage, err := c.doCompleteStream(internal, onDelta)
+	answer, thinking, usage, err := c.doCompleteStream(ctx, internal, onDelta)
 	stats := CallStats{
 		Usage:            c.Usage,
 		Source:           c.Source,
@@ -176,7 +191,7 @@ func (c *ChatClient) CompleteStream(messages []ChatMessage, onDelta func(ChatDel
 	return answer, thinking, err
 }
 
-func (c *ChatClient) doCompleteStream(messages []chatMessage, onDelta func(ChatDelta) error) (string, string, *chatUsage, error) {
+func (c *ChatClient) doCompleteStream(ctx context.Context, messages []chatMessage, onDelta func(ChatDelta) error) (string, string, *chatUsage, error) {
 	reqBody := chatCompletionRequest{
 		Model:         c.Model,
 		Messages:      messages,
@@ -189,7 +204,7 @@ func (c *ChatClient) doCompleteStream(messages []chatMessage, onDelta func(ChatD
 	}
 
 	url := OpenAIEndpoint(c.BaseURL, "chat/completions")
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return "", "", nil, fmt.Errorf("create request: %w", err)
 	}

@@ -21,7 +21,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"os"
+
+	"github.com/BurntSushi/toml"
 )
 
 const NonceSize = 12 // AES-GCM standard nonce size (96 bits)
@@ -142,6 +145,51 @@ const (
 	// against unbounded allocation.
 	maxLegacyOneShotBytes = 512 << 20
 )
+
+// AcceptLegacyV1 controls whether legacy MEB1 version-1 stream objects may
+// be restored. The default (true) keeps old backups readable. Version 1 has
+// no authenticated end marker, so a multi-chunk v1 object truncated to a
+// chunk boundary is byte-identical to a legitimate shorter v1 object —
+// truncation at a chunk boundary is undetectable (audit finding, MEB1 v1
+// residual). Operators who want truncation-proof restores only can refuse
+// v1 entirely with [backup] accept_legacy_v1 = false in config.toml (the
+// restore tool applies it via ApplyConfigFile) or
+// MENTIS_BACKUP_ACCEPT_LEGACY_V1=0 in the environment.
+//
+// This is a package-level policy var (mirroring llm.AllowPrivateHosts)
+// because internal/backup deliberately does not depend on internal/config.
+var AcceptLegacyV1 = true
+
+func init() {
+	if os.Getenv("MENTIS_BACKUP_ACCEPT_LEGACY_V1") == "0" {
+		AcceptLegacyV1 = false
+	}
+}
+
+// backupFileConfig mirrors the [backup] section of config.toml. It lives
+// here rather than in internal/config so the restore policy can be wired
+// without a config-package dependency; unknown keys are ignored.
+type backupFileConfig struct {
+	Backup struct {
+		AcceptLegacyV1 *bool `toml:"accept_legacy_v1"`
+	} `toml:"backup"`
+}
+
+// ApplyConfigFile reads the [backup] section of the TOML config file at path
+// and applies it to the package restore policy. Absent keys leave the
+// current policy unchanged, so a config without a [backup] section keeps
+// the defaults. The process-wide policy is intended to be set once at
+// startup (the restore CLI calls this right after loading its config).
+func ApplyConfigFile(path string) error {
+	var fc backupFileConfig
+	if _, err := toml.DecodeFile(path, &fc); err != nil {
+		return fmt.Errorf("decode backup config %s: %w", path, err)
+	}
+	if fc.Backup.AcceptLegacyV1 != nil {
+		AcceptLegacyV1 = *fc.Backup.AcceptLegacyV1
+	}
+	return nil
+}
 
 // EncryptToWriterStream encrypts src into dst using the chunked streaming
 // format. It is the background-context compatibility wrapper; use
@@ -350,6 +398,18 @@ func decryptStreamToWriter(ctx context.Context, src io.Reader, key []byte, dst i
 	version := header[4]
 	if version != streamVersion1 && version != streamVersion {
 		return fmt.Errorf("unsupported stream format version: %d", version)
+	}
+	if version == streamVersion1 {
+		// Audit finding (MEB1 v1 residual): version 1 ends at EOF with no
+		// authenticated final marker, so a multi-chunk v1 object truncated
+		// to exactly a chunk boundary is byte-identical to a legitimate
+		// shorter v1 object — the truncation is undetectable. Warn loudly on
+		// EVERY v1 restore, and refuse v1 outright when the operator has
+		// disabled legacy restores.
+		log.Printf("SECURITY WARNING: restoring legacy MEB1 v1 backup object: the v1 format has no authenticated end marker, so truncation at a chunk boundary is undetectable; verify the restored data carefully and re-encrypt old backups in the current format")
+		if !AcceptLegacyV1 {
+			return fmt.Errorf("version 1 stream refused: legacy v1 restores are disabled (accept_legacy_v1 is false; set [backup] accept_legacy_v1 = true in config.toml or unset MENTIS_BACKUP_ACCEPT_LEGACY_V1 to allow them)")
+		}
 	}
 	nonce := header[5:]
 

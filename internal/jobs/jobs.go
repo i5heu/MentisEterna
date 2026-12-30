@@ -214,6 +214,13 @@ type Manager struct {
 	done     chan struct{}
 	stopOnce sync.Once
 
+	// shuttingDown is set by Stop BEFORE any task context is cancelled,
+	// so a worker whose task returns after the cancellation can tell a
+	// graceful shutdown apart from a user cancel: shutdown requeues the
+	// interrupted run (next boot picks it up), a user cancel finalizes
+	// it as cancelled.
+	shuttingDown atomic.Bool
+
 	// notify wakes idle workers immediately after an enqueue or a
 	// scheduler tick (buffered 1, non-blocking kick).
 	notify chan struct{}
@@ -381,16 +388,25 @@ func (m *Manager) Start() error {
 
 // Stop signals all goroutines to stop, cancels the contexts of running
 // tasks, and waits for workers to finish (with a 30 s timeout). Tasks
-// that observe their context finalize as cancelled; leftover "running"
-// rows are reset to planned by the next startup's zombie recovery. Stop
-// is idempotent.
+// that observe their context have their runs REQUEUED to planned (due
+// immediately, worker claim cleared) instead of finalized as cancelled:
+// a crash would re-plan them via zombie recovery, so a graceful shutdown
+// must not lose one-shot runs (vss_index/OCR/STT/auto-tags) either. The
+// next Start picks the requeued rows up. User-initiated cancels
+// (CancelRun) still finalize as cancelled. Leftover "running" rows whose
+// tasks ignore their context past the wait timeout are reset to planned
+// by the next startup's zombie recovery. Stop is idempotent.
 func (m *Manager) Stop() {
 	m.stopOnce.Do(func() {
+		// Mark shutdown first: workers read this flag when their task
+		// returns after the cancellation below.
+		m.shuttingDown.Store(true)
 		close(m.stop)
 
 		// Cancel running tasks so wedged tasks let go promptly; the
-		// workers then finalize the runs as cancelled (no auto-retry —
-		// cron jobs re-enqueue on their next tick anyway).
+		// workers then requeue the interrupted runs (no auto-retry, no
+		// terminal stats bump — the run simply stays queued for the
+		// next process).
 		m.activeMu.Lock()
 		for _, ar := range m.active {
 			ar.cancel()

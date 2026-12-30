@@ -255,7 +255,7 @@ func (s *Server) archiveChat(w http.ResponseWriter, r *http.Request) {
 	// The final "answer" event carries the full text for consumers that
 	// do not assemble deltas (and for tests).
 	release = llm.BeginBackendUse(client)
-	answer, thinking, err := client.CompleteStream(messages, func(d llm.ChatDelta) error {
+	answer, thinking, err := client.CompleteStreamContext(r.Context(), messages, func(d llm.ChatDelta) error {
 		if d.Thinking != "" {
 			if !send(chatStreamEvent{Type: "thinking.delta", Delta: d.Thinking}) {
 				return io.ErrClosedPipe

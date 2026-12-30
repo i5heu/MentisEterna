@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,25 @@ import (
 // This allows mocking in tests without requiring a running LocalAI instance.
 type OCRer interface {
 	RunOCR(imageData []byte) (string, error)
+}
+
+// ContextOCRer is implemented by OCR clients whose recognition honors a
+// context (the production *OCRClient does). RunOCRWithContext prefers it so a
+// canceled run aborts the in-flight HTTP request; plain OCRer mocks fall back
+// to the pre-context method.
+type ContextOCRer interface {
+	RunOCRContext(ctx context.Context, imageData []byte) (string, error)
+}
+
+// RunOCRWithContext runs OCR honoring ctx when the client supports it (see
+// ContextOCRer), falling back to the plain OCRer method otherwise. Callers
+// that hold a context (job runs) should use this instead of calling
+// OCRer.RunOCR directly.
+func RunOCRWithContext(ctx context.Context, c OCRer, imageData []byte) (string, error) {
+	if cc, ok := c.(ContextOCRer); ok {
+		return cc.RunOCRContext(ctx, imageData)
+	}
+	return c.RunOCR(imageData)
 }
 
 // OCRClient communicates with a LocalAI instance to perform OCR using
@@ -67,7 +87,18 @@ type visionCompletionResponse struct {
 // RunOCR sends image bytes (PNG, JPEG, etc.) to the LocalAI
 // /v1/chat/completions endpoint as a base64 data URL in a multimodal
 // content array and returns the recognized text.
+// It is the pre-context compatibility wrapper; callers that hold a context
+// should use RunOCRContext (or RunOCRWithContext) so a canceled run aborts
+// the in-flight request.
 func (c *OCRClient) RunOCR(imageData []byte) (string, error) {
+	return c.RunOCRContext(context.Background(), imageData)
+}
+
+// RunOCRContext is the context-aware variant of RunOCR: the request is built
+// with http.NewRequestWithContext, so canceling ctx aborts the in-flight
+// recognition (the throttled transport honors req.Context() for cooldown
+// waits, concurrency-slot waits, and retries).
+func (c *OCRClient) RunOCRContext(ctx context.Context, imageData []byte) (string, error) {
 	// Detect MIME type from image header bytes
 	mime := detectImageMIME(imageData)
 	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(imageData)
@@ -102,7 +133,12 @@ func (c *OCRClient) RunOCR(imageData []byte) (string, error) {
 	}
 
 	url := OpenAIEndpoint(c.BaseURL, "chat/completions")
-	resp, err := c.http.Post(url, "application/json", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return "", fmt.Errorf("create OCR request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("localai OCR request: %w", err)
 	}

@@ -47,6 +47,15 @@ var ErrDeviceQueueFull = errors.New("device queue is full")
 // ErrDeviceQueueClosed wraps transient database failures.
 var ErrDeviceQueueUnavailable = errors.New("device queue unavailable")
 
+// ErrDeviceRegistryConflict is returned when a connection tries to announce a
+// device id that the registry already attributes to a DIFFERENT account
+// (device-frontend #5 residual). Proof-of-possession already requires the
+// victim's private key for such a claim; this refusal is defense in depth.
+// Note: registerSeen itself keeps its historical last-wins upsert semantics
+// (pinned by existing tests); the refusal is enforced at the hello layer in
+// registerDevice, which is the only production caller.
+var ErrDeviceRegistryConflict = errors.New("device id already registered to another account")
+
 type deviceQueueConfig struct {
 	TTL         time.Duration
 	MaxMessages int

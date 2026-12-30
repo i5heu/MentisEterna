@@ -47,7 +47,11 @@ func (s *Server) syncEmbeddingTask(ctx context.Context, rt *jobs.RunContext) (st
 		return "", err
 	}
 
-	doc, err := searchindex.LoadDocumentContext(ctx, db, p.NoteID)
+	// Ancestor privacy: when the embedding endpoint is remote, titles of
+	// high_private ANCESTORS must not reach it through this note's path
+	// segments (the note itself is already guarded above). Local endpoints
+	// keep the unfiltered document (nil filter).
+	doc, err := searchindex.LoadDocumentContextFiltered(ctx, db, p.NoteID, s.ancestorFilterForEmbedding(ctx, db))
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Sprintf("Skipped note %d: deleted before indexing", p.NoteID), nil
 	}
@@ -69,6 +73,28 @@ func (s *Server) syncEmbeddingTask(ctx context.Context, rt *jobs.RunContext) (st
 func vssIndexJobPayload(noteID int64) []byte {
 	payload, _ := json.Marshal(map[string]interface{}{"note_id": noteID})
 	return payload
+}
+
+// ancestorFilterForEmbedding returns the ancestor-title privacy filter for
+// the embedding task: nil for local endpoints (unfiltered document), and for
+// remote endpoints a filter that excludes high_private ancestors from the
+// document's path segments. A filter query error aborts the document load
+// (fail closed).
+func (s *Server) ancestorFilterForEmbedding(ctx context.Context, db *sql.DB) searchindex.AncestorFilter {
+	if !llm.ClientEndpointIsRemote(s.llm) {
+		return nil
+	}
+	return func(ancestorID int64) (bool, error) {
+		var private int
+		err := db.QueryRowContext(ctx, `SELECT high_private FROM notes WHERE id = ?`, ancestorID).Scan(&private)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return private != 0, nil
+	}
 }
 
 func titleGenerationJobPayload(noteID int64) []byte {
@@ -608,6 +634,46 @@ func (s *Server) generateAndPersistAutoTags(ctx context.Context, db *sql.DB, not
 	return s.generateAndPersistAutoTagsWithActiveLease(ctx, db, noteID)
 }
 
+// loadAllKnownTagsForClient returns the global tag vocabulary for the
+// auto-tag prompt. When the auto-tag client's endpoint is remote, tag names
+// used ONLY by high_private notes are excluded — a private note's unique tag
+// must not leak into a remote prompt — while tags shared with at least one
+// non-private note stay. Local/LAN endpoints get the unfiltered vocabulary
+// (loadAllKnownTags), matching the server privacy guard's semantics.
+func loadAllKnownTagsForClient(ctx context.Context, db *sql.DB, client any) ([]string, error) {
+	if !llm.ClientEndpointIsRemote(client) {
+		return loadAllKnownTags(db)
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT DISTINCT t.name
+		FROM tags t
+		WHERE EXISTS (
+			SELECT 1 FROM tags_refs tr
+			JOIN notes n ON n.id = tr.note_id
+			WHERE tr.tag_id = t.id AND n.high_private = 0
+		)
+		   OR EXISTS (
+			SELECT 1 FROM auto_tags_refs atr
+			JOIN notes n ON n.id = atr.note_id
+			WHERE atr.tag_id = t.id AND n.high_private = 0
+		)
+		ORDER BY t.name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
 func (s *Server) generateAndPersistAutoTagsWithActiveLease(ctx context.Context, db *sql.DB, noteID int64) ([]string, error) {
 	if s.autoTagger == nil {
 		return nil, fmt.Errorf("auto tags: no chat client configured")
@@ -642,7 +708,7 @@ func (s *Server) generateAndPersistAutoTagsWithActiveLease(ctx context.Context, 
 	if manualTags == nil {
 		manualTags = []string{}
 	}
-	knownTags, err := loadAllKnownTags(db)
+	knownTags, err := loadAllKnownTagsForClient(ctx, db, s.autoTagger)
 	if err != nil {
 		return nil, fmt.Errorf("auto tags: load known tags: %w", err)
 	}

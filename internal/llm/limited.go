@@ -38,3 +38,10 @@ func readErrorPreview(body io.Reader) []byte {
 	data, _ := io.ReadAll(io.LimitReader(body, maxMediaErrorResponseBytes))
 	return data
 }
+
+// maxEmbeddingResponseBytes bounds one embedding response body BEFORE it is
+// decoded (M-14 residual): a hostile provider must not be able to force an
+// unbounded read ahead of the dimension check. Legitimate embeddings are
+// orders of magnitude smaller (2560 float64s ≈ 50 KB as JSON). It is a
+// variable so tests can lower it.
+var maxEmbeddingResponseBytes int64 = 8 << 20

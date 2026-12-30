@@ -594,10 +594,15 @@ func restoreBareDatabaseContext(ctx context.Context, src io.Reader, outputPath s
 //     write — a planted trigger re-arms a backdoor that integrity_check
 //     cannot see, under any name.
 //   - Every view is DROPPED. The application never creates views.
-//   - Credential and transient queue tables are WIPED (sessions,
-//     webauthn_credentials, secrets, note_outbox, upload_sessions): a planted
-//     session row or passkey credential is a permanent passwordless login,
-//     and pending outbox/upload intents auto-execute at boot.
+//   - Credential and transient queue tables are WIPED (auth, sessions,
+//     webauthn_credentials, secrets, note_outbox, upload_sessions,
+//     device_queue, device_registry): a planted session row or passkey
+//     credential is a permanent passwordless login, a planted auth row is a
+//     permanent password login, and pending outbox/upload/device intents
+//     auto-execute at boot. Wiping auth means the next boot requires
+//     MENTIS_INITIAL_PASSWORD (initAdminPassword refuses to boot with no
+//     password set) — the operator re-establishes the admin credential
+//     deliberately instead of inheriting whatever the backup carried.
 //   - Non-terminal job_runs rows (planned/running) are DELETED: workers would
 //     otherwise execute attacker-supplied job payloads at boot. Terminal rows
 //     are history and are kept.
@@ -628,13 +633,22 @@ func validateRestoredDatabaseContext(ctx context.Context, path string) error {
 }
 
 // restoreWipedTables are emptied on every restore: credential material and
-// transient queues must never survive a restore (data-only restore).
+// transient queues must never survive a restore (data-only restore). This
+// includes auth: a restored password hash would let whoever holds the
+// backup key log in as admin, so the next boot deliberately demands
+// MENTIS_INITIAL_PASSWORD to re-establish the credential (see
+// initAdminPassword in internal/server). device_registry/device_queue are
+// wiped for the same reason: a planted device identity or queued message
+// would auto-trust or auto-deliver at boot.
 var restoreWipedTables = []string{
+	"auth",
 	"sessions",
 	"webauthn_credentials",
 	"secrets",
 	"note_outbox",
 	"upload_sessions",
+	"device_queue",
+	"device_registry",
 }
 
 // restoreKnownTables lists the core tables the application's migrations

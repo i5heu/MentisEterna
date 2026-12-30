@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -111,17 +112,39 @@ func (l llmSummarizer) BeginUse() func() {
 	return llm.BeginBackendUse(l.client)
 }
 
+// failClosedSummarizer mirrors failClosedClassifier for the summarize pass:
+// every Summarize call returns the resolution error so no request ever
+// leaves the machine (fail closed).
+type failClosedSummarizer struct{ err error }
+
+func (f failClosedSummarizer) Summarize(_, _ string) (string, error) { return "", f.err }
+func (f failClosedSummarizer) BeginUse() func()                      { return func() {} }
+
 // newSummarizer is the production seam for tests. It resolves through the
 // app's single llm_inferencer note exactly like newClassifier does, but for
 // the "rss_summarize" usage — so summaries can run on a cheaper tier than
-// the evaluation. {local: true} pins or no binding fall back to the
-// config.toml feature client (small tier by default).
+// the evaluation. Resolution goes through the privacy guard WITH the reader
+// note id (the note whose articles are being summarized): a high_private
+// reader's summarization is downgraded to the local LLM — or refused when
+// no local endpoint exists — the same way classification is guarded.
+// {local: true} pins or no binding fall back to the config.toml feature
+// client (small tier by default). On resolver failure the config client is
+// used only when its endpoint is verified local; otherwise the summarizer
+// fails closed (failClosedSummarizer).
 var newSummarizer = func(db *sql.DB, noteID int64) summarizer {
-	client, _, err := llminferencer.ResolveChat(db, "rss_summarize")
-	if err != nil || client == nil {
-		return llmSummarizer{client: llminferencer.NewConfigChatClient(db, "rss_summarize")}
+	client, _, err := llminferencer.ResolveChatForNotes(db, "rss_summarize", noteID)
+	if err == nil && client != nil {
+		return llmSummarizer{client: client}
 	}
-	return llmSummarizer{client: client}
+	// Guarded fallback: a verified-LOCAL config client stays inside the
+	// operator's trust zone even when the privacy check could not run.
+	if local := llminferencer.NewConfigChatClient(db, "rss_summarize"); local != nil && !llm.ClientEndpointIsRemote(local) {
+		return llmSummarizer{client: local}
+	}
+	if err == nil {
+		err = fmt.Errorf("rss: summarize: no client resolved")
+	}
+	return failClosedSummarizer{err: err}
 }
 
 // summarizeUserMessage builds the user message for one article (same shape as
@@ -462,6 +485,13 @@ func summarizePendingItems(db *sql.DB, noteID int64, cfg Config) int {
 	}
 
 	sum := newSummarizer(db, noteID)
+	if fc, ok := sum.(failClosedSummarizer); ok {
+		// Fail closed: resolution failed and no verified-local fallback
+		// exists — skip the drain (items stay pending) with a logged
+		// warning rather than sending article content to a remote endpoint.
+		log.Printf("rss: summarize: skipping reader %d: %v", noteID, fc.err)
+		return contentless
+	}
 	release := sum.BeginUse()
 	defer release()
 

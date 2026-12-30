@@ -488,13 +488,31 @@ func (s *Server) getNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, n)
 }
 
-func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	id, ok := noteID(w, r)
-	if !ok {
-		return
-	}
-	var in struct {
+// updateNoteInput is the PUT /notes/{id} request body. Field presence is
+// tracked separately from field values: an OMITTED field preserves the
+// note's current value, while an explicit null clears it (parent_id
+// detaches) or resets it to the default (title/body/type/tags) — a plain
+// pointer cannot distinguish the two, and treating omission as the zero
+// value silently detached parents, reset types to "standard", wiped tags,
+// and appended empty body revisions. The frontend's save path always sends
+// the complete object, so its full-replace behavior is unchanged; partial
+// clients stop destroying fields they did not mean to touch.
+type updateNoteInput struct {
+	Title       string
+	Body        string
+	ParentID    *int64
+	Type        string
+	CustomData  json.RawMessage
+	Tags        []string
+	HighPrivate *bool
+
+	present map[string]bool
+}
+
+// UnmarshalJSON decodes the known fields and records which keys appeared in
+// the request object.
+func (in *updateNoteInput) UnmarshalJSON(b []byte) error {
+	var fields struct {
 		Title       string          `json:"title"`
 		Body        string          `json:"body"`
 		ParentID    *int64          `json:"parent_id"`
@@ -503,24 +521,107 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		Tags        []string        `json:"tags"`
 		HighPrivate *bool           `json:"high_private"`
 	}
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err != nil {
+		return err
+	}
+	in.Title = fields.Title
+	in.Body = fields.Body
+	in.ParentID = fields.ParentID
+	in.Type = fields.Type
+	in.CustomData = fields.CustomData
+	in.Tags = fields.Tags
+	in.HighPrivate = fields.HighPrivate
+	in.present = make(map[string]bool, len(keys))
+	for k := range keys {
+		in.present[k] = true
+	}
+	return nil
+}
+
+// has reports whether the field appeared in the request JSON.
+func (in *updateNoteInput) has(field string) bool { return in.present[field] }
+
+func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := noteID(w, r)
+	if !ok {
+		return
+	}
+	var in updateNoteInput
 	if !s.decodeJSONBody(w, r, &in) {
 		return
 	}
 	in.CustomData = normalizeCustomData(in.CustomData)
-	userProvidedTitle := strings.TrimSpace(in.Title) != ""
-	if !userProvidedTitle {
-		in.Title = "Untitled"
+
+	// Upload placeholders resolve only when a body was actually sent; an
+	// omitted body must not touch the revision chain at all.
+	var resolvedBody string
+	if in.has("body") {
+		var err error
+		resolvedBody, err = s.resolveUploadPlaceholdersContext(ctx, id, in.Body)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
-	if in.Type == "" {
-		in.Type = "standard"
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		writeErr(w, err)
+		return
 	}
-	if !s.validNoteType(in.Type) {
-		http.Error(w, fmt.Sprintf("unknown note type %q", in.Type), http.StatusBadRequest)
+	defer func() { _ = tx.Rollback() }()
+
+	// Current values: omitted fields preserve these (presence semantics,
+	// see updateNoteInput).
+	var curTitle, curType string
+	var previousParentID sql.NullInt64
+	if err := tx.QueryRow(`SELECT title, parent_id, type FROM notes WHERE id = ?`, id).Scan(&curTitle, &previousParentID, &curType); errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	} else if err != nil {
+		writeErr(w, err)
 		return
 	}
 
-	// Validate custom data against the plugin.
-	if plugin, exists := s.pluginRegistry()[in.Type]; exists && len(in.CustomData) > 0 {
+	// Effective values: present fields win — an explicit null parent_id
+	// clears, an explicit blank title/type falls back to the defaults as
+	// before — omitted fields keep the current value.
+	title := curTitle
+	userProvidedTitle := true
+	if in.has("title") {
+		userProvidedTitle = strings.TrimSpace(in.Title) != ""
+		title = in.Title
+		if !userProvidedTitle {
+			title = "Untitled"
+		}
+	}
+	noteType := curType
+	if in.has("type") {
+		noteType = in.Type
+		if noteType == "" {
+			noteType = "standard"
+		}
+	}
+	if !s.validNoteType(noteType) {
+		http.Error(w, fmt.Sprintf("unknown note type %q", noteType), http.StatusBadRequest)
+		return
+	}
+	parentID := (*int64)(nil)
+	if previousParentID.Valid {
+		v := previousParentID.Int64
+		parentID = &v
+	}
+	if in.has("parent_id") {
+		parentID = in.ParentID // explicit null detaches; a value re-parents
+	}
+
+	// Validate custom data against the plugin of the EFFECTIVE type.
+	if plugin, exists := s.pluginRegistry()[noteType]; exists && len(in.CustomData) > 0 {
 		if cv, ok := plugin.(notetype.ConfigValidator); ok {
 			if err := cv.ValidateConfig(in.CustomData); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -529,30 +630,9 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resolvedBody, err := s.resolveUploadPlaceholdersContext(ctx, id, in.Body)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var previousParentID sql.NullInt64
-	if err := tx.QueryRow(`SELECT parent_id FROM notes WHERE id = ?`, id).Scan(&previousParentID); errors.Is(err, sql.ErrNoRows) {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	} else if err != nil {
-		writeErr(w, err)
-		return
-	}
-
 	// Singleton note types (one per app) — the note itself is excluded so
 	// an existing singleton note can still be edited.
-	if err := singletonCheckWithRegistry(tx, s.pluginRegistry(), in.Type, id); err != nil {
+	if err := singletonCheckWithRegistry(tx, s.pluginRegistry(), noteType, id); err != nil {
 		var badReq *notetype.BadRequestError
 		if errors.As(err, &badReq) {
 			http.Error(w, badReq.Error(), http.StatusBadRequest)
@@ -563,8 +643,9 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Tree integrity: refuse self-parenting and cycles (checked inside the
-	// transaction so the walk and the UPDATE see the same state).
-	if in.ParentID != nil {
+	// transaction so the walk and the UPDATE see the same state). Only a
+	// presented parent_id needs validation; an omitted one is unchanged.
+	if in.has("parent_id") && in.ParentID != nil {
 		if err := validateParentRef(tx, id, *in.ParentID); err != nil {
 			var badReq *notetype.BadRequestError
 			if errors.As(err, &badReq) {
@@ -582,7 +663,7 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, err := tx.Exec(`UPDATE notes SET title = ?, parent_id = ?, type = ? WHERE id = ?`, in.Title, in.ParentID, in.Type, id)
+	res, err := tx.Exec(`UPDATE notes SET title = ?, parent_id = ?, type = ? WHERE id = ?`, title, parentID, noteType, id)
 	if err != nil {
 		if fkErr := parentFKError(err); fkErr != nil {
 			http.Error(w, fkErr.Error(), http.StatusBadRequest)
@@ -596,16 +677,30 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err = notebody.Insert(ctx, tx, id, resolvedBody); err != nil {
-		writeErr(w, err)
-		return
+	// Append a body revision only when a body was sent AND it differs from
+	// the latest revision: an omitted body preserves the current text, and
+	// a re-sent identical body must not spam the history.
+	if in.has("body") {
+		_, latest, lerr := notebody.LoadLatest(ctx, tx, id)
+		switch {
+		case lerr == nil && latest == resolvedBody:
+			// Unchanged body: keep the revision chain as is.
+		case lerr != nil && !errors.Is(lerr, sql.ErrNoRows):
+			writeErr(w, lerr)
+			return
+		default:
+			if err := notebody.Insert(ctx, tx, id, resolvedBody); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
 	}
 
-	// Let the plugin persist its config. Unlike create, this previously
-	// ran unconditionally — with no custom_data sent (or a JSON null,
+	// Let the plugin persist its config. Unlike create, this runs only
+	// when custom_data was sent — with no custom_data (or a JSON null,
 	// see normalizeCustomData) a plugin's delete-then-insert SaveConfig
 	// would wipe the persisted config on every unrelated note update.
-	if plugin, exists := s.pluginRegistry()[in.Type]; exists && len(in.CustomData) > 0 {
+	if plugin, exists := s.pluginRegistry()[noteType]; exists && len(in.CustomData) > 0 {
 		if cs, ok := plugin.(notetype.ConfigSaver); ok {
 			if err := cs.SaveConfig(ctx, tx, 0, id, in.CustomData); err != nil {
 				writeErr(w, err)
@@ -614,18 +709,22 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Save tags.
-	if err := saveTags(tx, id, in.Tags); err != nil {
-		writeErr(w, err)
-		return
+	// Save tags only when the field was sent: an omitted tags field
+	// preserves the current tags; a presented list (including an empty or
+	// null one) replaces them.
+	if in.has("tags") {
+		if err := saveTags(tx, id, in.Tags); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 
 	notifyIDs := []int64{id}
 	if previousParentID.Valid && previousParentID.Int64 > 0 {
 		notifyIDs = append(notifyIDs, previousParentID.Int64)
 	}
-	if in.ParentID != nil && *in.ParentID > 0 {
-		notifyIDs = append(notifyIDs, *in.ParentID)
+	if parentID != nil && *parentID > 0 {
+		notifyIDs = append(notifyIDs, *parentID)
 	}
 	effects := noteWriteEffects{
 		vssIndex: true, generateTitle: !userProvidedTitle,
@@ -639,12 +738,13 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if in.Type == "recipe" {
+	if noteType == "recipe" {
 		s.classifyRecipeIngredientsForNotes(id)
 	}
 
-	// Reconcile inline file refs from markdown body (after commit).
-	if s.mediaService != nil && resolvedBody != "" {
+	// Reconcile inline file refs from markdown body (after commit) — only
+	// when a body was actually sent.
+	if s.mediaService != nil && in.has("body") && resolvedBody != "" {
 		orphaned, err := s.mediaService.ReconcileInlineRefs(ctx, id, resolvedBody)
 		if err != nil {
 			log.Printf("media: reconcile inline refs for note %d: %v", id, err)
@@ -1022,10 +1122,31 @@ func (s *Server) getNoteChildren(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, children)
 }
 
+// maxNoteHistoryRevisions caps how many revisions GET /notes/{id}/history
+// returns per call: the endpoint previously returned ALL revisions with
+// full bodies, unbounded. The response stays a plain JSON array (backward
+// compatible); when the history is longer than the returned window the
+// X-Note-History-Truncated response header is set to "true". A ?limit=
+// query parameter selects a smaller window, bounded by this cap.
+const maxNoteHistoryRevisions = 200
+
 func (s *Server) getNoteHistory(w http.ResponseWriter, r *http.Request) {
 	id, ok := noteID(w, r)
 	if !ok {
 		return
+	}
+
+	limit := maxNoteHistoryRevisions
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			http.Error(w, "invalid limit", http.StatusBadRequest)
+			return
+		}
+		if n > maxNoteHistoryRevisions {
+			n = maxNoteHistoryRevisions
+		}
+		limit = n
 	}
 
 	// Verify note exists
@@ -1039,8 +1160,9 @@ func (s *Server) getNoteHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Fetch one row past the window so truncation is detectable.
 	rows, err := s.db.Query(
-		`SELECT id, note_id, body, created_at FROM updates WHERE note_id = ? ORDER BY id DESC`, id,
+		`SELECT id, note_id, body, created_at FROM updates WHERE note_id = ? ORDER BY id DESC LIMIT ?`, id, limit+1,
 	)
 	if err != nil {
 		writeErr(w, err)
@@ -1060,6 +1182,10 @@ func (s *Server) getNoteHistory(w http.ResponseWriter, r *http.Request) {
 	if err := rows.Err(); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if len(updates) > limit {
+		updates = updates[:limit]
+		w.Header().Set("X-Note-History-Truncated", "true")
 	}
 	writeJSON(w, http.StatusOK, updates)
 }

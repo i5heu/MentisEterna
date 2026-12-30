@@ -28,7 +28,28 @@ type loginThrottle struct {
 	now  func() time.Time
 	pair map[string]throttleState // keyed by username+ip: a block never leaks across clients
 	ip   map[string]throttleState
+	// verifySem bounds concurrent password verifications (argon2id, 64 MiB
+	// each). nil = unbounded (directly-constructed test throttles). When
+	// set, allowReserve acquires a slot atomically with the block check, so
+	// a concurrent burst cannot pass the check more times than there are
+	// slots (auth #3 residual: allow() and the semaphore acquire were
+	// separate critical sections).
+	verifySem chan struct{}
 }
+
+// loginAllowResult is the outcome of allowReserve.
+type loginAllowResult int
+
+const (
+	// loginAllowOK: the attempt may proceed; a verification slot is held
+	// and must be released via recordFailure/recordSuccess/releaseSlot.
+	loginAllowOK loginAllowResult = iota
+	// loginAllowBlocked: the throttle block is active; the returned wait is
+	// meaningful.
+	loginAllowBlocked
+	// loginAllowNoSlot: every verification slot is in flight.
+	loginAllowNoSlot
+)
 
 type throttleState struct {
 	Failures     int
@@ -90,7 +111,50 @@ func (l *loginThrottle) allow(username, ip string) (time.Duration, bool) {
 	return 0, true
 }
 
+// allowReserve is allow() plus an atomic in-flight verification-slot
+// reservation: the block check and the semaphore acquire happen under one
+// mutex hold, so a concurrent burst can never pass the check more times than
+// there are slots. When the throttle has no verifySem (directly-constructed
+// test throttles) it behaves exactly like allow().
+func (l *loginThrottle) allowReserve(username, ip string) (time.Duration, loginAllowResult) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now()
+	l.prune(now)
+
+	if wait, blocked := remainingDelay(l.pair[boundThrottleKey(username+"\x1f"+ip)], now); blocked {
+		return wait, loginAllowBlocked
+	}
+	if wait, blocked := remainingDelay(l.ip[boundThrottleKey(ip)], now); blocked {
+		return wait, loginAllowBlocked
+	}
+	if l.verifySem != nil {
+		select {
+		case l.verifySem <- struct{}{}:
+		default:
+			return 0, loginAllowNoSlot
+		}
+	}
+	return 0, loginAllowOK
+}
+
+// releaseSlot returns one in-flight verification slot. It is a no-op when
+// the throttle has no semaphore or no slot is held (non-blocking receive),
+// so recordFailure/recordSuccess remain safe for callers that never
+// reserved (existing tests, other code paths).
+func (l *loginThrottle) releaseSlot() {
+	if l == nil || l.verifySem == nil {
+		return
+	}
+	select {
+	case <-l.verifySem:
+	default:
+	}
+}
+
 func (l *loginThrottle) recordFailure(username, ip string) {
+	l.releaseSlot()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -103,6 +167,7 @@ func (l *loginThrottle) recordFailure(username, ip string) {
 }
 
 func (l *loginThrottle) recordSuccess(username, ip string) {
+	l.releaseSlot()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.pair, boundThrottleKey(username+"\x1f"+ip))

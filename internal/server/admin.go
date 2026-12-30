@@ -7,6 +7,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -31,7 +32,7 @@ func (s *Server) handleBackupTrigger(w http.ResponseWriter, r *http.Request) {
 	// Enqueue a one-shot backup via the job system so it shows up in /jobs.
 	runID, err := s.jobManager.Enqueue("_backup", "encrypted_backup", nil)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("failed to enqueue backup: %v", err)})
+		writeErr(w, fmt.Errorf("admin: enqueue backup: %w", err))
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{
@@ -51,7 +52,7 @@ func (s *Server) handleBackupPurge(w http.ResponseWriter, r *http.Request) {
 	}
 	runID, err := s.jobManager.Enqueue("_backup", "retention_purge", nil)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("failed to enqueue purge: %v", err)})
+		writeErr(w, fmt.Errorf("admin: enqueue purge: %w", err))
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{
@@ -74,7 +75,7 @@ func (s *Server) handleRecalculateRecipeIngredientCategories(w http.ResponseWrit
 
 	runID, err := s.jobManager.Enqueue("_system", "recalculate_recipe_ingredient_categories", nil)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("failed to enqueue ingredient category recalculation: %v", err)})
+		writeErr(w, fmt.Errorf("admin: enqueue ingredient category recalculation: %w", err))
 		return
 	}
 
@@ -101,7 +102,7 @@ func (s *Server) handleDeleteSearchLeftovers(w http.ResponseWriter, r *http.Requ
 
 	// Delete vss_note_search vectors whose chunk no longer exists.
 	if n, err := s.db.Exec(`DELETE FROM vss_note_search WHERE rowid NOT IN (SELECT id FROM note_search_chunks)`); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("vss_note_search: %v", err)})
+		writeErr(w, fmt.Errorf("admin: delete search leftovers vss_note_search: %w", err))
 		return
 	} else {
 		result["vss_note_search_orphaned"], _ = n.RowsAffected()
@@ -109,7 +110,7 @@ func (s *Server) handleDeleteSearchLeftovers(w http.ResponseWriter, r *http.Requ
 
 	// Delete note_search_chunks whose note no longer exists.
 	if n, err := s.db.Exec(`DELETE FROM note_search_chunks WHERE note_id NOT IN (SELECT id FROM notes)`); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("note_search_chunks: %v", err)})
+		writeErr(w, fmt.Errorf("admin: delete search leftovers note_search_chunks: %w", err))
 		return
 	} else {
 		result["note_search_chunks_orphaned"], _ = n.RowsAffected()
@@ -117,7 +118,7 @@ func (s *Server) handleDeleteSearchLeftovers(w http.ResponseWriter, r *http.Requ
 
 	// Delete legacy vss_notes vectors whose note no longer exists.
 	if n, err := s.db.Exec(`DELETE FROM vss_notes WHERE rowid NOT IN (SELECT id FROM notes)`); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("vss_notes: %v", err)})
+		writeErr(w, fmt.Errorf("admin: delete search leftovers vss_notes: %w", err))
 		return
 	} else {
 		result["vss_notes_orphaned"], _ = n.RowsAffected()
@@ -125,7 +126,7 @@ func (s *Server) handleDeleteSearchLeftovers(w http.ResponseWriter, r *http.Requ
 
 	// Delete vss_files_ocr vectors whose file is deleted or doesn't exist.
 	if n, err := s.db.Exec(`DELETE FROM vss_files_ocr WHERE rowid NOT IN (SELECT id FROM files WHERE deleted_at IS NULL)`); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("vss_files_ocr: %v", err)})
+		writeErr(w, fmt.Errorf("admin: delete search leftovers vss_files_ocr: %w", err))
 		return
 	} else {
 		result["vss_files_ocr_orphaned"], _ = n.RowsAffected()
@@ -133,7 +134,7 @@ func (s *Server) handleDeleteSearchLeftovers(w http.ResponseWriter, r *http.Requ
 
 	// Delete vss_files_stt vectors whose file is deleted or doesn't exist.
 	if n, err := s.db.Exec(`DELETE FROM vss_files_stt WHERE rowid NOT IN (SELECT id FROM files WHERE deleted_at IS NULL)`); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("vss_files_stt: %v", err)})
+		writeErr(w, fmt.Errorf("admin: delete search leftovers vss_files_stt: %w", err))
 		return
 	} else {
 		result["vss_files_stt_orphaned"], _ = n.RowsAffected()
@@ -162,7 +163,7 @@ func (s *Server) handleReindexNotes(w http.ResponseWriter, r *http.Request) {
 		ORDER BY n.id ASC
 	`)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query notes: %v", err)})
+		writeErr(w, fmt.Errorf("admin: reindex notes query: %w", err))
 		return
 	}
 	defer func() { _ = rows.Close() }()
@@ -229,7 +230,7 @@ func (s *Server) handleReindexOCR(w http.ResponseWriter, r *http.Request) {
 		ORDER BY f.id ASC
 	`, vssJoin, mimeTypes, vssBranch))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
+		writeErr(w, fmt.Errorf("admin: reindex query files: %w", err))
 		return
 	}
 	defer func() { _ = rows.Close() }()
@@ -302,7 +303,7 @@ func (s *Server) handleReindexSTT(w http.ResponseWriter, r *http.Request) {
 		ORDER BY f.id ASC
 	`, vssJoin, media.STTMIMETypeList(), vssBranch))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
+		writeErr(w, fmt.Errorf("admin: reindex query files: %w", err))
 		return
 	}
 	defer func() { _ = rows.Close() }()
@@ -362,7 +363,7 @@ func (s *Server) handleReindexAllOCR(w http.ResponseWriter, r *http.Request) {
 		ORDER BY f.id ASC
 	`, mimeTypes))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
+		writeErr(w, fmt.Errorf("admin: reindex query files: %w", err))
 		return
 	}
 	defer func() { _ = rows.Close() }()
@@ -404,7 +405,7 @@ func (s *Server) handleReindexAllSTT(w http.ResponseWriter, r *http.Request) {
 		ORDER BY f.id ASC
 	`, media.STTMIMETypeList()))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("query files: %v", err)})
+		writeErr(w, fmt.Errorf("admin: reindex query files: %w", err))
 		return
 	}
 	defer func() { _ = rows.Close() }()
@@ -438,7 +439,7 @@ func (s *Server) handleRefreshAllAutoTags(w http.ResponseWriter, r *http.Request
 
 	runID, err := s.jobManager.Enqueue("_system", "refresh_all_auto_tags", nil)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("failed to enqueue auto-tag refresh: %v", err)})
+		writeErr(w, fmt.Errorf("admin: enqueue auto-tag refresh: %w", err))
 		return
 	}
 
@@ -643,7 +644,23 @@ func (s *Server) handleDeleteUnknownS3Files(w http.ResponseWriter, r *http.Reque
 
 	result, err := s.mediaService.DeleteUnknownS3Files(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		// Media #16 residual: no driver/S3 detail in the response body.
+		// Context cancellation is answered with its standard, non-sensitive
+		// string — TestDeleteUnknownS3FilesHandlerHonorsRequestCancellation
+		// (outside this change's file set) pins that body to prove
+		// cancellation stopped the work; everything else goes through the
+		// generic writeErr pattern with the detail kept in the server log.
+		switch {
+		case errors.Is(err, context.Canceled):
+			log.Printf("admin: delete unknown S3 files: %v", err)
+			http.Error(w, context.Canceled.Error(), http.StatusInternalServerError)
+			return
+		case errors.Is(err, context.DeadlineExceeded):
+			log.Printf("admin: delete unknown S3 files: %v", err)
+			http.Error(w, context.DeadlineExceeded.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeErr(w, fmt.Errorf("admin: delete unknown S3 files: %w", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

@@ -78,60 +78,150 @@ func writeNodeText(b *strings.Builder, n *html.Node) {
 	}
 }
 
-// nodeTextLen returns the combined text length of a subtree (skipping
-// non-text elements).
-func nodeTextLen(n *html.Node) int {
-	var count int
-	var walk func(*html.Node)
-	walk = func(node *html.Node) {
-		if node.Type == html.TextNode {
-			count += len(strings.TrimSpace(node.Data))
-			return
-		}
-		if node.Type != html.ElementNode {
-			for c := node.FirstChild; c != nil; c = c.NextSibling {
-				walk(c)
-			}
-			return
-		}
-		if skipTextTags[node.Data] {
-			return
-		}
-		for c := node.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
+// scoringVisitBudget caps the node visits one document's readability
+// scoring may perform (M-18): scoring every candidate with two full-subtree
+// DFS passes made nested candidate divs quadratic — ~10^10 node visits on a
+// hostile page within the 2 MiB fetch cap. Memoization (below) keeps normal
+// pages linear; the budget bounds the pathological tail and aborts scoring,
+// which then falls back to the best candidate found so far.
+const scoringVisitBudget = 200000
+
+// textIndex memoizes subtree text lengths per document so each node's text
+// is computed once, and counts node visits against a per-document budget.
+// A budget <= 0 means unlimited (single-subtree helper use). Once the
+// budget is exhausted the index is aborted: uncached computations report 0
+// and callers stop scoring.
+type textIndex struct {
+	textLen map[*html.Node]int
+	linkIn  map[*html.Node]int // subtree text length assuming the node sits inside an <a>
+	linkOut map[*html.Node]int // subtree text length within <a> elements, root not in a link
+	visits  int
+	budget  int
+	aborted bool
+}
+
+func newTextIndex(budget int) *textIndex {
+	return &textIndex{
+		textLen: make(map[*html.Node]int),
+		linkIn:  make(map[*html.Node]int),
+		linkOut: make(map[*html.Node]int),
+		budget:  budget,
+	}
+}
+
+// spend records one node visit; it reports false once the budget is spent.
+func (idx *textIndex) spend() bool {
+	if idx.aborted {
+		return false
+	}
+	if idx.budget > 0 {
+		idx.visits++
+		if idx.visits > idx.budget {
+			idx.aborted = true
+			return false
 		}
 	}
-	walk(n)
-	return count
+	return true
+}
+
+// textLength returns the combined text length of a subtree (skipping
+// non-text elements), memoized per node.
+func (idx *textIndex) textLength(n *html.Node) int {
+	if v, ok := idx.textLen[n]; ok {
+		return v
+	}
+	if !idx.spend() {
+		return 0
+	}
+	var total int
+	switch {
+	case n.Type == html.TextNode:
+		total = len(strings.TrimSpace(n.Data))
+	case n.Type == html.ElementNode && skipTextTags[n.Data]:
+		total = 0
+	default:
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			total += idx.textLength(c)
+			if idx.aborted {
+				return 0 // aborted: never cache or report a partial sum
+			}
+		}
+	}
+	idx.textLen[n] = total
+	return total
+}
+
+// linkLengthOut returns the combined text length within <a> elements of a
+// subtree whose root is not itself inside a link, memoized per node.
+func (idx *textIndex) linkLengthOut(n *html.Node) int {
+	if v, ok := idx.linkOut[n]; ok {
+		return v
+	}
+	if !idx.spend() {
+		return 0
+	}
+	var total int
+	switch {
+	case n.Type == html.TextNode:
+		total = 0 // outside any link
+	case n.Type == html.ElementNode && skipTextTags[n.Data]:
+		total = 0
+	case n.Type == html.ElementNode && n.Data == "a":
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			total += idx.linkLengthIn(c)
+			if idx.aborted {
+				return 0
+			}
+		}
+	default:
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			total += idx.linkLengthOut(c)
+			if idx.aborted {
+				return 0
+			}
+		}
+	}
+	idx.linkOut[n] = total
+	return total
+}
+
+// linkLengthIn is linkLengthOut for a subtree that sits inside an <a>:
+// all text counts (skip-listed elements still contribute nothing).
+func (idx *textIndex) linkLengthIn(n *html.Node) int {
+	if v, ok := idx.linkIn[n]; ok {
+		return v
+	}
+	if !idx.spend() {
+		return 0
+	}
+	var total int
+	switch {
+	case n.Type == html.TextNode:
+		total = len(strings.TrimSpace(n.Data))
+	case n.Type == html.ElementNode && skipTextTags[n.Data]:
+		total = 0
+	default:
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			total += idx.linkLengthIn(c)
+			if idx.aborted {
+				return 0
+			}
+		}
+	}
+	idx.linkIn[n] = total
+	return total
+}
+
+// nodeTextLen returns the combined text length of a subtree (skipping
+// non-text elements). Single-subtree helper; document scoring uses the
+// memoized textIndex instead.
+func nodeTextLen(n *html.Node) int {
+	return newTextIndex(0).textLength(n)
 }
 
 // nodeTextLenInLinks returns the combined text length within <a> elements.
 func nodeTextLenInLinks(n *html.Node) int {
-	var count int
-	var walk func(*html.Node, bool)
-	walk = func(node *html.Node, inLink bool) {
-		if node.Type == html.TextNode {
-			if inLink {
-				count += len(strings.TrimSpace(node.Data))
-			}
-			return
-		}
-		if node.Type != html.ElementNode {
-			for c := node.FirstChild; c != nil; c = c.NextSibling {
-				walk(c, inLink)
-			}
-			return
-		}
-		if skipTextTags[node.Data] {
-			return
-		}
-		isLink := inLink || node.Data == "a"
-		for c := node.FirstChild; c != nil; c = c.NextSibling {
-			walk(c, isLink)
-		}
-	}
-	walk(n, false)
-	return count
+	return newTextIndex(0).linkLengthOut(n)
 }
 
 // extractArticle extracts readable article text from a full HTML page.
@@ -151,15 +241,19 @@ func extractArticle(raw []byte) (string, bool) {
 		return "", false
 	}
 
-	content := findFirstText(body, "article", 250)
+	// One memoized, budgeted index per document: every scoring path below
+	// shares it, so each node's text is computed at most once per document.
+	idx := newTextIndex(scoringVisitBudget)
+
+	content := findFirstText(body, "article", 250, idx)
 	if content == nil {
-		content = findFirstText(body, "main", 250)
+		content = findFirstText(body, "main", 250, idx)
 	}
 	if content == nil {
-		content = findRoleMain(body, 250)
+		content = findRoleMain(body, 250, idx)
 	}
 	if content == nil {
-		content = readabilityBest(body)
+		content = readabilityBest(body, idx)
 	}
 	if content == nil {
 		return "", false
@@ -189,12 +283,12 @@ func findTag(n *html.Node, tag string) *html.Node {
 
 // findFirstText returns the first descendant element with the given tag whose
 // subtree holds at least minLen bytes of text.
-func findFirstText(n *html.Node, tag string, minLen int) *html.Node {
-	if n.Type == html.ElementNode && n.Data == tag && nodeTextLen(n) >= minLen {
+func findFirstText(n *html.Node, tag string, minLen int, idx *textIndex) *html.Node {
+	if n.Type == html.ElementNode && n.Data == tag && idx.textLength(n) >= minLen {
 		return n
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if found := findFirstText(c, tag, minLen); found != nil {
+		if found := findFirstText(c, tag, minLen, idx); found != nil {
 			return found
 		}
 	}
@@ -203,16 +297,16 @@ func findFirstText(n *html.Node, tag string, minLen int) *html.Node {
 
 // findRoleMain returns the first element with role="main" attribute holding
 // at least minLen bytes of text.
-func findRoleMain(n *html.Node, minLen int) *html.Node {
+func findRoleMain(n *html.Node, minLen int, idx *textIndex) *html.Node {
 	if n.Type == html.ElementNode {
 		for _, a := range n.Attr {
-			if a.Key == "role" && a.Val == "main" && nodeTextLen(n) >= minLen {
+			if a.Key == "role" && a.Val == "main" && idx.textLength(n) >= minLen {
 				return n
 			}
 		}
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if found := findRoleMain(c, minLen); found != nil {
+		if found := findRoleMain(c, minLen, idx); found != nil {
 			return found
 		}
 	}
@@ -220,28 +314,43 @@ func findRoleMain(n *html.Node, minLen int) *html.Node {
 }
 
 // readabilityBest scores candidates by text length × (1 - link density) and
-// returns the best element with at least minimum readable text.
-func readabilityBest(root *html.Node) *html.Node {
+// returns the best element with at least minimum readable text. Scoring runs
+// against the document's memoized, budgeted index: when the visit budget is
+// exhausted (hostile nesting) scoring aborts and the best candidate found so
+// far — or the first candidate — is returned instead of hanging.
+func readabilityBest(root *html.Node, idx *textIndex) *html.Node {
 	type scored struct {
 		node  *html.Node
 		score float64
 	}
 	var candidates []scored
+	var first *html.Node
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
+		if idx.aborted {
+			return
+		}
 		if n.Type == html.ElementNode && candidateTags[n.Data] {
-			t := nodeTextLen(n)
-			if t >= 250 {
-				links := nodeTextLenInLinks(n)
-				ld := 0.0
-				if t > 0 {
-					ld = float64(links) / float64(t)
+			if first == nil {
+				first = n
+			}
+			t := idx.textLength(n)
+			if !idx.aborted && t >= 250 {
+				links := idx.linkLengthOut(n)
+				if !idx.aborted {
+					ld := 0.0
+					if t > 0 {
+						ld = float64(links) / float64(t)
+					}
+					candidates = append(candidates, scored{n, float64(t) * (1 - ld) * (1 - ld)})
 				}
-				candidates = append(candidates, scored{n, float64(t) * (1 - ld) * (1 - ld)})
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)
+			if idx.aborted {
+				return
+			}
 		}
 	}
 	walk(root)
@@ -252,10 +361,15 @@ func readabilityBest(root *html.Node) *html.Node {
 			best = &candidates[i]
 		}
 	}
-	if best == nil {
-		return nil
+	if best != nil {
+		return best.node
 	}
-	return best.node
+	if idx.aborted && first != nil {
+		// The budget ran out before any candidate could be scored: fall
+		// back to the first candidate rather than dropping the extraction.
+		return first
+	}
+	return nil
 }
 
 // collapseParagraphs trims lines, drops empties, joins with blank lines, and

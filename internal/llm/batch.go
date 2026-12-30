@@ -55,6 +55,13 @@ const (
 // variable so tests can lower it.
 var maxBatchResultsBytes int64 = 64 << 20
 
+// maxBatchResponseBytes bounds one small batch API JSON response (upload
+// file id, job creation/status) before decoding — the same limited-read
+// pattern as Results. These responses are a few hundred bytes at most; the
+// cap refuses a hostile provider's unbounded body. It is a variable so tests
+// can lower it.
+var maxBatchResponseBytes int64 = 8 << 20
+
 // BatchRequest is one chat completion inside a batch job.
 type BatchRequest struct {
 	CustomID string
@@ -267,7 +274,11 @@ func (b *BatchClient) uploadRequests(ctx context.Context, reqs []BatchRequest) (
 	var out struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	respBody, err := readLimitedMediaResponse(resp.Body, maxBatchResponseBytes)
+	if err != nil {
+		return "", fmt.Errorf("llm batch: read upload response: %w", err)
+	}
+	if err := json.NewDecoder(bytes.NewReader(respBody)).Decode(&out); err != nil {
 		return "", fmt.Errorf("llm batch: decode upload response: %w", err)
 	}
 	if out.ID == "" {
@@ -309,7 +320,11 @@ func (b *BatchClient) createJob(ctx context.Context, fileID string) (string, err
 		return "", fmt.Errorf("llm batch: create job on %s returned %d: %s", url, resp.StatusCode, previewJSON(bd))
 	}
 	var job BatchJob
-	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
+	body, err := readLimitedMediaResponse(resp.Body, maxBatchResponseBytes)
+	if err != nil {
+		return "", fmt.Errorf("llm batch: read job response: %w", err)
+	}
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&job); err != nil {
 		return "", fmt.Errorf("llm batch: decode job response: %w", err)
 	}
 	if job.ID == "" {
@@ -336,7 +351,11 @@ func (b *BatchClient) Job(ctx context.Context, jobID string) (BatchJob, error) {
 		return BatchJob{}, fmt.Errorf("llm batch: poll job %s returned %d: %s", jobID, resp.StatusCode, previewJSON(bd))
 	}
 	var job BatchJob
-	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
+	body, err := readLimitedMediaResponse(resp.Body, maxBatchResponseBytes)
+	if err != nil {
+		return BatchJob{}, fmt.Errorf("llm batch: read job response: %w", err)
+	}
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&job); err != nil {
 		return BatchJob{}, fmt.Errorf("llm batch: decode job response: %w", err)
 	}
 	job.ID = jobID

@@ -7,19 +7,55 @@ import { openApp } from "../lib/app.mjs";
 import { assert, assertEventually } from "../lib/report.mjs";
 
 // The exact share payload device/pairing.js produces (v1, name, id, pub),
-// reconstructed in-page from localStorage so no clipboard read is needed.
+// reconstructed in-page so no clipboard read is needed. The identity now
+// lives in IndexedDB (non-extractable CryptoKeys; the public key stays a
+// JWK), with the pre-migration localStorage entry as fallback. The device id
+// is the RFC 7638 JWK thumbprint: SHA-256 over the canonical
+// {"crv","kty","x","y"} JSON — the same canonicalJwkString crypto.js hashes.
 const BUILD_PAYLOAD = `
     (async () => {
-        const key = JSON.parse(localStorage.getItem("mentis.device.key"));
-        const name = localStorage.getItem("mentis.device.name") || "";
+        const readIdentity = () =>
+            new Promise((resolve, reject) => {
+                const req = indexedDB.open("mentis-device-identity", 1);
+                req.onerror = () => reject(req.error);
+                req.onsuccess = () => {
+                    const db = req.result;
+                    try {
+                        const get = db
+                            .transaction("identity", "readonly")
+                            .objectStore("identity")
+                            .get("device");
+                        get.onsuccess = () => resolve(get.result || null);
+                        get.onerror = () => reject(get.error);
+                    } finally {
+                        // closing after the transaction is fine; the request
+                        // callbacks still fire
+                        db.close();
+                    }
+                };
+            });
+        let pub = null;
+        try {
+            const record = await readIdentity();
+            if (record && record.publicKeyJwk) pub = record.publicKeyJwk;
+        } catch (e) {
+            /* fall through to the legacy entry */
+        }
+        if (!pub) {
+            const legacy = localStorage.getItem("mentis.device.key");
+            if (legacy) pub = JSON.parse(legacy).publicKeyJwk;
+        }
+        if (!pub) throw new Error("no device identity found (IndexedDB or legacy localStorage)");
+        const canonical = JSON.stringify({ crv: pub.crv, kty: pub.kty, x: pub.x, y: pub.y });
         const digest = await crypto.subtle.digest(
             "SHA-256",
-            new TextEncoder().encode(JSON.stringify(key.publicKeyJwk)),
+            new TextEncoder().encode(canonical),
         );
         const id = [...new Uint8Array(digest)]
             .map((b) => b.toString(16).padStart(2, "0"))
             .join("");
-        return JSON.stringify({ v: 1, name, id, pub: key.publicKeyJwk });
+        const name = localStorage.getItem("mentis.device.name") || "";
+        return JSON.stringify({ v: 1, name, id, pub });
     })()
 `;
 
@@ -77,6 +113,17 @@ export default {
         let code = null;
         await ctx.test("pairing request reaches the target's confirm modal", async () => {
             code = await a.evaluate(BUILD_PAYLOAD);
+            // Cross-check the reconstructed id against the fingerprint the
+            // app itself displays (shortFingerprint = first8 + "…" + last8) —
+            // this pins the spec's RFC 7638 computation to the app's.
+            const shown = await a.evaluate(
+                () => document.querySelector("code.device-fp")?.textContent.trim() || "",
+            );
+            const builtId = JSON.parse(code).id;
+            assert(
+                shown === builtId.slice(0, 8) + "…" + builtId.slice(-8),
+                `displayed fingerprint ${shown} does not match reconstructed id ${builtId}`,
+            );
             // B names itself, then pastes A's code and sends the request
             await openOptions(b.page);
             await b.page.type("input.device-name-input", "Device B");

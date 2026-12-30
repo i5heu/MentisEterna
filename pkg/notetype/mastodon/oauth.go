@@ -50,9 +50,10 @@ type StartOAuthResult struct {
 	RedirectBase string `json:"redirect_base"`
 }
 
-// normalizeRedirectBase validates the frontend-supplied origin the browser is
-// viewing the app on (scheme://host[:port], no path) — the OAuth redirect
-// comes back to that origin + OAuthCallbackPath.
+// normalizeRedirectBase validates an app origin (scheme://host[:port], no
+// path) — the OAuth redirect comes back to that origin + OAuthCallbackPath.
+// It now validates the CONFIGURED [server] public_base_url only; the
+// client-supplied redirect_base is no longer consulted (L-9 residual).
 func normalizeRedirectBase(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -98,12 +99,14 @@ func configuredRedirectBase() string {
 // startOAuth is the start_oauth action body: it registers the app on the
 // instance (POST /api/v1/apps), persists the client credentials plus a
 // random state, and returns the /oauth/authorize URL the browser navigates
-// to. The redirect base is [server] public_base_url when configured (the
-// canonical app URL), else the frontend-supplied origin (window.location
-// origin of the tab that started the flow). instance, clientName (the app
-// name the instance shows under posts — "via <name>") and clientWebsite
-// (where that attribution links) come from the params or, when empty, from
-// the saved config.
+// to. The redirect base is derived from server configuration ONLY —
+// [server] public_base_url — and the client-supplied redirectBase is
+// ignored entirely (L-9 residual: a client must not be able to register an
+// attacker-controlled OAuth bounce URL). When public_base_url is unset or
+// invalid the flow is refused with an operator-actionable error. instance,
+// clientName (the app name the instance shows under posts — "via <name>")
+// and clientWebsite (where that attribution links) come from the params or,
+// when empty, from the saved config.
 func startOAuth(ctx context.Context, db *sql.DB, noteID int64, instance, redirectBase, clientName, clientWebsite string) (StartOAuthResult, error) {
 	if db == nil {
 		return StartOAuthResult{}, &notetype.BadRequestError{Message: "mastodon: start_oauth requires a database"}
@@ -141,12 +144,16 @@ func startOAuth(ctx context.Context, db *sql.DB, noteID int64, instance, redirec
 		return StartOAuthResult{}, &notetype.BadRequestError{Message: err.Error()}
 	}
 
+	// The redirect base comes from server configuration only; the
+	// client-supplied redirect_base is ignored (see the doc comment).
+	_ = redirectBase
 	base := configuredRedirectBase()
 	if base == "" {
-		base, err = normalizeRedirectBase(redirectBase)
-		if err != nil {
-			return StartOAuthResult{}, &notetype.BadRequestError{Message: err.Error()}
+		raw := strings.TrimSpace(config.Get().Server.PublicBaseURL)
+		if raw == "" {
+			return StartOAuthResult{}, &notetype.BadRequestError{Message: "mastodon: set [server] public_base_url in the server configuration to the app's public origin — the OAuth redirect base is derived from it (client-supplied redirect_base is ignored)"}
 		}
+		return StartOAuthResult{}, &notetype.BadRequestError{Message: fmt.Sprintf("mastodon: [server] public_base_url %q is not a valid http(s) origin — fix the server configuration to start OAuth", raw)}
 	}
 	redirectURI := base + OAuthCallbackPath
 

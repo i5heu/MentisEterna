@@ -99,8 +99,11 @@ func TestPropCreateAndGetNote(t *testing.T) {
 	})
 }
 
-// TestPropEachUpdateAddsOneHistoryEntry: N updates must grow history to exactly N+1 entries.
-func TestPropEachUpdateAddsOneHistoryEntry(t *testing.T) {
+// TestPropEachChangedBodyAddsOneHistoryEntry: N updates with distinct bodies
+// must grow history to exactly N+1 entries. (PUT appends a revision only
+// when the sent body differs from the latest, so the drawn bodies are made
+// unique per update — a re-sent identical body deliberately adds none.)
+func TestPropEachChangedBodyAddsOneHistoryEntry(t *testing.T) {
 	t.Parallel()
 	rapid.Check(t, func(rt *rapid.T) {
 		s := newServerRapid(t)
@@ -111,7 +114,7 @@ func TestPropEachUpdateAddsOneHistoryEntry(t *testing.T) {
 
 		for i := 0; i < updateCount; i++ {
 			newTitle := rapid.StringMatching(`[a-zA-Z][a-zA-Z0-9]{0,29}`).Draw(rt, fmt.Sprintf("title_%d", i))
-			newBody := rapid.String().Draw(rt, fmt.Sprintf("body_%d", i))
+			newBody := fmt.Sprintf("body-%d-%s", i, rapid.String().Draw(rt, fmt.Sprintf("body_%d", i)))
 			rapidUpdateNote(rt, s, n.ID, newTitle, newBody)
 		}
 

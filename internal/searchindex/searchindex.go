@@ -56,10 +56,28 @@ func LoadDocument(db *sql.DB, noteID int64) (Document, error) {
 	return LoadDocumentContext(context.Background(), db, noteID)
 }
 
+// AncestorFilter reports whether the title of the ancestor note ancestorID
+// must be omitted from a document's path segments. It is used to keep a
+// high_private ancestor's title out of the embedded text when the embedding
+// endpoint is remote (a public child's path segments would otherwise carry
+// it). Returning an error aborts the document load (fail closed). The note
+// itself is never filtered here — callers guard the note's own content
+// separately.
+type AncestorFilter func(ancestorID int64) (exclude bool, err error)
+
 // LoadDocumentContext is the ctx-aware variant of LoadDocument: every read
 // honors ctx, so a canceled job run stops loading instead of continuing
 // with stale work.
 func LoadDocumentContext(ctx context.Context, db *sql.DB, noteID int64) (Document, error) {
+	return LoadDocumentContextFiltered(ctx, db, noteID, nil)
+}
+
+// LoadDocumentContextFiltered is LoadDocumentContext with an optional
+// ancestor filter: when filter is non-nil, titles of ancestor notes it
+// excludes are omitted from the document's path segments, so they never
+// reach the embedded text. A nil filter preserves the unfiltered behavior
+// (local endpoints and all existing callers).
+func LoadDocumentContextFiltered(ctx context.Context, db *sql.DB, noteID int64, filter AncestorFilter) (Document, error) {
 	var doc Document
 	doc.NoteID = noteID
 	if err := db.QueryRowContext(ctx, `
@@ -73,7 +91,7 @@ func LoadDocumentContext(ctx context.Context, db *sql.DB, noteID int64) (Documen
 		return Document{}, err
 	}
 
-	segments, err := loadPathSegmentsContext(ctx, db, noteID)
+	segments, err := loadPathSegmentsFilteredContext(ctx, db, noteID, filter)
 	if err != nil {
 		return Document{}, err
 	}
@@ -93,6 +111,14 @@ func LoadPathSegments(db *sql.DB, noteID int64) ([]string, error) {
 }
 
 func loadPathSegmentsContext(ctx context.Context, db *sql.DB, noteID int64) ([]string, error) {
+	return loadPathSegmentsFilteredContext(ctx, db, noteID, nil)
+}
+
+// loadPathSegmentsFilteredContext walks the ancestor chain like
+// loadPathSegmentsContext, additionally consulting filter (when non-nil) for
+// every STRICT ancestor: excluded ancestors contribute no title to the chain
+// but the walk continues above them.
+func loadPathSegmentsFilteredContext(ctx context.Context, db *sql.DB, noteID int64, filter AncestorFilter) ([]string, error) {
 	var chain []string
 	cur := noteID
 	seen := make(map[int64]bool)
@@ -105,6 +131,21 @@ func loadPathSegmentsContext(ctx context.Context, db *sql.DB, noteID int64) ([]s
 		var parentID sql.NullInt64
 		if err := db.QueryRowContext(ctx, `SELECT title, parent_id FROM notes WHERE id = ?`, cur).Scan(&title, &parentID); err != nil {
 			return nil, err
+		}
+		// The starting note's own title is never filtered here (the caller
+		// guards the note itself); only strict ancestors are.
+		if cur != noteID && filter != nil {
+			exclude, err := filter(cur)
+			if err != nil {
+				return nil, err
+			}
+			if exclude {
+				if !parentID.Valid {
+					break
+				}
+				cur = parentID.Int64
+				continue
+			}
 		}
 		title = strings.TrimSpace(title)
 		if title == "" {

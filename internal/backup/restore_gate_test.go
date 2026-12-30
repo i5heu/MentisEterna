@@ -38,6 +38,8 @@ func hostileCredentialDB(t *testing.T) []byte {
 	return covbakDBBytes(t,
 		`CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT)`,
 		`INSERT INTO notes (title) VALUES ('keep me')`,
+		`CREATE TABLE auth (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL DEFAULT '')`,
+		`INSERT INTO auth (username, password_hash) VALUES ('admin', 'planted-hash')`,
 		`CREATE TABLE sessions (token TEXT PRIMARY KEY, username TEXT, expires_at DATETIME)`,
 		`INSERT INTO sessions VALUES ('planted-token', 'admin', '2099-01-01')`,
 		`CREATE TABLE webauthn_credentials (id INTEGER PRIMARY KEY, user_id INTEGER, credential_id BLOB, public_key BLOB)`,
@@ -48,6 +50,10 @@ func hostileCredentialDB(t *testing.T) []byte {
 		`INSERT INTO note_outbox (kind, note_id, payload) VALUES ('title', 1, '{}')`,
 		`CREATE TABLE upload_sessions (id TEXT PRIMARY KEY, status TEXT)`,
 		`INSERT INTO upload_sessions VALUES ('sess', 'uploading')`,
+		`CREATE TABLE device_registry (device_id TEXT PRIMARY KEY, username TEXT NOT NULL, last_seen_at DATETIME)`,
+		`INSERT INTO device_registry (device_id, username) VALUES ('planted-device', 'admin')`,
+		`CREATE TABLE device_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, to_device_id TEXT NOT NULL, from_device_id TEXT NOT NULL, payload BLOB)`,
+		`INSERT INTO device_queue (username, to_device_id, from_device_id, payload) VALUES ('admin', 'planted-device', 'other-device', x'01')`,
 		`CREATE TABLE job_runs (id INTEGER PRIMARY KEY, status TEXT, payload TEXT)`,
 		`INSERT INTO job_runs (status, payload) VALUES ('planned', '{}'), ('running', '{}'), ('done', '{}'), ('errored', '{}')`,
 	)
@@ -61,7 +67,7 @@ func TestRestoreGateWipesCredentialAndQueueTables(t *testing.T) {
 	}
 	d := openRestoredDB(t, out)
 
-	for _, table := range []string{"sessions", "webauthn_credentials", "secrets", "note_outbox", "upload_sessions"} {
+	for _, table := range []string{"auth", "sessions", "webauthn_credentials", "secrets", "note_outbox", "upload_sessions", "device_queue", "device_registry"} {
 		if n := countRows(t, d, `SELECT COUNT(*) FROM `+table); n != 0 {
 			t.Errorf("restored %s still holds %d planted row(s)", table, n)
 		}
