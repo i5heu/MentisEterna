@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,15 +64,26 @@ func covauthFreeAddr(t *testing.T) string {
 }
 
 // covauthAwaitListener polls (deadline-bounded) until the address accepts
-// TCP connections, proving Start reached ListenAndServe.
-func covauthAwaitListener(t *testing.T, addr string) {
+// TCP connections, proving Start reached ListenAndServe. It returns nil once
+// the listener is up. If Start returns first, its error is returned instead:
+// a bind failure (lost port race, see covauthRunServer) must surface as-is
+// rather than be misreported as "never listened" after the full deadline.
+func covauthAwaitListener(t *testing.T, addr string, errCh <-chan error) error {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
+		select {
+		case err := <-errCh:
+			if err == nil {
+				return fmt.Errorf("Start returned before the listener on %s was reachable", addr)
+			}
+			return err
+		default:
+		}
 		conn, err := net.DialTimeout("tcp", addr, 250*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
-			return
+			return nil
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("server never listened on %s", addr)
@@ -79,32 +92,76 @@ func covauthAwaitListener(t *testing.T, addr string) {
 	}
 }
 
-// covauthRunServer starts s.Start in the background, waits for the listener,
-// runs the probe, then cancels and asserts a clean shutdown.
-func covauthRunServer(t *testing.T, s *Server, addr string, probe func(baseURL string)) {
+// TestCovauthAwaitListenerReportsStartError pins the fail-fast path: when
+// Start returns before its listener is reachable, the await must surface that
+// error immediately instead of polling until the deadline.
+func TestCovauthAwaitListenerReportsStartError(t *testing.T) {
+	addr := covauthFreeAddr(t) // reserved and released: nothing listens here
+	sentinel := errors.New("sentinel start failure")
+	errCh := make(chan error, 1)
+	errCh <- sentinel
+
+	start := time.Now()
+	err := covauthAwaitListener(t, addr, errCh)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("await error = %v, want the Start error", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("await took %s; Start's error must surface immediately", d)
+	}
+}
+
+// covauthRunServer starts a server built by newServer in the background,
+// waits for the listener, runs the probe, then cancels and asserts a clean
+// shutdown.
+//
+// The port comes from covauthFreeAddr, which releases its reservation before
+// Start binds: Start's initialize (plugin schemas, job registration, password
+// setup) runs in between, and during that window anything else in the process
+// or on the host — a leaked keep-alive connection, a reconnect loop, a
+// parallel test's listener — can claim the port, making the bind fail with
+// EADDRINUSE. initialize is idempotent on the shared DB (job definitions
+// upsert, plugin schemas are ledger-migrated, initAdminPassword skips an
+// existing password — the same guarantees a server restart relies on), so a
+// lost race is retried with a fresh port and a fresh Server. Any other Start
+// error is reported as-is.
+func covauthRunServer(t *testing.T, newServer func(addr string) *Server, probe func(baseURL string)) {
 	t.Helper()
 	// §3.15: Start calls initAdminPassword, which requires
 	// MENTIS_INITIAL_PASSWORD when no password is set. Tests that set a
 	// password via SetAdminPassword before Start are unaffected (the env var
 	// is only read when no password exists).
 	t.Setenv("MENTIS_INITIAL_PASSWORD", "covauth-test-password-123")
-	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
-	go func() { errCh <- s.Start(ctx) }()
 
-	covauthAwaitListener(t, addr)
-	if probe != nil {
-		probe("http://" + addr)
-	}
+	const maxAttempts = 5
+	for attempt := 1; ; attempt++ {
+		addr := covauthFreeAddr(t)
+		s := newServer(addr)
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- s.Start(ctx) }()
 
-	cancel()
-	select {
-	case err := <-errCh:
-		if err != nil {
-			t.Fatalf("Start returned an error after shutdown: %v", err)
+		err := covauthAwaitListener(t, addr, errCh)
+		if err == nil {
+			if probe != nil {
+				probe("http://" + addr)
+			}
+			cancel()
+			select {
+			case err := <-errCh:
+				if err != nil {
+					t.Fatalf("Start returned an error after shutdown: %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("Start did not return within 30s of cancellation")
+			}
+			return
 		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("Start did not return within 30s of cancellation")
+		cancel()
+		if attempt >= maxAttempts || !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("Start failed on %s (attempt %d/%d): %v", addr, attempt, maxAttempts, err)
+		}
+		t.Logf("bind on %s lost the reserve-bind race (attempt %d/%d); retrying with a fresh port", addr, attempt, maxAttempts)
 	}
 }
 
@@ -117,20 +174,20 @@ func TestCovauthServerStartServesHealthAndShutsDown(t *testing.T) {
 	config.Reset()
 	t.Cleanup(config.Reset)
 
-	addr := covauthFreeAddr(t)
 	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	s := New(d, addr, nil, nil, nil, nil, nil, nil)
 	// initAdminPassword (run by Start) generates a random password; set a
 	// known one afterwards so the probe can log in.
 	if err := d.SetAdminPassword("covauth-pw"); err != nil {
 		t.Fatalf("set password: %v", err)
 	}
 
-	covauthRunServer(t, s, addr, func(baseURL string) {
+	covauthRunServer(t, func(addr string) *Server {
+		return New(d, addr, nil, nil, nil, nil, nil, nil)
+	}, func(baseURL string) {
 		do := func(method, path, body, token string) (int, []byte) {
 			var rdr io.Reader
 			if body != "" {
@@ -299,7 +356,6 @@ func TestCovauthServerStartWithAllClients(t *testing.T) {
 		{ID: "covauth", Bucket: "bucket", Endpoint: "https://s3.example.com"},
 	}
 
-	addr := covauthFreeAddr(t)
 	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
@@ -307,12 +363,13 @@ func TestCovauthServerStartWithAllClients(t *testing.T) {
 	t.Cleanup(func() { _ = d.Close() })
 
 	stub := covauthStubLLM{}
-	s := New(d, addr, stub, stub, stub, stub, stub, stub)
-	if s.mediaService == nil || s.backupService == nil {
-		t.Fatal("media and backup services must be configured for this test")
-	}
-
-	covauthRunServer(t, s, addr, func(baseURL string) {
+	covauthRunServer(t, func(addr string) *Server {
+		s := New(d, addr, stub, stub, stub, stub, stub, stub)
+		if s.mediaService == nil || s.backupService == nil {
+			t.Fatal("media and backup services must be configured for this test")
+		}
+		return s
+	}, func(baseURL string) {
 		resp, err := http.Get(baseURL + "/health")
 		if err != nil {
 			t.Fatalf("GET /health: %v", err)
@@ -340,7 +397,7 @@ func TestCovauthServerStartWithAllClients(t *testing.T) {
 	if cleanupSchedule != "@every 1h" {
 		t.Errorf("cleanup schedule = %q, want @every 1h", cleanupSchedule)
 	}
-	if s.db.VSSAvailable() {
+	if d.VSSAvailable() {
 		for _, want := range []string{"vss_index", "sync_ocr_embedding", "sync_stt_embedding"} {
 			var n int
 			if err := d.QueryRow(`SELECT COUNT(*) FROM job_definitions WHERE name = ?`, want).Scan(&n); err != nil {
@@ -362,18 +419,18 @@ func TestCovauthServerStartMCPDisabled(t *testing.T) {
 	t.Cleanup(config.Reset)
 	config.Get().MCP.Disabled = true
 
-	addr := covauthFreeAddr(t)
 	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	s := New(d, addr, nil, nil, nil, nil, nil, nil)
-	if s.mcpTunnel != nil {
-		t.Fatal("tunnel must be off when MCP is disabled")
-	}
-
-	covauthRunServer(t, s, addr, func(baseURL string) {
+	covauthRunServer(t, func(addr string) *Server {
+		s := New(d, addr, nil, nil, nil, nil, nil, nil)
+		if s.mcpTunnel != nil {
+			t.Fatal("tunnel must be off when MCP is disabled")
+		}
+		return s
+	}, func(baseURL string) {
 		req, err := http.NewRequest(http.MethodPost, baseURL+"/mcp", nil)
 		if err != nil {
 			t.Fatalf("build request: %v", err)
@@ -400,18 +457,18 @@ func TestCovauthServerStartWithTunnel(t *testing.T) {
 	t.Setenv("MCP_TUNNEL_TOKEN", "covauth-tunnel-token")
 	config.Get().MCP.ProxyURL = "ws://127.0.0.1:1/tunnel" // refused instantly
 
-	addr := covauthFreeAddr(t)
 	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	s := New(d, addr, nil, nil, nil, nil, nil, nil)
-	if s.mcpTunnel == nil {
-		t.Fatal("tunnel must be configured for this test")
-	}
-
-	covauthRunServer(t, s, addr, func(baseURL string) {
+	covauthRunServer(t, func(addr string) *Server {
+		s := New(d, addr, nil, nil, nil, nil, nil, nil)
+		if s.mcpTunnel == nil {
+			t.Fatal("tunnel must be configured for this test")
+		}
+		return s
+	}, func(baseURL string) {
 		resp, err := http.Get(baseURL + "/health")
 		if err != nil {
 			t.Fatalf("GET /health with tunnel running: %v", err)
@@ -479,18 +536,18 @@ func TestCovauthServerStartTLS(t *testing.T) {
 	config.Get().Server.TLSCertFile = certFile
 	config.Get().Server.TLSKeyFile = keyFile
 
-	addr := covauthFreeAddr(t)
 	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	s := New(d, addr, nil, nil, nil, nil, nil, nil)
-	if !s.cfg.TLSEnabled() {
-		t.Fatal("TLS must be enabled for this test")
-	}
-
-	covauthRunServer(t, s, addr, func(baseURL string) {
+	covauthRunServer(t, func(addr string) *Server {
+		s := New(d, addr, nil, nil, nil, nil, nil, nil)
+		if !s.cfg.TLSEnabled() {
+			t.Fatal("TLS must be enabled for this test")
+		}
+		return s
+	}, func(baseURL string) {
 		// baseURL is http:// from the helper; the server actually speaks TLS.
 		client := &http.Client{Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test cert
