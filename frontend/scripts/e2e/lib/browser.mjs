@@ -1,11 +1,11 @@
 // Chromium lifecycle + instrumented pages for E2E runs.
 //
-// Snap Chromium confinement notes:
-//  - it cannot read/write /tmp, so browser profiles stay under $HOME;
-//  - the snap home interface DENIES writes to top-level HIDDEN dirs in
-//    $HOME (apparmor: `owner @{HOME}/[^s.]** rwklix` — dot-paths are
-//    excluded), so the profile dir must NOT start with a dot. A plain
-//    `~/mentis-e2e-chromium/` is granted full rwkl (link!) access.
+// Browser: unconfined Chrome for Testing in ~/chrome-for-testing (pinned to
+// the same version as the former snap chromium). Profiles live in /dev/shm
+// (tmpfs): snap Chromium's /tmp is private to its mount namespace and
+// invisible to the host, while puppeteer must read DevToolsActivePort from
+// the profile dir on the host side. /dev/shm clears on reboot; runs also
+// wipe their profile dirs.
 // Fresh browser contexts (the second "device" in teleport tests) get
 // their own localStorage — that is what makes a second device identity
 // possible.
@@ -18,9 +18,12 @@ import puppeteer from "puppeteer-core";
 export function findChrome() {
     return (
         process.env.CHROME_PATH ||
-        ["/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) =>
-            fs.existsSync(p),
-        )
+        [
+            path.join(os.homedir(), "chrome-for-testing/chrome-linux64/chrome"),
+            "/usr/bin/chromium-browser",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+        ].find((p) => fs.existsSync(p))
     );
 }
 
@@ -31,7 +34,7 @@ export async function launchBrowser({ profileDir } = {}) {
         executablePath: chromePath,
         headless: true,
         userDataDir:
-            profileDir || path.join(os.homedir(), "mentis-e2e-chromium"),
+            profileDir || path.join("/dev/shm", "mentis-e2e-chromium"),
         args: [
             "--no-sandbox",
             "--disable-gpu",

@@ -23,7 +23,6 @@
 // screenshots into --report-dir. Exit code 0 only if every case passes.
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { bootServer } from "./e2e/lib/server.mjs";
@@ -51,7 +50,7 @@ const filter = arg("--filter", "");
 // suffixes and each run gets (and cleans) its own profile dir.
 const profileSuffix = arg("--profile-suffix", "");
 const profileDir = path.join(
-    os.homedir(),
+    "/dev/shm",
     `mentis-e2e-chromium-features${profileSuffix ? `-${profileSuffix}` : ""}`,
 );
 

@@ -27,7 +27,6 @@
 // because snap-confined Chromium cannot read/write /tmp.
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { bootServer } from "./e2e/lib/server.mjs";
@@ -207,8 +206,8 @@ try {
     fs.writeFileSync(path.join(reportDir, "report.json"), JSON.stringify(report, null, 2));
     await browser.close();
     await server.stop();
-    // Chromium profiles grow with every run; this machine's disk is tight.
-    fs.rmSync(path.join(os.homedir(), "mentis-e2e-chromium"), {
+    // Chromium profiles grow with every run; they live in /dev/shm (tmpfs).
+    fs.rmSync(path.join("/dev/shm", "mentis-e2e-chromium"), {
         recursive: true,
         force: true,
     });
