@@ -9,7 +9,7 @@ func TestNonAdminAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	// Empty auth table: no non-admin accounts.
 	names, err := d.NonAdminAccounts()

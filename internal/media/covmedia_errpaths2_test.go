@@ -347,7 +347,7 @@ func TestCovmediaRescheduleFailedRepairDBError(t *testing.T) {
 	covmediaFailUpdateTrigger(t, svc, "file_s3")
 
 	// Must not panic; the failure is only logged.
-	svc.rescheduleFailedRepair(rec.ID, "primary", 0, errors.New("cause"))
+	_ = svc.rescheduleFailedRepair(rec.ID, "primary", 0, errors.New("cause"))
 
 	var retryCount int
 	if err := svc.DB.QueryRow(`SELECT retry_count FROM file_s3 WHERE file_id = ? AND endpoint_id = 'primary'`, rec.ID).

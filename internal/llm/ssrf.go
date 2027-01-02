@@ -145,13 +145,8 @@ func newGuardedBaseTransportFor(baseURL string) *http.Transport {
 	return tr
 }
 
-// newGuardedLLMHTTPClient mirrors newLLMHTTPClient (throttle transport,
-// per-request timeout) but on the guarded base transport.
-func newGuardedLLMHTTPClient() *http.Client {
-	return newGuardedLLMHTTPClientFor(llmBaseURL())
-}
-
-// newGuardedLLMHTTPClientFor is newGuardedLLMHTTPClient for a specific
+// newGuardedLLMHTTPClientFor mirrors newLLMHTTPClient (throttle transport,
+// per-request timeout) but on the guarded base transport, for a specific
 // endpoint (TLS policy scoped per tlsInsecureFor).
 func newGuardedLLMHTTPClientFor(baseURL string) *http.Client {
 	return &http.Client{
@@ -160,14 +155,8 @@ func newGuardedLLMHTTPClientFor(baseURL string) *http.Client {
 	}
 }
 
-// newGuardedBatchHTTPClient mirrors newBatchHTTPClient (deliberately no
-// retry transport) but on the guarded base transport.
-func newGuardedBatchHTTPClient() *http.Client {
-	return newGuardedBatchHTTPClientFor(llmBaseURL())
-}
-
-// newGuardedBatchHTTPClientFor is newGuardedBatchHTTPClient for a specific
-// endpoint.
+// newGuardedBatchHTTPClientFor mirrors newBatchHTTPClient (deliberately no
+// retry transport) but on the guarded base transport, for a specific endpoint.
 func newGuardedBatchHTTPClientFor(baseURL string) *http.Client {
 	return &http.Client{
 		Transport: newGuardedBaseTransportFor(baseURL),

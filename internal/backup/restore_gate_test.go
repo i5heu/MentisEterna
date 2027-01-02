@@ -252,7 +252,7 @@ func TestRestorePayloadRejectsNonRegularEntries(t *testing.T) {
 		buf.WriteString(bundleMagic)
 		tw := tar.NewWriter(&buf)
 		hdr := &tar.Header{Name: name, Mode: 0o600, Size: int64(len(body)), Typeflag: typeflag}
-		if typeflag != tar.TypeReg && typeflag != tar.TypeRegA {
+		if typeflag != tar.TypeReg && typeflag != tarTypeRegA {
 			hdr.Size = 0
 			body = nil
 		}

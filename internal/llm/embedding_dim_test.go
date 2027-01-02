@@ -17,7 +17,7 @@ import (
 func TestGenerateEmbeddingValidatesDimension(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"data":[{"embedding":[0.1,0.2,0.3]}]}`)
+		_, _ = fmt.Fprint(w, `{"data":[{"embedding":[0.1,0.2,0.3]}]}`)
 	}))
 	defer srv.Close()
 

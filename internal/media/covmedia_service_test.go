@@ -428,12 +428,12 @@ func TestCovmediaEnqueueHelpers(t *testing.T) {
 
 	// Nil EnqueueFunc: all no-ops, must not panic.
 	svc.enqueueRepair(1, "ep", "key", 10)
-	svc.enqueueDelete(1)
+	_ = svc.enqueueDelete(1)
 
 	rec := &covmediaEnqueueRecorder{}
 	svc.EnqueueFunc = rec.fn
 	svc.enqueueRepair(7, "ep1", "some-key", 100)
-	svc.enqueueDelete(8)
+	_ = svc.enqueueDelete(8)
 
 	if len(rec.calls) != 2 {
 		t.Fatalf("expected 2 enqueue calls, got %d", len(rec.calls))
@@ -451,7 +451,7 @@ func TestCovmediaEnqueueHelpers(t *testing.T) {
 	recErr := &covmediaEnqueueRecorder{err: errors.New("queue full")}
 	svc.EnqueueFunc = recErr.fn
 	svc.enqueueRepair(7, "ep1", "some-key", 100)
-	svc.enqueueDelete(8)
+	_ = svc.enqueueDelete(8)
 }
 
 // --- SoftDeleteFiles / CollectDeletableFilesAfterNoteDelete / RemoveAttachment ---
@@ -940,7 +940,7 @@ func TestCovmediaRescheduleFailedRepairTruncatesError(t *testing.T) {
 	}
 
 	longErr := errors.New(strings.Repeat("x", 600))
-	svc.rescheduleFailedRepair(rec.ID, "primary", 0, longErr)
+	_ = svc.rescheduleFailedRepair(rec.ID, "primary", 0, longErr)
 
 	var lastErr string
 	var retryCount int

@@ -32,7 +32,7 @@ func (d *DB) HasLegacyPasswordHash() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var h string
 		if err := rows.Scan(&h); err != nil {
@@ -71,7 +71,7 @@ func (d *DB) NonAdminAccounts() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
 		var name string

@@ -1393,7 +1393,7 @@ func (s *Server) retryFinishedChunkedUpload(ctx context.Context, noteID int64, u
 	if err != nil {
 		return nil, nil, err
 	}
-	if row.Status != uploadStatusFinishFailed && !(row.Status == "uploading" && uploadSessionHasFileIdentity(row)) {
+	if row.Status != uploadStatusFinishFailed && (row.Status != "uploading" || !uploadSessionHasFileIdentity(row)) {
 		if row.Status == "done" && row.Inline && row.FinishResult != nil && *row.FinishResult != "" {
 			// Legacy done rows are checked idempotently below; this also
 			// repairs a body-write/reference-write split from older versions.
@@ -1753,15 +1753,6 @@ func (s *Server) loadUploadSessionByHashContext(ctx context.Context, noteID int6
 		return nil, fmt.Errorf("load chunked upload by hash for note %d: %w", noteID, err)
 	}
 	return row, nil
-}
-
-// loadUploadSessionByPlaceholder is the compatibility form for older callers.
-func (s *Server) loadUploadSessionByPlaceholder(noteID int64, placeholderToken string) *uploadSessionRow {
-	row, err := s.loadUploadSessionByPlaceholderContext(context.Background(), noteID, placeholderToken)
-	if err != nil {
-		log.Printf("chunked upload: load by placeholder for note %d: %v", noteID, err)
-	}
-	return row
 }
 
 func (s *Server) loadUploadSessionByPlaceholderContext(ctx context.Context, noteID int64, placeholderToken string) (*uploadSessionRow, error) {

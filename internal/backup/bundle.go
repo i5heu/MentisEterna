@@ -27,6 +27,12 @@ const (
 	bundleDBPath       = "db.sqlite3"
 	bundleMediaPrefix  = "media/"
 
+	// tarTypeRegA is the legacy regular-file typeflag ('\x00') that pre-Go1.11
+	// tar writers still emit. archive/tar deprecated the TypeRegA identifier
+	// (staticcheck SA1019), so the byte is named here instead; restore must
+	// keep accepting it alongside tar.TypeReg ('0') or older bundles refuse.
+	tarTypeRegA = '\x00'
+
 	// maxBundleManifestBytes bounds metadata allocations while restoring an
 	// untrusted bundle. It is deliberately much larger than a typical personal
 	// library's media manifest without permitting an unbounded io.ReadAll.
@@ -375,7 +381,7 @@ func RestorePayload(ctx context.Context, bundle io.Reader, outputPath string, st
 
 		switch hdr.Name {
 		case bundleManifestPath:
-			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tarTypeRegA {
 				return RestoreResult{}, fmt.Errorf("bundle manifest entry is not a regular file (typeflag %d)", hdr.Typeflag)
 			}
 			if haveManifest {
@@ -399,7 +405,7 @@ func RestorePayload(ctx context.Context, bundle io.Reader, outputPath string, st
 			}
 			haveManifest = true
 		case bundleDBPath:
-			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tarTypeRegA {
 				return RestoreResult{}, fmt.Errorf("bundle database entry is not a regular file (typeflag %d)", hdr.Typeflag)
 			}
 			if dbTempPath != "" {
@@ -424,7 +430,7 @@ func RestorePayload(ctx context.Context, bundle io.Reader, outputPath string, st
 				if !haveManifest {
 					return RestoreResult{}, fmt.Errorf("bundle media entry %s encountered before manifest", hdr.Name)
 				}
-				if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+				if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tarTypeRegA {
 					return RestoreResult{}, fmt.Errorf("bundle media entry %s is not a regular file (typeflag %d)", hdr.Name, hdr.Typeflag)
 				}
 				storageKey := hdr.Name[len(bundleMediaPrefix):]
