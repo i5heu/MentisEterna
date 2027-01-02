@@ -1,7 +1,7 @@
 # MentisEterna — one-command development tasks (mirrors .github/workflows/ci.yml).
 #
 #   make check         build + vet + lint + unit/integrity tests + frontend/extension builds
-#   make test-standard focused cross-project tests with a hard <3s budget
+#   make test-standard focused cross-project tests with a hard <5s budget
 #   make test-full     static checks + all tests + both browser E2E suites
 #   make test          alias for test-standard
 #   make build         Go server binary + frontend + browser-extension packages
@@ -74,12 +74,13 @@ check-e2e-imports: ## Check app E2E module, spec-list, and git-tracking integrit
 
 build: build-go build-fe build-ext ## Build Go + frontend + browser-extension output
 
-test-standard: ## Run focused cross-project tests with a hard <3s budget
+test-standard: ## Run focused cross-project tests with a hard <5s budget
 	@GO="$(GO)" node scripts/test-standard.mjs
 
-test-standard-warmup: ## Warm shared Go build/test caches for the standard budget
+test-standard-warmup: ## Warm shared Go build/test and jest caches for the standard budget
 	$(GO) build ./...
 	$(GO) test -run '^$$' -count=1 ./internal/media ./internal/llm ./internal/config ./internal/tags ./internal/mcp ./pkg/notetype/example
+	@node scripts/test-standard.mjs --warmup
 
 test-full: check ## Run static checks, all tests, then both Chromium E2E suites
 	$(MAKE) e2e

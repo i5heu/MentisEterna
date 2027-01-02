@@ -1181,8 +1181,8 @@ make e2e-ext     # real-Chromium options UI + page/top-frame/iframe capture + AP
 
 ### Test and build commands
 ```bash
-make test-standard  # focused Go/Jest/extension regressions; enforced below 3 s
-make test-standard-warmup  # optional cold-cache build/test warm-up
+make test-standard  # focused Go/Jest/extension regressions; enforced below 5 s
+make test-standard-warmup  # optional cold-cache warm-up (Go build/test + jest transform cache)
 make test-race      # race detector for server/jobs/db/media/backup (also in CI)
 make test           # alias for test-standard
 make test-full      # make check + both real-Chromium E2E suites
@@ -1213,7 +1213,10 @@ The full target is `make check` plus the real-Chromium app and browser-extension
 suites; its recipe waits for `check` before starting either suite, including
 under parallel make. It needs a Chromium binary and takes several minutes. CI runs
 `make test-standard-warmup` before the standard suite so cold test-binary
-compilation does not make the budget flaky. The same warm-up target is available
+compilation and a cold jest transform cache (fresh runner, fresh `npm ci`)
+do not make the budget flaky. The warm-up runs the manifest's `warmup`-flagged
+groups once via `node scripts/test-standard.mjs --warmup`, ignoring results —
+the timed run re-validates everything. The same warm-up target is available
 for local cold caches; the budget still includes any compilation that remains.
 
 ## Live Event Stream (the app's change bus)

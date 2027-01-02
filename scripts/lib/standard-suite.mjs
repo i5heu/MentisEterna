@@ -261,6 +261,12 @@ export function createStandardGroups(root, env = process.env) {
         },
         {
             name: "frontend suites",
+            // warmup: the jest transform cache lives outside node_modules and is
+            // cold on every fresh CI runner (npm ci does not populate it), so the
+            // timed run would pay single-threaded babel transforms inside the
+            // budget. `test-standard.mjs --warmup` runs flagged groups once
+            // beforehand to populate it; results are ignored there on purpose.
+            warmup: true,
             command: process.execPath,
             args: [jestBin, "--runInBand", "--ci", "--colors=false", ...frontendSuites],
             requiredFiles: [jestBin, ...frontendFiles],

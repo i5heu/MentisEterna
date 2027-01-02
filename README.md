@@ -456,7 +456,7 @@ Use the standard suite for a fast cross-project regression check and the full
 suite before shipping:
 
 ```bash
-make test-standard  # focused Go, Jest, and extension tests; enforced below 3 seconds
+make test-standard  # focused Go, Jest, and extension tests; enforced below 5 seconds
 make test-standard-warmup  # optional cold-cache build/test warm-up
 make test           # alias for test-standard
 make test-full      # make check plus both real-Chromium E2E suites
