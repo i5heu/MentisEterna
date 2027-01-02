@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/i5heu/MentisEterna/internal/jobs"
 	"github.com/i5heu/MentisEterna/internal/llm"
 	"github.com/i5heu/MentisEterna/internal/media"
+	"pgregory.net/rapid"
 )
 
 type mockSTT struct {
@@ -128,6 +130,97 @@ func TestHandleAudioIngestSuccess(t *testing.T) {
 	if resp.File.MimeType != "audio/mp4" {
 		t.Fatalf("expected mime audio/mp4, got %q", resp.File.MimeType)
 	}
+}
+
+func TestHandleAudioIngestHighPrivate(t *testing.T) {
+	cases := map[string]struct {
+		fields      map[string]string
+		wantStatus  int
+		wantPrivate bool
+	}{
+		// Omitting the field preserves the existing non-private default.
+		"omitted": {wantStatus: http.StatusCreated},
+		// An empty optional value has the same safe, backwards-compatible default.
+		"empty": {fields: map[string]string{"high_private": ""}, wantStatus: http.StatusCreated},
+		// An explicit false must not accidentally enable privacy.
+		"explicit false": {fields: map[string]string{"high_private": "false"}, wantStatus: http.StatusCreated},
+		// True must be persisted before the attachment and STT job are created.
+		"true": {fields: map[string]string{"high_private": "true"}, wantStatus: http.StatusCreated, wantPrivate: true},
+		// Numeric booleans keep simple external recorders compatible with ParseBool.
+		"numeric true": {fields: map[string]string{"high_private": "1"}, wantStatus: http.StatusCreated, wantPrivate: true},
+		// Malformed values are rejected before any note or attachment is created.
+		"invalid": {fields: map[string]string{"high_private": "not-a-boolean"}, wantStatus: http.StatusBadRequest},
+	}
+
+	for name, tc := range cases {
+		tc := tc
+		t.Run(name, func(t *testing.T) {
+			s, _ := newTestServerWithMedia(t)
+			s.ingestToken = "secret"
+			s.sttClient = mockSTT{text: "hello world"}
+
+			ct, body := ingestMultipartBody("recording.m4a", fakeM4A(), tc.fields)
+			req := httptest.NewRequest(http.MethodPost, "/ingest/audio", body)
+			req.Header.Set("Content-Type", ct)
+			req.Header.Set("Authorization", "Bearer secret")
+			w := httptest.NewRecorder()
+			s.handleAudioIngest(w, req)
+
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", w.Code, tc.wantStatus, w.Body.String())
+			}
+
+			var count int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM notes`).Scan(&count); err != nil {
+				t.Fatalf("count notes: %v", err)
+			}
+			if tc.wantStatus != http.StatusCreated {
+				if count != 0 {
+					t.Fatalf("notes created for invalid high_private: %d", count)
+				}
+				return
+			}
+			if count != 1 {
+				t.Fatalf("notes = %d, want 1", count)
+			}
+
+			var private int
+			if err := s.db.QueryRow(`SELECT high_private FROM notes`).Scan(&private); err != nil {
+				t.Fatalf("load high_private: %v", err)
+			}
+			if (private != 0) != tc.wantPrivate {
+				t.Fatalf("high_private = %d, want %t", private, tc.wantPrivate)
+			}
+
+			var resp struct {
+				Note NoteDetail `json:"note"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if resp.Note.HighPrivate != tc.wantPrivate {
+				t.Fatalf("response high_private = %t, want %t", resp.Note.HighPrivate, tc.wantPrivate)
+			}
+		})
+	}
+}
+
+func TestParseHighPrivateFormValueProperty(t *testing.T) {
+	t.Parallel()
+
+	// Property: canonical booleans round-trip and surrounding whitespace cannot
+	// change the value, preventing a formatting change from silently altering privacy.
+	rapid.Check(t, func(rt *rapid.T) {
+		want := rapid.Bool().Draw(rt, "want")
+		padding := rapid.StringMatching(`[ \t\r\n]{0,8}`).Draw(rt, "padding")
+		got, err := parseHighPrivateFormValue(padding + strconv.FormatBool(want) + padding)
+		if err != nil {
+			rt.Fatalf("parseHighPrivateFormValue returned an error for a canonical boolean: %v", err)
+		}
+		if got != want {
+			rt.Fatalf("parseHighPrivateFormValue = %t, want %t", got, want)
+		}
+	})
 }
 
 func TestHandleAudioIngestAcceptsWebM(t *testing.T) {

@@ -5,7 +5,7 @@
 //
 // Object store "pending" holds one entry per recording, keyed by a client
 // generated id. Entry shape:
-//   { id, parentId, dateFlag, blob, mimeType, filename, createdAt, attempts }
+//   { id, parentId, dateFlag, highPrivate, blob, mimeType, filename, createdAt, attempts }
 
 const DB_NAME = "mentis-audio-queue";
 const DB_VERSION = 1;
@@ -146,10 +146,11 @@ export async function removePendingAudio(id) {
  * secret ingest bearer token, which the recorder obtains from /ingest/token.
  * Uses XMLHttpRequest (not fetch) so upload progress is observable.
  * @param {Function} [onProgress] called with 0..100 as the request body uploads
+ * @param {boolean} [highPrivate=false] whether the created note is high privacy
  * @returns {Promise<object>} the parsed 201 response (contains the created note)
  * @throws {Error} on any non-2xx response or network failure
  */
-export async function uploadAudioRecording(token, parentId, dateFlag, blob, filename, onProgress) {
+export async function uploadAudioRecording(token, parentId, dateFlag, blob, filename, onProgress, highPrivate = false) {
     const url = dateFlag ? `/ingest/audio/${parentId}/date` : `/ingest/audio/${parentId}`;
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
@@ -172,6 +173,7 @@ export async function uploadAudioRecording(token, parentId, dateFlag, blob, file
         xhr.onabort = () => reject(new Error("upload failed: aborted"));
         const fd = new FormData();
         fd.append("file", blob, filename);
+        fd.append("high_private", String(highPrivate));
         xhr.send(fd);
     });
 }
@@ -198,7 +200,15 @@ export function flushPendingAudio(token) {
             const entries = await listPendingAudio();
             for (const entry of entries) {
                 try {
-                    await uploadAudioRecording(effectiveToken, entry.parentId, entry.dateFlag, entry.blob, entry.filename);
+                    await uploadAudioRecording(
+                        effectiveToken,
+                        entry.parentId,
+                        entry.dateFlag,
+                        entry.blob,
+                        entry.filename,
+                        undefined,
+                        entry.highPrivate,
+                    );
                     await removePendingAudio(entry.id);
                     uploaded.push(entry.id);
                 } catch {

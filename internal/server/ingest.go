@@ -31,6 +31,22 @@ const (
 	ingestThrottleMaxDelay = 60 * time.Second
 )
 
+var errInvalidHighPrivate = errors.New("invalid high_private")
+
+// parseHighPrivateFormValue parses the optional audio-ingest privacy flag.
+// An omitted or empty value preserves the non-private default.
+func parseHighPrivateFormValue(raw string) (bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, errInvalidHighPrivate
+	}
+	return value, nil
+}
+
 // ingestTokenEqual compares a provided ingest token against the configured
 // one in constant time WITHOUT leaking the secret's length: both sides are
 // hashed to fixed-size digests first, because subtle.ConstantTimeCompare
@@ -154,7 +170,13 @@ func (s *Server) handleAudioIngest(w http.ResponseWriter, r *http.Request) {
 		parentID = &pid
 	}
 
-	noteID, err := s.insertIngestNote(r.Context(), title, parentID)
+	highPrivate, privacyErr := parseHighPrivateFormValue(r.FormValue("high_private"))
+	if privacyErr != nil {
+		http.Error(w, privacyErr.Error(), http.StatusBadRequest)
+		return
+	}
+
+	noteID, err := s.insertIngestNote(r.Context(), title, parentID, highPrivate)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -313,7 +335,7 @@ func (s *Server) handleHandwrittenIngest(w http.ResponseWriter, r *http.Request)
 		parentID = &pid
 	}
 
-	noteID, err := s.insertIngestNote(r.Context(), title, parentID)
+	noteID, err := s.insertIngestNote(r.Context(), title, parentID, false)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -362,14 +384,16 @@ func titleFromFilename(filename, fallback string) string {
 
 // insertIngestNote creates a standard note with an empty body update inside a
 // transaction. It mirrors createNote's inserts only (no tags, no custom data).
-func (s *Server) insertIngestNote(ctx context.Context, title string, parentID *int64) (int64, error) {
+// highPrivate is stored with the note so privacy guards apply before any
+// attachment processing or background transcription starts.
+func (s *Server) insertIngestNote(ctx context.Context, title string, parentID *int64, highPrivate bool) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.Exec(`INSERT INTO notes (title, parent_id, type) VALUES (?, ?, 'standard')`, title, parentID)
+	res, err := tx.Exec(`INSERT INTO notes (title, parent_id, type, high_private) VALUES (?, ?, 'standard', ?)`, title, parentID, highPrivate)
 	if err != nil {
 		return 0, err
 	}

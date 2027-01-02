@@ -443,7 +443,7 @@ func TestCovinfraInsertIngestNoteErrors(t *testing.T) {
 	t.Run("bogus parent violates FK", func(t *testing.T) {
 		s, _ := newTestServerWithMedia(t)
 		bogus := int64(999999)
-		if _, err := s.insertIngestNote(context.Background(), "x", &bogus); err == nil {
+		if _, err := s.insertIngestNote(context.Background(), "x", &bogus, false); err == nil {
 			t.Fatal("expected FK error for bogus parent")
 		}
 	})
@@ -454,7 +454,7 @@ func TestCovinfraInsertIngestNoteErrors(t *testing.T) {
 		if _, err := s.db.Exec(`CREATE TRIGGER covinfra_fail_updates BEFORE INSERT ON updates BEGIN SELECT RAISE(FAIL, 'boom'); END`); err != nil {
 			t.Fatalf("create trigger: %v", err)
 		}
-		if _, err := s.insertIngestNote(context.Background(), "x", nil); err == nil {
+		if _, err := s.insertIngestNote(context.Background(), "x", nil, false); err == nil {
 			t.Fatal("expected updates-insert error")
 		}
 		var n int

@@ -509,6 +509,8 @@ External recorders can push an audio file (e.g. M4A) over HTTP and have it store
 
 The endpoint bypasses session/cookie auth; it is instead secured by a secret token sent as `Authorization: Bearer <token>`.
 
+The optional `high_private` form field marks the created note as highly private. It is stored atomically with the note before the STT job is queued, so remote AI providers never receive the recording or its transcript. Omit it or set it to `false` for the default non-private behavior.
+
 ### Configuration
 
 Set the secret token in the environment before starting the server (there is no `config.toml` field):
@@ -548,6 +550,7 @@ curl -s -X POST http://localhost:8080/ingest/audio/39/date \
 | `file` | yes | The audio file (M4A detected as `audio/mp4`; other audio types accepted via `IsSTTable`). Non-audio files are rejected with `415`. |
 | `title` | no | Note title; falls back to the filename (extension stripped), or `"Audio note"`. |
 | `parent_id` | no | Integer ID of the parent note; invalid values are rejected with `400`. Equivalent to the `{parent_id}` path segment. |
+| `high_private` | no | Boolean (`true`/`false`, or `1`/`0`); defaults to `false`. `true` prevents remote AI providers from receiving the note content. Invalid values are rejected with `400`. |
 
 **Response** (`201 Created`): a JSON object with:
 

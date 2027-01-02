@@ -276,7 +276,7 @@ func TestCovinfraInsertIngestNote(t *testing.T) {
 	parentID := covinfraCreateNoteDirect(t, s, "ingest-insert-parent")
 
 	t.Run("without parent", func(t *testing.T) {
-		id, err := s.insertIngestNote(context.Background(), "plain", nil)
+		id, err := s.insertIngestNote(context.Background(), "plain", nil, false)
 		if err != nil {
 			t.Fatalf("insert: %v", err)
 		}
@@ -298,7 +298,7 @@ func TestCovinfraInsertIngestNote(t *testing.T) {
 		}
 	})
 	t.Run("with parent", func(t *testing.T) {
-		id, err := s.insertIngestNote(context.Background(), "child", &parentID)
+		id, err := s.insertIngestNote(context.Background(), "child", &parentID, false)
 		if err != nil {
 			t.Fatalf("insert: %v", err)
 		}
@@ -315,7 +315,7 @@ func TestCovinfraInsertIngestNote(t *testing.T) {
 		if err := s2.db.Close(); err != nil {
 			t.Fatalf("close: %v", err)
 		}
-		if _, err := s2.insertIngestNote(context.Background(), "x", nil); err == nil {
+		if _, err := s2.insertIngestNote(context.Background(), "x", nil, false); err == nil {
 			t.Fatal("expected error on closed DB")
 		}
 	})

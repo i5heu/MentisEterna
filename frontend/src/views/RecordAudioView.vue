@@ -38,6 +38,10 @@
                 </div>
                 <span class="level-label">{{ speaking ? "Speaking…" : "Mic ready" }}</span>
             </div>
+            <label class="privacy-option">
+                <input v-model="highPrivate" type="checkbox" />
+                <span>High privacy for this note (no remote AI)</span>
+            </label>
             <button class="btn stop" type="button" @click="stopRecording">Stop recording</button>
         </div>
 
@@ -88,6 +92,7 @@ const elapsed = ref("00:00");
 const levelPct = ref(0); // 0..100, bar fill width
 const speaking = ref(false);
 const uploadPct = ref(0); // 0..100, upload progress
+const highPrivate = ref(false);
 
 // URL parse, once: /recordaudio/<parentId>[/date]
 const m = window.location.pathname.match(/^\/recordaudio\/(\d+)(?:\/(date))?\/?$/);
@@ -261,6 +266,7 @@ function onStop() {
         id: (crypto.randomUUID && crypto.randomUUID()) || `rec-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         parentId,
         dateFlag,
+        highPrivate: highPrivate.value,
         blob,
         mimeType: type,
         filename: `recording-${localTimestamp()}.${extFor(type)}`,
@@ -285,9 +291,17 @@ async function uploadEntry(entry) {
     state.value = "uploading";
     uploadPct.value = 0;
     try {
-        const res = await uploadAudioRecording(token, entry.parentId, entry.dateFlag, entry.blob, entry.filename, (pct) => {
-            uploadPct.value = pct;
-        });
+        const res = await uploadAudioRecording(
+            token,
+            entry.parentId,
+            entry.dateFlag,
+            entry.blob,
+            entry.filename,
+            (pct) => {
+                uploadPct.value = pct;
+            },
+            entry.highPrivate,
+        );
         await removePendingAudio(entry.id);
         noteId.value = res && res.note && res.note.id ? res.note.id : null;
         state.value = "done";
@@ -427,6 +441,23 @@ onUnmounted(() => {
     padding: 2px 6px;
     border-radius: 4px;
     color: var(--accent-teal, #3fe0cf);
+}
+
+.privacy-option {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin: 0 0 20px;
+    color: var(--font-color-secondary, #7aa695);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.privacy-option input {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--accent-teal, #3fe0cf);
 }
 
 .btn {

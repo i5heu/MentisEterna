@@ -102,6 +102,7 @@ function makeEntry(overrides = {}) {
         id: overrides.id || "entry-1",
         parentId: 7,
         dateFlag: true,
+        highPrivate: false,
         blob: new Blob(["fake audio bytes"], { type: "audio/webm" }),
         mimeType: "audio/webm",
         filename: "recording-20260814-120000.webm",
@@ -124,7 +125,7 @@ describe("audioQueue", () => {
 
     test("addPendingAudio/listPendingAudio round-trips blob and fields, sorted by createdAt", async () => {
         const later = makeEntry({ id: "entry-2", createdAt: 2000, dateFlag: false, parentId: 3 });
-        const earlier = makeEntry({ createdAt: 500 });
+        const earlier = makeEntry({ createdAt: 500, highPrivate: true });
 
         await AudioQueue.addPendingAudio(later);
         await AudioQueue.addPendingAudio(earlier);
@@ -133,6 +134,7 @@ describe("audioQueue", () => {
         expect(list.map((e) => e.id)).toEqual(["entry-1", "entry-2"]);
         expect(list[0].parentId).toBe(7);
         expect(list[0].dateFlag).toBe(true);
+        expect(list[0].highPrivate).toBe(true);
         expect(list[0].filename).toBe("recording-20260814-120000.webm");
         expect(list[0].createdAt).toBe(500);
         expect(list[0].attempts).toBe(0);
@@ -167,6 +169,25 @@ describe("audioQueue", () => {
         expect(file.name).toBe("recording-20260814-120000.webm");
         expect(file.size).toBe("fake audio bytes".length);
         expect(file.type).toBe("audio/webm");
+        expect(xhr.body.get("high_private")).toBe("false");
+    });
+
+    test("flushPendingAudio preserves highPrivate across queued retries", async () => {
+        await AudioQueue.addPendingAudio(makeEntry({ highPrivate: true }));
+        failUploadNetwork();
+
+        const failed = await AudioQueue.flushPendingAudio("tok");
+
+        expect(failed.failed).toEqual(["entry-1"]);
+        const [pending] = await AudioQueue.listPendingAudio();
+        expect(pending.highPrivate).toBe(true);
+
+        respondUploadWith(201, { note: { id: 42 }, file: {} });
+        const uploaded = await AudioQueue.flushPendingAudio("tok");
+
+        expect(uploaded.uploaded).toEqual(["entry-1"]);
+        expect(MockXHR.instances).toHaveLength(2);
+        expect(MockXHR.instances[1].body.get("high_private")).toBe("true");
     });
 
     test("non-date entries upload to the plain parent URL", async () => {
