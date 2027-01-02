@@ -9,6 +9,7 @@ import {
     createNote,
     saveNote,
     selectNoteByTitle,
+    selectNoteType,
     startEdit,
     waitForNoteIndexed,
 } from "../lib/app.mjs";
@@ -19,19 +20,145 @@ export default {
     async run(ctx) {
         const { page, u } = ctx;
 
+        // Monaco mounts lazily into a fresh draft and STEALS FOCUS on mount
+        // (the same gotcha createNote works around): a focus steal blurs the
+        // picker input mid-interaction, which closes its dropdown and sends
+        // the typing to Monaco. Wait for the mounted editor + settle before
+        // touching the picker. Harmless when Monaco is already mounted.
+        const waitForEditorSettled = async (p) => {
+            await p
+                .waitForSelector(".body-monaco .monaco-editor", { timeout: 15000 })
+                .catch(() => {});
+            await new Promise((r) => setTimeout(r, 400));
+        };
+
+        // Open the searchable picker's dropdown and read the option labels.
+        const openTypePicker = async (p) => {
+            await waitForEditorSettled(p);
+            await p.waitForSelector(".note-type-picker .note-type-input", {
+                timeout: 15000,
+            });
+            await p.evaluate(() =>
+                document
+                    .querySelector(".note-type-picker .note-type-input")
+                    .focus(),
+            );
+            await p.keyboard.press("ArrowDown");
+            await p.waitForSelector(".note-type-picker .note-type-option", {
+                timeout: 5000,
+            });
+        };
+        const pickerOptionLabels = (p) =>
+            p.evaluate(() =>
+                [
+                    ...document.querySelectorAll(
+                        ".note-type-picker .note-type-option",
+                    ),
+                ].map((x) => x.textContent.trim()),
+            );
+
         await ctx.test("type picker lists the registry types", async () => {
             await page.click(".new-btn");
-            await page.waitForSelector("select.type-select", { timeout: 15000 });
-            const labels = await page.evaluate(() =>
-                [...document.querySelectorAll("select.type-select option")].map(
-                    (x) => x.textContent.trim(),
-                ),
-            );
+            await openTypePicker(page);
+            const labels = await pickerOptionLabels(page);
             for (const want of ["Standard Note", "Recipe", "Task", "RSS Reader", "LLM Inferencer"]) {
                 assert(labels.includes(want), `type picker lacks ${want}: ${labels}`);
             }
+            await page.keyboard.press("Escape");
             // abandon the draft
             await page.click(".new-btn");
+        });
+
+        await ctx.test("type picker filters options while typing and picks with Enter", async () => {
+            await page.click(".new-btn");
+            await waitForEditorSettled(page);
+            await page.waitForSelector(".note-type-picker .note-type-input", { timeout: 15000 });
+            await page.click(".note-type-picker .note-type-input");
+            await page.waitForSelector(".note-type-picker .note-type-dropdown", { timeout: 5000 });
+            await page.keyboard.type("recipe", { delay: 20 });
+            const filtered = await pickerOptionLabels(page);
+            assert(
+                filtered.length >= 1 &&
+                    filtered.every((l) => l.toLowerCase().includes("recipe")),
+                `filter leaked non-matching options: ${filtered}`,
+            );
+            assert(
+                filtered.includes("Recipe") && filtered.includes("Recipe Overview"),
+                `filter missed the recipe types: ${filtered}`,
+            );
+            // Exact label match ranks first, so Enter picks "Recipe".
+            await page.keyboard.press("Enter");
+            await assertEventually(
+                async () =>
+                    page.evaluate(
+                        () =>
+                            document.querySelector(".note-type-picker .note-type-input")
+                                ?.dataset.value === "recipe" &&
+                            !document.querySelector(".note-type-picker .note-type-dropdown"),
+                    ),
+                { msg: "Enter did not pick the highlighted recipe type" },
+            );
+            // The type switch reaches the renderer before any save: the
+            // recipe editor replaces the standard body editor immediately.
+            await assertEventually(
+                async () =>
+                    page.evaluate(() => !!document.querySelector(".recipe-editor")),
+                { msg: "recipe editor did not appear after picking the type" },
+            );
+            // abandon the draft (dirty → native confirm, auto-accepted)
+            await page.click(".new-btn");
+        });
+
+        await ctx.test("type picker: ArrowDown/ArrowUp navigate and Escape restores without changing", async () => {
+            const t = u("picker-keys");
+            await createNote(page, { title: t, body: "picker keyboard case" });
+            await startEdit(page);
+            const before = await page.evaluate(
+                () =>
+                    document.querySelector(".note-type-picker .note-type-input")
+                        ?.dataset.value || "",
+            );
+            assert(before === "standard", `expected standard, got "${before}"`);
+            await openTypePicker(page);
+            await page.keyboard.press("ArrowDown");
+            await page.keyboard.press("ArrowDown");
+            await page.keyboard.press("ArrowUp");
+            await page.keyboard.press("Escape");
+            const after = await page.evaluate(() => ({
+                value:
+                    document.querySelector(".note-type-picker .note-type-input")
+                        ?.dataset.value || "",
+                text:
+                    document.querySelector(".note-type-picker .note-type-input")
+                        ?.value || "",
+                open: !!document.querySelector(".note-type-picker .note-type-dropdown"),
+            }));
+            assert(
+                after.value === "standard" && !after.open,
+                `Escape changed the type or left the dropdown open: ${JSON.stringify(after)}`,
+            );
+            assert(
+                after.text === "Standard Note",
+                `Escape did not restore the current label: "${after.text}"`,
+            );
+        });
+
+        await ctx.test("type picker shows an empty hint when nothing matches", async () => {
+            await openTypePicker(page);
+            await page.keyboard.type("zzzznope", { delay: 20 });
+            await page.waitForSelector(".note-type-picker .note-type-empty", {
+                timeout: 5000,
+            });
+            const hint = await page.evaluate(
+                () =>
+                    document.querySelector(".note-type-picker .note-type-empty")
+                        ?.textContent || "",
+            );
+            assert(
+                hint.includes("No matching note types"),
+                `unexpected empty hint: "${hint}"`,
+            );
+            await page.keyboard.press("Escape");
         });
 
         await ctx.test("example checklist: add items, toggle, persist", async () => {
@@ -406,7 +533,7 @@ export default {
             // Switch the type picker to table: the grid editor must appear
             // immediately — the renderer resolves the component from the
             // selected note's type, which the picker must keep in sync.
-            await page.select("select.type-select", "table");
+            await selectNoteType(page, "table");
             await assertEventually(
                 async () =>
                     page.evaluate(
@@ -588,16 +715,13 @@ export default {
 
         await ctx.test("after singleton creation the type disappears from the picker", async () => {
             await page.click(".new-btn");
-            await page.waitForSelector("select.type-select", { timeout: 15000 });
-            const labels = await page.evaluate(() =>
-                [...document.querySelectorAll("select.type-select option")].map(
-                    (x) => x.textContent.trim(),
-                ),
-            );
+            await openTypePicker(page);
+            const labels = await pickerOptionLabels(page);
             assert(
                 !labels.includes("LLM Inferencer"),
                 `llm_inferencer still offered after singleton taken: ${labels}`,
             );
+            await page.keyboard.press("Escape");
             await page.click(".new-btn"); // abandon draft
         });
 
@@ -1051,7 +1175,11 @@ export default {
                 { msg: "child note does not render the task type" },
             );
             await startEdit(page);
-            const childType = await page.evaluate(() => document.querySelector("select.type-select")?.value || "");
+            const childType = await page.evaluate(
+                () =>
+                    document.querySelector(".note-type-picker .note-type-input")
+                        ?.dataset.value || "",
+            );
             assert(childType === "task", `child type picker expected "task", got "${childType}"`);
             // nothing changed in the editor — leave without saving
         });

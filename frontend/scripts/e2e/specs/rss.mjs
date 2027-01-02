@@ -14,6 +14,7 @@ import {
     createNote,
     saveNote,
     selectNoteByTitle,
+    selectNoteType,
     setMonacoBody,
     startEdit,
     typeBody,
@@ -588,8 +589,7 @@ export default {
                 if (!b) throw new Error("+ Child button not found");
                 b.click();
             });
-            await page.waitForSelector("select.type-select", { timeout: 15000 });
-            await page.select("select.type-select", "rss_prompt");
+            await selectNoteType(page, "rss_prompt");
             await page.waitForSelector("input.title-input", { timeout: 10000 });
             await page.click("input.title-input");
             await page.type("input.title-input", promptTitle);

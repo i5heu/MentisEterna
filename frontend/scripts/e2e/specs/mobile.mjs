@@ -29,6 +29,7 @@ import {
     startEdit,
     saveNote,
     login,
+    selectNoteType,
     typeBody,
     waitForNoteInList,
 } from "../lib/app.mjs";
@@ -170,8 +171,7 @@ export default {
             await p.waitForSelector(".body-monaco .monaco-editor", { timeout: 15000 });
             await new Promise((r) => setTimeout(r, 400));
             if (type) {
-                await p.waitForSelector("select.type-select", { timeout: 10000 });
-                await p.select("select.type-select", type);
+                await selectNoteType(p, type, { timeout: 10000 });
             }
             if (title) {
                 await p.click("input.title-input");

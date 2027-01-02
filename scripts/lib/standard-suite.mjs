@@ -31,6 +31,7 @@ const corePackages = [
 
 const frontendSuites = [
     "src/__tests__/registry.test.js",
+    "src/__tests__/noteTypePicker.test.js",
     "src/__tests__/sw.test.js",
     "src/__tests__/taskEventBus.test.js",
     "src/__tests__/useNoteTypeSync.test.js",
@@ -40,7 +41,7 @@ const frontendSuites = [
     "src/note-types/llm_inferencer/__tests__/apiKey.test.js",
     "src/note-types/taskoverview/__tests__/taskScoring.test.js",
 ];
-const frontendTestCount = 94;
+const frontendTestCount = 111;
 
 const extensionTests = [
     "background.test.js",

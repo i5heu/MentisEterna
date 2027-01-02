@@ -85,19 +85,12 @@
                         </h2>
                         <div v-if="isEditing" class="type-row">
                             <span class="parent-label">Type:</span>
-                            <select
+                            <NoteTypePicker
                                 v-model="noteType"
-                                class="type-select"
+                                :options="editableTypeOptions"
+                                label="Note type"
                                 @change="onTypeChange()"
-                            >
-                                <option
-                                    v-for="opt in editableTypeOptions"
-                                    :key="opt.value"
-                                    :value="opt.value"
-                                >
-                                    {{ opt.label }}
-                                </option>
-                            </select>
+                            />
                         </div>
                         <div v-if="isEditing" class="tag-row">
                             <span class="parent-label">Tags:</span>
@@ -972,6 +965,7 @@ import NoteAttachments from "../components/NoteAttachments.vue";
 import ShortcutHint from "../components/ShortcutHint.vue";
 import LinkHintOverlay from "../components/LinkHintOverlay.vue";
 import NoteLinkSearchPopup from "../components/NoteLinkSearchPopup.vue";
+import NoteTypePicker from "../components/NoteTypePicker.vue";
 import ThreadSidebar from "../components/ThreadSidebar.vue";
 import KeyboardShortcutsHelpModal from "../components/KeyboardShortcutsHelpModal.vue";
 import UploadModal from "../components/UploadModal.vue";

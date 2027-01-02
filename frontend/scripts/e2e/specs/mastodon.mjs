@@ -199,12 +199,12 @@ export default {
         });
 
         await ctx.test("the mastodon type disappears from the type picker once taken", async () => {
-            // The mastodon note's own edit-mode select keeps its own type
+            // The mastodon note's own edit-mode picker keeps its own type
             // (singleton types stay listed for the note that holds them) —
-            // the check must run on a DIFFERENT note's type select.
+            // the check must run on a DIFFERENT note's type picker.
             // Ctrl+N can be eaten by mid-flight refresh churn (job events
             // remount the editor and can drop the unsaved draft entirely) —
-            // retry the WHOLE cycle (open draft → wait for the type select)
+            // retry the WHOLE cycle (open draft → wait for the type picker)
             // until one draft survives long enough to read its options.
             // The poll sentinel is a STRING: assertEventually only stops on
             // truthy, and "not offered" must not read as "keep polling".
@@ -224,25 +224,47 @@ export default {
                 }
                 if (!draftOpen) continue;
                 try {
+                    // Monaco mounts lazily into the fresh draft and STEALS
+                    // FOCUS on mount — wait for it + settle before touching
+                    // the picker, or the steal blurs the input mid-read.
+                    await page
+                        .waitForSelector(".body-monaco .monaco-editor", { timeout: 15000 })
+                        .catch(() => {});
+                    await new Promise((r) => setTimeout(r, 400));
+                    // Open the searchable picker's dropdown (focus + ArrowDown)
+                    // and read its option values.
+                    await page.evaluate(() =>
+                        document
+                            .querySelector(".note-type-picker .note-type-input")
+                            ?.focus(),
+                    );
+                    await page.keyboard.press("ArrowDown");
                     offered = await assertEventually(
                         async () =>
                             page.evaluate(() => {
-                                const sel = [...document.querySelectorAll("select")].find((s) =>
-                                    [...s.options].some((o) => o.value === "standard"),
+                                const input = document.querySelector(
+                                    ".note-type-picker .note-type-input",
                                 );
-                                if (!sel) return null; // not rendered yet — keep polling
-                                return [...sel.options].some((o) => o.value === "mastodon")
+                                if (!input) return null; // not rendered yet — keep polling
+                                const opts = [
+                                    ...document.querySelectorAll(
+                                        ".note-type-picker .note-type-option",
+                                    ),
+                                ];
+                                if (opts.length === 0) return null; // dropdown not open yet
+                                return opts.some((o) => o.dataset.value === "mastodon")
                                     ? "offered"
                                     : "absent";
                             }),
-                        { msg: "draft type select rendered with its options" },
+                        { msg: "draft type picker rendered with its options" },
                         { timeout: 8000 },
                     );
+                    await page.keyboard.press("Escape"); // close the dropdown
                 } catch {
                     offered = null; // draft lost to churn — open a fresh one
                 }
             }
-            assert(offered !== null, "no draft stayed open long enough to read its type select");
+            assert(offered !== null, "no draft stayed open long enough to read its type picker");
             assert(offered === "absent", `mastodon still offered in the picker (${offered})`);
             await page.keyboard.press("Escape"); // drop the draft, back to notes
         });

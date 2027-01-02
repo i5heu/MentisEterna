@@ -167,7 +167,7 @@ in `config.toml` to a reachable endpoint for your LocalAI instance.
 - [ ] Setup building pipeline
 - [ ] UX Improvements
   - [ ] Note Editor
-    - [ ] Note Types in note create and edit mode should be searchable.
+    - [x] Note Types in note create and edit mode should be searchable.
     - [x] Inline note editing (From Child or thread or thread child) — title/body; plugin config stays in the main editor
     - [ ] Autocomplete and predictive text
     - [ ] Brainstorm and Research mode

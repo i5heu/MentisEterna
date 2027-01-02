@@ -136,6 +136,42 @@ export function waitForNoteInList(page, title, { timeout = 20000 } = {}) {
     );
 }
 
+// Pick a note type through the searchable combobox (NoteTypePicker.vue):
+// focus the input, open the dropdown with ArrowDown (works even when the
+// input already has focus), and click the option carrying the type id.
+// Waits for Monaco's lazy mount + settle first: a fresh draft's Monaco
+// STEALS FOCUS on mount, and the steal would blur the picker input
+// mid-pick (closing the dropdown). Instant when Monaco is already mounted.
+export async function selectNoteType(page, type, { timeout = 15000 } = {}) {
+    await page
+        .waitForSelector(".body-monaco .monaco-editor", { timeout })
+        .catch(() => {});
+    await new Promise((r) => setTimeout(r, 400));
+    await page.waitForSelector(".note-type-picker .note-type-input", { timeout });
+    await page.evaluate(() =>
+        document.querySelector(".note-type-picker .note-type-input").focus(),
+    );
+    await page.keyboard.press("ArrowDown");
+    await page.waitForSelector(".note-type-picker .note-type-dropdown", {
+        timeout: 5000,
+    });
+    await page.evaluate((t) => {
+        const opt = [
+            ...document.querySelectorAll(".note-type-picker .note-type-option"),
+        ].find((x) => x.dataset.value === t);
+        if (!opt) throw new Error(`note type option not found: ${t}`);
+        opt.click();
+    }, type);
+    await page.waitForFunction(
+        (t) =>
+            document.querySelector(".note-type-picker .note-type-input")
+                ?.dataset.value === t &&
+            !document.querySelector(".note-type-picker .note-type-dropdown"),
+        { timeout: 5000 },
+        type,
+    );
+}
+
 // Create a note through the UI (New → optional type → title → Monaco body →
 // Save) and wait for it to land in the sidebar. Returns the note id parsed
 // from the URL. Explicit titles are always set: blank titles would be
@@ -151,8 +187,7 @@ export async function createNote(page, { title, body = "", type = "", timeout = 
     await page.waitForSelector(".body-monaco .monaco-editor", { timeout });
     await new Promise((r) => setTimeout(r, 400));
     if (type) {
-        await page.waitForSelector("select.type-select", { timeout });
-        await page.select("select.type-select", type);
+        await selectNoteType(page, type, { timeout });
     }
     if (title) {
         await page.click("input.title-input");

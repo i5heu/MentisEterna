@@ -200,22 +200,6 @@
     margin-bottom: 0.25rem;
 }
 
-.type-select {
-    background: var(--raised-bg);
-    color: var(--font-color);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    padding: 0.35rem 0.5rem;
-    font-size: 0.85rem;
-    font-family: inherit;
-    outline: none;
-    cursor: pointer;
-}
-
-.type-select:focus {
-    border-color: var(--accent-teal);
-}
-
 .tag-row {
     display: flex;
     align-items: flex-start;
