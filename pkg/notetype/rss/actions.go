@@ -46,6 +46,47 @@ func (p *Plugin) actionReclassify(ctx context.Context, db *sql.DB, noteID int64,
 	if err != nil {
 		return nil, err
 	}
+	scoring := classificationScoring(db, noteID)
+
+	// Judge selection mirrors the drain (docs/RSSReader.md §15.4): the Jev
+	// decision model when the reader's judge resolves to it, else the
+	// chat-LLM classifier.
+	jc, warn := jevDrainClient(db, noteID, promptRef.NoteID, scoring.Judge)
+	if jc != nil {
+		logJevDrainWarning(noteID, warn)
+		if ctx.Err() != nil {
+			return nil, &notetype.BadRequestError{Message: "rss: context cancelled"}
+		}
+		qs := buildJevQuestionSet(tagVocabulary(db, noteID))
+		ev, jerr := decideJevItem(jc, qs, it)
+		if jerr != nil {
+			msg := jerr.Error()
+			if len(msg) > 500 {
+				msg = msg[:500]
+			}
+			_, _ = db.Exec(
+				`UPDATE ct_rss_items SET classify_status = 'error', classify_error = ? WHERE id = ?`,
+				msg, it.ID,
+			)
+			return nil, &notetype.BadRequestError{Message: fmt.Sprintf("rss: evaluation failed: %v", jerr)}
+		}
+		if err := storeJevClassification(db, it.ID, ev, scoring, it.Penalty); err != nil {
+			return nil, err
+		}
+		points := computePoints(ev.Metrics, scoring, it.Penalty, ev.Confidence)
+		return map[string]any{
+			"item_id":            it.ID,
+			"judge":              "jev",
+			"confidence":         ev.Confidence,
+			"decisions":          ev.Decisions,
+			"significance":       ev.Metrics.Significance,
+			"negativity":         ev.Metrics.Negativity,
+			"personal_relevance": ev.Metrics.Relevance,
+			"points":             points,
+			"tags":               ev.Tags,
+		}, nil
+	}
+	logJevDrainWarning(noteID, warn)
 
 	cls := newClassifier(db, noteID, promptRef.NoteID)
 	release := cls.BeginUse()
@@ -66,13 +107,14 @@ func (p *Plugin) actionReclassify(ctx context.Context, db *sql.DB, noteID int64,
 		)
 		return nil, &notetype.BadRequestError{Message: fmt.Sprintf("rss: evaluation failed: %v", err)}
 	}
-	scoring := classificationScoring(db, noteID)
 	if err := storeClassification(db, it.ID, promptRef.NoteID, classification, scoring, it.Penalty); err != nil {
 		return nil, err
 	}
 	points := computePoints(classification.metrics(), scoring, it.Penalty, 1.0)
 	return map[string]any{
 		"item_id":            it.ID,
+		"judge":              "llm",
+		"confidence":         1.0,
 		"reflection":         classification.EvaluationReflectionParagraph,
 		"significance":       classification.Significance,
 		"negativity":         classification.Negativity,
@@ -303,6 +345,9 @@ type ArticleDetail struct {
 	Reflection             string             `json:"reflection"`
 	Points                 float64            `json:"points"`
 	Evaluated              bool               `json:"evaluated"`
+	Judge                  string             `json:"judge"`                  // llm | jev
+	Confidence             float64            `json:"confidence"`             // 1.0 LLM path, min-confidence Jev path
+	Decisions              json.RawMessage    `json:"decisions,omitempty"`    // Jev raw answer distributions (audit)
 	StructuredSummary      *StructuredSummary `json:"structured_summary"`
 	SummaryStatus          string             `json:"summary_status"` // ""|pending|done|error|disabled
 	SummaryError           string             `json:"summary_error"`
@@ -330,7 +375,7 @@ func actionGetItem(db *sql.DB, noteID int64, params json.RawMessage) (any, error
 	}
 
 	var it ArticleDetail
-	var fullContent, feedContent, tagsJSON, penaltyJSON, summaryJSON string
+	var fullContent, feedContent, tagsJSON, penaltyJSON, summaryJSON, decisionsJSON string
 	var banned, evaluated int
 	err := db.QueryRow(`
 		SELECT i.id, i.feed_id, COALESCE(NULLIF(f.name,''), ''), i.title, i.url, i.author,
@@ -340,7 +385,7 @@ func actionGetItem(db *sql.DB, noteID int64, params json.RawMessage) (any, error
 		       i.significance, i.negativity, i.personal_relevance,
 		       i.affected_now_direct, i.affected_now_indirect,
 		       i.affected_future_direct, i.affected_future_indirect,
-		       i.reflection, i.points, i.evaluated,
+		       i.reflection, i.points, i.evaluated, i.judge, i.confidence, i.decisions_json,
 		       i.summary_json, i.summary_status, i.summary_error,
 		       i.classify_status, i.classify_error,
 		       i.penalty_score, i.penalty_json, i.banned, i.state, i.saved_note_id
@@ -355,7 +400,7 @@ func actionGetItem(db *sql.DB, noteID int64, params json.RawMessage) (any, error
 		&it.Significance, &it.Negativity, &it.PersonalRelevance,
 		&it.AffectedNowDirect, &it.AffectedNowIndirect,
 		&it.AffectedFutureDirect, &it.AffectedFutureIndirect,
-		&it.Reflection, &it.Points, &evaluated,
+		&it.Reflection, &it.Points, &evaluated, &it.Judge, &it.Confidence, &decisionsJSON,
 		&summaryJSON, &it.SummaryStatus, &it.SummaryError,
 		&it.ClassifyStatus, &it.ClassifyError,
 		&it.PenaltyScore, &penaltyJSON, &banned, &it.State, &it.SavedNoteID,
@@ -373,6 +418,9 @@ func actionGetItem(db *sql.DB, noteID int64, params json.RawMessage) (any, error
 	it.Penalty = json.RawMessage(penaltyJSON)
 	it.Banned = banned != 0
 	it.Evaluated = evaluated != 0
+	if decisionsJSON != "" {
+		it.Decisions = json.RawMessage(decisionsJSON)
+	}
 	it.StructuredSummary = parseSummaryJSON(summaryJSON)
 
 	// Content preference matches classification: extracted full content,
@@ -727,7 +775,7 @@ func actionReapplyRules(db *sql.DB, noteID int64) (any, error) {
 		       i.significance, i.negativity, i.personal_relevance,
 		       i.affected_now_direct, i.affected_now_indirect,
 		       i.affected_future_direct, i.affected_future_indirect,
-		       i.evaluated
+		       i.evaluated, i.confidence
 		FROM ct_rss_items i
 		JOIN ct_rss_feeds f ON f.id = i.feed_id
 		WHERE f.note_id = ?`, noteID,
@@ -741,6 +789,7 @@ func actionReapplyRules(db *sql.DB, noteID int64) (any, error) {
 		content   string
 		metrics   evalMetrics
 		evaluated bool
+		conf      float64
 	}
 	items := []itemRow{}
 	for rows.Next() {
@@ -749,7 +798,7 @@ func actionReapplyRules(db *sql.DB, noteID int64) (any, error) {
 			&it.metrics.Significance, &it.metrics.Negativity, &it.metrics.Relevance,
 			&it.metrics.NowDirect, &it.metrics.NowIndirect,
 			&it.metrics.FutureDirect, &it.metrics.FutureIndirect,
-			&it.evaluated); err != nil {
+			&it.evaluated, &it.conf); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -763,7 +812,9 @@ func actionReapplyRules(db *sql.DB, noteID int64) (any, error) {
 	applied, nowRejected := 0, 0
 	for _, it := range items {
 		res := applyRules(rules, it.title, it.content)
-		points := computePoints(it.metrics, scoring, res.Score, 1.0)
+		// Points recompute from the STORED columns (LLM-free) — including
+		// the stored confidence (1.0 LLM-judged, min-confidence Jev-judged).
+		points := computePoints(it.metrics, scoring, res.Score, it.conf)
 		isRejected := res.Banned || (threshold > 0 && res.Score >= threshold) ||
 			(minPoints > 0 && it.evaluated && points < minPoints)
 		if _, err := db.Exec(

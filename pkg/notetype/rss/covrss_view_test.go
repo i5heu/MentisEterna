@@ -186,7 +186,9 @@ func TestCovrssBuildViewSchemaErrors(t *testing.T) {
 			summary_json TEXT NOT NULL DEFAULT '', summary_status TEXT NOT NULL DEFAULT '',
 			penalty_score REAL NOT NULL DEFAULT 0, penalty_json TEXT NOT NULL DEFAULT '[]',
 			banned INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'new',
-			full_status TEXT NOT NULL DEFAULT 'none', saved_note_id INTEGER NOT NULL DEFAULT 0);`
+			full_status TEXT NOT NULL DEFAULT 'none', saved_note_id INTEGER NOT NULL DEFAULT 0,
+			decisions_json TEXT NOT NULL DEFAULT '', confidence REAL NOT NULL DEFAULT 1,
+			judge TEXT NOT NULL DEFAULT 'llm');`
 		if _, err := bare.Exec(configDDL + feedsDDL + itemsDDL); err != nil {
 			t.Fatalf("setup: %v", err)
 		}
@@ -211,7 +213,9 @@ func TestCovrssBuildViewSchemaErrors(t *testing.T) {
 			summary_json TEXT NOT NULL DEFAULT '', summary_status TEXT NOT NULL DEFAULT '',
 			penalty_score REAL NOT NULL DEFAULT 0, penalty_json TEXT NOT NULL DEFAULT '[]',
 			banned INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'new',
-			full_status TEXT NOT NULL DEFAULT 'none', saved_note_id INTEGER NOT NULL DEFAULT 0);`
+			full_status TEXT NOT NULL DEFAULT 'none', saved_note_id INTEGER NOT NULL DEFAULT 0,
+			decisions_json TEXT NOT NULL DEFAULT '', confidence REAL NOT NULL DEFAULT 1,
+			judge TEXT NOT NULL DEFAULT 'llm');`
 		jobsDDL := `CREATE TABLE ct_rss_batch_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL UNIQUE,
 			note_id INTEGER NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',
 			status TEXT NOT NULL DEFAULT 'submitted', prompt_note_id INTEGER NOT NULL DEFAULT 0,

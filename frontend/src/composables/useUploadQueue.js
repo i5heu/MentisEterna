@@ -120,6 +120,15 @@ export function useUploadQueue() {
                     error: msg.error,
                 };
                 completed.push(errorEntry);
+                // Errors stay visible longer than successes (30 s vs 5 s)
+                // but still clear on a timer: without one a failed upload
+                // kept the progress panel on screen for the rest of the
+                // session (it then overflowed phone viewports in the mobile
+                // e2e audit).
+                clearTimeout(completeTimer);
+                completeTimer = setTimeout(() => {
+                    completed.length = 0;
+                }, 30000);
 
                 if (uploadCallbacks.has(msg.uploadId)) {
                     uploadCallbacks.delete(msg.uploadId);

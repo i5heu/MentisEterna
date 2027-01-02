@@ -158,10 +158,11 @@ func (d *DB) applyMigration(ctx context.Context, m migration) error {
 	})
 }
 
-// withImmediateTransaction scopes BEGIN IMMEDIATE to migrations instead of
-// changing the locking behavior of every application transaction. The
-// dedicated connection ensures all statements and the commit use the same
-// SQLite transaction.
+// withImmediateTransaction runs migrations on a dedicated connection inside
+// BEGIN IMMEDIATE. Application transactions are already immediate via the
+// DSN's _txlock=immediate (see Open); the dedicated connection here keeps
+// every migration statement and the commit on one SQLite connection regardless
+// of pool scheduling.
 func (d *DB) withImmediateTransaction(ctx context.Context, fn func(migrationTx) error) error {
 	return sqliteutil.WithImmediate(ctx, d.DB, func(tx sqliteutil.DBTX) error {
 		return fn(tx)

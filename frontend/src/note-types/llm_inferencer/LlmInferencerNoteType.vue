@@ -421,6 +421,73 @@
                 </option>
             </datalist>
 
+            <h4 class="infx-sub">Jev (decision model)</h4>
+            <div class="infx-field">
+                <label class="infx-label">Base URL</label>
+                <input
+                    v-model="draft.jev.base_url"
+                    type="text"
+                    class="infx-input mono"
+                    :placeholder="jevDefaultBaseURL + ' (default)'"
+                />
+            </div>
+            <div class="infx-field">
+                <label class="infx-label">Model</label>
+                <div class="infx-key-row">
+                    <input
+                        v-model="draft.jev.model"
+                        type="text"
+                        class="infx-input mono"
+                        :placeholder="jevDefaultModel + ' (default)'"
+                    />
+                    <button
+                        class="btn-ghost btn-sm"
+                        :disabled="busy"
+                        @click="runJevTest"
+                    >
+                        {{ busy ? "Testing…" : "Test" }}
+                    </button>
+                </div>
+                <p
+                    v-if="jevTestResult"
+                    class="infx-test-result"
+                    :class="{ 'infx-err': jevTestResult.err }"
+                >
+                    {{ jevTestResult.text }}
+                </p>
+            </div>
+            <div class="infx-field">
+                <label class="infx-label">API Key (write-only)</label>
+                <div class="infx-key-row">
+                    <input
+                        v-model="draft.jev.api_key"
+                        type="password"
+                        class="infx-input mono"
+                        autocomplete="off"
+                        :placeholder="
+                            draft.jev.api_key_set
+                                ? 'unchanged — key stored'
+                                : 'set API key'
+                        "
+                    />
+                    <button
+                        v-if="draft.jev.api_key_set"
+                        class="btn-ghost btn-sm"
+                        :disabled="busy"
+                        @click="clearJevKey"
+                    >
+                        Clear stored key
+                    </button>
+                </div>
+            </div>
+            <p class="infx-help">
+                Empty base URL/model use the built-in defaults
+                (<span class="mono">{{ jevDefaultBaseURL }}</span> /
+                <span class="mono">{{ jevDefaultModel }}</span
+                >); the key is write-only — stored server-side and never
+                displayed again.
+            </p>
+
             <h4 class="infx-sub">
                 Usage mappings
                 <button
@@ -459,6 +526,9 @@
                         <option value="tier">By tier</option>
                         <option value="model">Direct model</option>
                         <option value="local">Local (config.toml)</option>
+                        <option v-if="u.decision && jevUsable" value="jev">
+                            Jev (decision model)
+                        </option>
                     </select>
                     <select
                         v-if="usageMode(u.id) === 'tier'"
@@ -508,7 +578,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
 import { useNoteTypeSync } from "../shared/useNoteTypeSync.js";
-import { clearStoredApiKey } from "./apiKey.js";
+import { clearStoredApiKey, clearStoredJevKey } from "./apiKey.js";
 import {
     TIERS,
     normalizeUsages,
@@ -536,13 +606,15 @@ import {
  * app and its mappings apply globally.
  *
  * Editor: provider/base URL/write-only API key, four tier models
- * (big/middle/small/tiny), and per-usage bindings — a tier of this
- * provider, a direct model, or "Local (config.toml)": an explicit pin to
- * the system defaults from config.toml. A "Reset to system defaults"
- * button clears all mappings (and the default tier) so every usage uses
- * the config.toml defaults again. The draft is emitted via
- * update:customData; an empty api_key keeps the stored key (write-only
- * semantics), an explicit value replaces it.
+ * (big/middle/small/tiny), a nested "Jev (decision model)" block (a second
+ * provider with its own write-only key, docs/RSSReader.md §15.2), and
+ * per-usage bindings — a tier of this provider, a direct model, "Local
+ * (config.toml)" (an explicit pin to the system defaults), or "Jev" for
+ * decision usages. A "Reset to system defaults" button clears all mappings
+ * (and the default tier) so every usage uses the config.toml defaults
+ * again. The draft is emitted via update:customData; an empty api_key
+ * keeps the stored key (write-only semantics), an explicit value replaces
+ * it.
  *
  * Viewer: resolved bindings with the system (config.toml) default shown
  * next to every usage, plus status from the server view (the parent routes
@@ -570,6 +642,12 @@ const PROVIDER_DEFAULTS = {
     mistral: "https://api.mistral.ai",
     compatible: "",
 };
+
+// Built-in defaults of the nested jev block (docs/RSSReader.md §15.2). The
+// server view carries the same values (view.jev.default_base_url /
+// default_model) and wins when present.
+const JEV_DEFAULT_BASE_URL = "https://api.typesafe.ai";
+const JEV_DEFAULT_MODEL = "jev-1.16.0";
 
 // Human-readable provider names for the header badge; the server-provided
 // view.provider_label wins, this is the client-side fallback.
@@ -599,6 +677,10 @@ function emptyTier() {
     return { model: "", base_url: "" };
 }
 
+function emptyJev() {
+    return { base_url: "", model: "", api_key: "", api_key_set: false };
+}
+
 function emptyDraft() {
     return {
         provider: "openrouter",
@@ -613,6 +695,7 @@ function emptyDraft() {
             tiny: emptyTier(),
         },
         usages: {},
+        jev: emptyJev(),
     };
 }
 
@@ -632,6 +715,21 @@ function normalize(raw, { currentDraft = null } = {}) {
         }
     }
     d.usages = normalizeUsages(raw?.usages);
+    // The nested jev block (the second provider next to the chat provider) is
+    // absent when nothing is stored. Its key is write-only like the chat
+    // key's — the server never returns it, so an in-progress local key is
+    // preserved for external/echo comparisons and reset on note changes.
+    const jev = raw?.jev;
+    if (jev && typeof jev === "object") {
+        d.jev = {
+            base_url: jev.base_url || "",
+            model: jev.model || "",
+            api_key: currentDraft?.jev?.api_key || "",
+            api_key_set: !!jev.api_key_set,
+        };
+    } else {
+        d.jev.api_key = currentDraft?.jev?.api_key || "";
+    }
     return d;
 }
 
@@ -661,6 +759,15 @@ const effectiveBaseURL = computed(() => {
     if (view.value) return view.value.base_url || view.value.default_base_url || "";
     return draft.base_url || providerDefaultBaseURL.value;
 });
+
+// The jev block's built-in defaults — the server view's values win, the
+// constants above are the fallback for older servers without view.jev.
+const jevDefaultBaseURL = computed(
+    () => view.value?.jev?.default_base_url || JEV_DEFAULT_BASE_URL,
+);
+const jevDefaultModel = computed(
+    () => view.value?.jev?.default_model || JEV_DEFAULT_MODEL,
+);
 
 const keySet = computed(() => {
     if (view.value) return !!view.value.api_key_set;
@@ -702,7 +809,7 @@ const tierRows = computed(() => {
 // an explicit binding, a local pin, the note's default tier, or — last —
 // the system default.
 const usageRows = computed(() => {
-    const rowsFor = (id, label, description, wired, incomplete, sys) => {
+    const rowsFor = (id, label, description, wired, incomplete, sys, decision) => {
         const sysText = systemDefaultText(sys);
         const local = draft.usages[id];
         let bindLabel = "—";
@@ -712,6 +819,17 @@ const usageRows = computed(() => {
             bindLabel = "local: config.toml";
             model = sys?.model || "—";
             source = "local (config.toml)";
+        } else if (local?.jev) {
+            // Bound to the nested jev block (decision usages only): the
+            // effective model is the draft's, then the stored one, then
+            // the built-in default.
+            bindLabel = "jev";
+            model =
+                draft.jev.model.trim() ||
+                view.value?.jev?.model ||
+                view.value?.jev?.default_model ||
+                JEV_DEFAULT_MODEL;
+            source = "jev (decision model)";
         } else if (local?.tier) {
             const m = (draft.tiers[local.tier]?.model || "").trim();
             bindLabel = `tier ${local.tier}`;
@@ -745,6 +863,7 @@ const usageRows = computed(() => {
             description,
             wired,
             incomplete: !!incomplete,
+            decision: !!decision,
             bindLabel,
             model,
             source,
@@ -764,13 +883,23 @@ const usageRows = computed(() => {
                 u.wired,
                 u.incomplete,
                 u.system_default,
+                u.decision,
             ),
         );
     }
     // No server view yet (unsaved note): only the mapped usages are known.
     return Object.keys(draft.usages).map((id) =>
-        rowsFor(id, id, "", false, false, null),
+        rowsFor(id, id, "", false, false, null, false),
     );
+});
+
+// The "Jev" binding mode is offered only for decision usages and only when
+// the nested jev block is usable: something is typed in the draft block, or
+// the server reports a stored (configured) block.
+const jevUsable = computed(() => {
+    const j = draft.jev;
+    const typed = j.base_url.trim() || j.model.trim() || j.api_key.trim();
+    return !!typed || !!view.value?.jev?.configured;
 });
 
 const warnings = computed(() => view.value?.warnings || []);
@@ -870,6 +999,21 @@ function serializeDraft(val) {
             };
         }
     }
+    // The nested jev block rides along only when it carries something: a
+    // payload WITHOUT a jev object preserves the stored block server-side
+    // (clients that don't know jev must not wipe it), so an all-empty block
+    // emits nothing. The key stays write-only — sent only when typed — and
+    // api_key_set is never emitted (read-only, computed by the server).
+    const jev = val.jev || {};
+    const jevBaseURL = (jev.base_url || "").trim();
+    const jevModel = (jev.model || "").trim();
+    const jevAPIKey = (jev.api_key || "").trim();
+    if (jevBaseURL || jevModel || jevAPIKey) {
+        payload.jev = { base_url: jevBaseURL, model: jevModel };
+        if (jevAPIKey) {
+            payload.jev.api_key = jevAPIKey;
+        }
+    }
     return payload;
 }
 
@@ -932,6 +1076,7 @@ const modelsBtnLabel = computed(() =>
 
 const testSummary = ref(null);
 const testResults = reactive({});
+const jevTestResult = ref(null);
 
 async function runAction(actionID, params) {
     busy.value = true;
@@ -968,6 +1113,28 @@ async function runTest(tier) {
     testSummary.value = testText(res);
 }
 
+// The jev arm of the test action answers with the versioned model that
+// answered plus the noul probability — no generated reply text.
+function jevTestText(res) {
+    if (!res) return { err: true, text: actionError.value || "Action failed" };
+    if (res.ok) {
+        const prob =
+            typeof res.probability === "number"
+                ? ` · p ${Number(res.probability.toFixed(3))}`
+                : "";
+        return {
+            err: false,
+            text: `✓ ${res.latency_ms} ms — ${res.model || "jev"}${prob}`,
+        };
+    }
+    return { err: true, text: `✕ ${res.error || "provider error"}` };
+}
+
+async function runJevTest() {
+    const res = await runAction("test", { jev: true });
+    jevTestResult.value = jevTestText(res);
+}
+
 async function loadModels() {
     const res = await runAction("list_models", {});
     if (!res) return;
@@ -977,6 +1144,16 @@ async function loadModels() {
 
 async function clearApiKey() {
     const cleared = await clearStoredApiKey({
+        runAction,
+        draft,
+        view,
+        sync: noteTypeSync,
+    });
+    if (cleared) actionError.value = "";
+}
+
+async function clearJevKey() {
+    const cleared = await clearStoredJevKey({
         runAction,
         draft,
         view,

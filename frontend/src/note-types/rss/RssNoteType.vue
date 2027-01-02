@@ -407,6 +407,26 @@ weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10</pre>
                             Re-evaluate ALL…
                         </button>
                     </div>
+                    <!-- Read-only effective scoring (view.scoring,
+                         docs/RSSReader.md §15.7) — editing stays in the note
+                         body rules and the llm_inferencer note's jev block. -->
+                    <p
+                        v-if="scoringLine"
+                        class="rss-hint rss-scoring-line"
+                    >
+                        Judge: {{ scoringLine.judge }} (requested:
+                        {{ scoringLine.requested }}) · formula:
+                        <code>{{ scoringLine.formula }}</code
+                        ><template v-if="scoringLine.jev"
+                            > · Jev: {{ scoringLine.jev }}</template
+                        >
+                    </p>
+                    <p
+                        v-if="scoringLine && scoringLine.warning"
+                        class="rss-hint rss-scoring-warn"
+                    >
+                        {{ scoringLine.warning }}
+                    </p>
                     <p class="rss-hint">
                         ⚠️ Re-evaluate ALL re-runs the LLM on every article
                         ({{ view?.counts?.total ?? 0 }}), overwriting existing
@@ -434,6 +454,7 @@ weights: significance=0.5, relevance=0.25, positivity=0.15, humans=0.10</pre>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { fetchNote, pluginActionV2 } from "../../api.js";
 import { onJobChanged, onPluginProgress } from "../../liveEvents.js";
+import { scoringSummary } from "./decisions.js";
 import { filterItems, sortItems } from "./timeline.js";
 import RssItemCard from "./RssItemCard.vue";
 import RssArticleModal from "./RssArticleModal.vue";
@@ -526,6 +547,11 @@ const {
 // The reader's effective summarize relevance bar (`summarize_min_points:`
 // body rule; 0 = gate off). Drives the card's pending-summary spinner.
 const summarizeGate = computed(() => Number(view.value?.summarize_min_points ?? 0));
+
+// Read-only effective scoring line for the settings (view.scoring,
+// docs/RSSReader.md §15.7) — editing stays in the note body rules and the
+// llm_inferencer note's jev block per project convention.
+const scoringLine = computed(() => scoringSummary(view.value?.scoring));
 
 // Keep Escape handling here so edit-mode switches preserve the existing
 // listener lifecycle rather than tying it to the modal child's mount state.

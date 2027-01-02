@@ -39,9 +39,11 @@ const frontendSuites = [
     "src/__tests__/useThreadSidebar.test.js",
     "src/note-types/gridfinity/__tests__/dashboard.test.js",
     "src/note-types/llm_inferencer/__tests__/apiKey.test.js",
+    "src/note-types/llm_inferencer/__tests__/usages.test.js",
+    "src/note-types/rss/__tests__/decisions.test.js",
     "src/note-types/taskoverview/__tests__/taskScoring.test.js",
 ];
-const frontendTestCount = 111;
+const frontendTestCount = 149;
 
 const extensionTests = [
     "background.test.js",

@@ -5,11 +5,26 @@ import {
     onLiveReady,
     onNotesChanged,
 } from "../liveEvents.js";
+import { getOrCreateDevice } from "../device/store.js";
 
-const deviceId =
-    typeof crypto !== "undefined" && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `dev-${Math.random().toString(36).slice(2)}`;
+// The edit-presence device id must be the SAME identity device.hello
+// announces: the SHA-256 fingerprint of this browser profile's device key
+// (device/store.js) — tabs of one browser share it, two browser profiles
+// don't. The server binds edit.sync frames to the connection's registered
+// device id and silently drops mismatches as spoofed (Device-frontend #16);
+// a per-page randomUUID made every presence frame undeliverable once
+// device.hello registration landed. Resolved async: until it lands, frames
+// go out with an empty device_id, which the server relays (the anti-spoof
+// guard only binds non-empty claims) — the same best-effort degradation
+// device.hello itself uses when IndexedDB is unavailable.
+const deviceId = ref("");
+getOrCreateDevice()
+    .then((me) => {
+        deviceId.value = me.id;
+    })
+    .catch(() => {
+        /* no IndexedDB (tests, hardened browsers): empty device id */
+    });
 
 const PRESENCE_TTL_MS = 30000;
 
@@ -42,13 +57,13 @@ export function useNotesLiveSync({
         const id = selected.value?.id;
         if (!id) return false;
         const entry = presence.value[String(id)];
-        return Boolean(entry && entry.editing && entry.device_id !== deviceId);
+        return Boolean(entry && entry.editing && entry.device_id !== deviceId.value);
     });
     const threadEditingElsewhere = computed(() => {
         const id = threadEditNoteID.value;
         if (!id) return false;
         const entry = presence.value[String(id)];
-        return Boolean(entry && entry.editing && entry.device_id !== deviceId);
+        return Boolean(entry && entry.editing && entry.device_id !== deviceId.value);
     });
 
     let liveRefreshTimer = null;
@@ -75,7 +90,7 @@ export function useNotesLiveSync({
             type: "edit.sync",
             note_id: Number(noteID),
             editing: Boolean(editing || threadEditNoteID.value === noteID),
-            device_id: deviceId,
+            device_id: deviceId.value,
         });
     });
 
@@ -94,7 +109,7 @@ export function useNotesLiveSync({
                 type: "edit.sync",
                 note_id: Number(previousID),
                 editing: false,
-                device_id: deviceId,
+                device_id: deviceId.value,
             });
         }
         if (noteID) {
@@ -102,7 +117,7 @@ export function useNotesLiveSync({
                 type: "edit.sync",
                 note_id: Number(noteID),
                 editing: true,
-                device_id: deviceId,
+                device_id: deviceId.value,
             });
         }
     });
@@ -135,7 +150,11 @@ export function useNotesLiveSync({
 
     function applyRemoteBody(noteID, body, fromDeviceID) {
         const target = selected.value;
-        if (!target || target.id !== noteID || fromDeviceID === deviceId) return;
+        if (!target || target.id !== noteID) return;
+        // Only a KNOWN same-device id skips the frame: edit.body frames
+        // carry no device_id (legacy shape), and an empty claim must never
+        // mute remote typing.
+        if (fromDeviceID && fromDeviceID === deviceId.value) return;
         if (!isEditing.value) return;
         if (editBody.value === body) return;
         // Data-loss guard: never clobber a locally-typed unsaved draft with
@@ -151,7 +170,8 @@ export function useNotesLiveSync({
     }
 
     function applyRemoteThreadBody(noteID, body, fromDeviceID) {
-        if (threadEditNoteID.value !== noteID || fromDeviceID === deviceId) return;
+        if (threadEditNoteID.value !== noteID) return;
+        if (fromDeviceID && fromDeviceID === deviceId.value) return;
         if (threadEditBody.value === body) return;
         // Same data-loss guard as the main editor: a locally-edited thread
         // draft is never overwritten by a remote frame.

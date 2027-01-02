@@ -138,7 +138,7 @@ type StatsView struct {
 	Recent          []StatsRecentCall `json:"recent"`
 	Totals          StatsSplit        `json:"totals"`
 	Local           StatsSplit        `json:"local"`  // source local + config (config.toml system)
-	Remote          StatsSplit        `json:"remote"` // source note (this note's provider)
+	Remote          StatsSplit        `json:"remote"` // source note (chat provider) + jev (decision model)
 	FirstRecordedAt string            `json:"first_recorded_at,omitempty"`
 	LastRecordedAt  string            `json:"last_recorded_at,omitempty"`
 	RetentionDays   int               `json:"retention_days"`
@@ -198,7 +198,9 @@ func loadStatsView(db *sql.DB) (*StatsView, error) {
 		r.Label = statsUsageLabel(r.Usage)
 		out.Rows = append(out.Rows, r)
 		addSplit(&out.Totals, r)
-		if r.Source == llm.ChatSourceNote {
+		if r.Source == llm.ChatSourceNote || r.Source == llm.ChatSourceJev {
+			// Remote: this note's chat provider or its nested jev block
+			// (the Jev decision model is a remote hosted API too).
 			addSplit(&out.Remote, r)
 		} else {
 			addSplit(&out.Local, r)

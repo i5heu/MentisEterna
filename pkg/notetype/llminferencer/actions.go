@@ -41,6 +41,8 @@ func (p *Plugin) HandleAction(ctx context.Context, db *sql.DB, userID int, noteI
 		return p.actionListModels(ctx, db, noteID)
 	case "clear_api_key":
 		return p.actionClearAPIKey(ctx, db, noteID)
+	case "clear_jev_key":
+		return p.actionClearJevKey(ctx, db, noteID)
 	case "clear_stats":
 		return p.actionClearStats(ctx, db)
 	default:
@@ -50,6 +52,9 @@ func (p *Plugin) HandleAction(ctx context.Context, db *sql.DB, userID int, noteI
 
 // actionTest sends one minimal chat completion through the exact production
 // client the resolver would hand out (same transport, auth, and retries).
+// With {"jev": true} it instead sends one tiny noul question through the
+// note's nested jev block (the Jev decision model — docs/RSSReader.md §15.2)
+// and reports the answering versioned model + probability.
 func (p *Plugin) actionTest(ctx context.Context, db *sql.DB, noteID int64, params json.RawMessage) (any, error) {
 	if db == nil {
 		return nil, &notetype.BadRequestError{Message: "llm_inferencer: test requires a database"}
@@ -57,11 +62,15 @@ func (p *Plugin) actionTest(ctx context.Context, db *sql.DB, noteID int64, param
 	var pr struct {
 		Tier  string `json:"tier"`
 		Model string `json:"model"`
+		Jev   bool   `json:"jev"`
 	}
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &pr); err != nil {
 			return nil, &notetype.BadRequestError{Message: fmt.Sprintf("llm_inferencer: invalid params: %v", err)}
 		}
+	}
+	if pr.Jev {
+		return p.actionTestJev(ctx, db, noteID)
 	}
 	pr.Tier = strings.TrimSpace(pr.Tier)
 	pr.Model = strings.TrimSpace(pr.Model)
@@ -170,6 +179,72 @@ func (p *Plugin) actionClearAPIKey(ctx context.Context, db *sql.DB, noteID int64
 		return nil, fmt.Errorf("llm_inferencer: clear api key: %w", err)
 	}
 	return map[string]any{"cleared": true, "api_key_set": false}, nil
+}
+
+// actionTestJev is the test action's Jev arm: one tiny noul question through
+// the note's nested jev block — the same guarded client ResolveJev hands to
+// consumers (SSRF guard included; the base URL is note-sourced). The answer
+// reports the VERSIONED model that answered plus the noul probability.
+func (p *Plugin) actionTestJev(ctx context.Context, db *sql.DB, noteID int64) (any, error) {
+	row, ok, err := loadInferencerRow(db, noteID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, &notetype.BadRequestError{Message: "llm_inferencer: save the note's config first"}
+	}
+	if !row.jevBlockStored() {
+		return nil, &notetype.BadRequestError{Message: "llm_inferencer: no jev block configured (set base_url/model in the Jev section)"}
+	}
+	if row.JevKey == "" {
+		return nil, &notetype.BadRequestError{Message: "llm_inferencer: no jev API key stored (set it in the Jev section — an empty key on save keeps a stored one)"}
+	}
+	baseURL := strings.TrimSpace(row.JevBaseURL)
+	if baseURL == "" {
+		baseURL = DefaultJevBaseURL
+	}
+	model := strings.TrimSpace(row.JevModel)
+	if model == "" {
+		model = DefaultJevModel
+	}
+	client := llm.NewGuardedJevClientWithKey(baseURL, model, row.JevKey).
+		TagUsage(statsUsageTest, llm.ChatSourceJev, "jev")
+	client.SetCallStatsRecorder(NewCallStatsRecorder(db))
+	start := time.Now()
+	resp, err := client.Decide(ctx, "connection test",
+		map[string]llm.JevQuestion{
+			"ping": llm.JevNoul("What is the probability that this connection test succeeds?"),
+		})
+	res := map[string]any{
+		"ok":         err == nil,
+		"provider":   "jev",
+		"model":      model,
+		"base_url":   baseURL,
+		"latency_ms": time.Since(start).Milliseconds(),
+	}
+	if err != nil {
+		res["error"] = trimForJSON(err.Error(), 500)
+		return res, nil
+	}
+	if resp.Model != "" {
+		res["model"] = resp.Model // the versioned model that answered
+	}
+	if ans, ok2 := resp.Answers["ping"]; ok2 && ans.Noul != nil {
+		res["probability"] = *ans.Noul
+	}
+	return res, nil
+}
+
+// actionClearJevKey wipes the stored jev API key (the write-only complement
+// of the nested jev block's key; base_url/model stay).
+func (p *Plugin) actionClearJevKey(ctx context.Context, db *sql.DB, noteID int64) (any, error) {
+	if db == nil {
+		return nil, &notetype.BadRequestError{Message: "llm_inferencer: clear_jev_key requires a database"}
+	}
+	if _, err := db.Exec(`UPDATE ct_llm_inferencer_config SET jev_api_key = '' WHERE note_id = ?`, noteID); err != nil {
+		return nil, fmt.Errorf("llm_inferencer: clear jev api key: %w", err)
+	}
+	return map[string]any{"cleared": true, "jev_api_key_set": false}, nil
 }
 
 // actionClearStats wipes the LLM call ledger (the clear_stats action).

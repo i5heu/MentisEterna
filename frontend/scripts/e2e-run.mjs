@@ -32,6 +32,7 @@ import { makeRunner, withWatchdog, SPEC_WATCHDOG_MS } from "./e2e/lib/report.mjs
 import { startMockLLM } from "./e2e/lib/mockllm.mjs";
 import { startMockFeed } from "./e2e/lib/mockfeed.mjs";
 import { startMockMastodon } from "./e2e/lib/mockmastodon.mjs";
+import { startMockJev } from "./e2e/lib/mockjev.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.join(scriptDir, "..");
@@ -72,6 +73,7 @@ const specFiles = [
     "shortcuts.mjs",
     "rss.mjs",
     "notetypes.mjs",
+    "jev.mjs",
     "mastodon.mjs",
     "options.mjs",
     "livesync.mjs",
@@ -92,7 +94,8 @@ async function main() {
     const mockLLM = await startMockLLM({ log });
     const mockFeed = await startMockFeed({ log });
     const mockMastodon = await startMockMastodon({ log });
-    log(`[e2e] mock llm: ${mockLLM.baseUrl}  mock feed: ${mockFeed.feedUrl}`);
+    const mockJev = await startMockJev({ log });
+    log(`[e2e] mock llm: ${mockLLM.baseUrl}  mock feed: ${mockFeed.feedUrl}  mock jev: ${mockJev.baseUrl}`);
 
     // ---- app server with local mock LLM as the "LocalAI" backend ----
     // Transport knobs zeroed for speed (cooldowns/retries only matter against
@@ -138,6 +141,7 @@ stop_backend_on_idle = false
         mockLLM,
         mockFeed,
         mockMastodon,
+        mockJev,
         u,
         page: null,
         warn: (m) => runner.warn(m),
@@ -264,6 +268,7 @@ stop_backend_on_idle = false
     await server.stop();
     mockLLM.stop();
     mockFeed.stop();
+    mockJev.stop();
     // Chromium profiles grow with every run; this machine's disk is tight.
     fs.rmSync(profileDir, { recursive: true, force: true });
     process.exit(report.ok ? 0 : 1);

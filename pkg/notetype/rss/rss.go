@@ -118,6 +118,9 @@ func (p *Plugin) InitSchema(db notetype.SchemaDB) error {
 			banned          INTEGER NOT NULL DEFAULT 0,
 			state           TEXT    NOT NULL DEFAULT 'new',
 			saved_note_id   INTEGER NOT NULL DEFAULT 0,
+			decisions_json  TEXT    NOT NULL DEFAULT '',   -- Jev raw answer distributions (audit)
+			confidence      REAL    NOT NULL DEFAULT 1,    -- composite confidence (1.0 on the LLM path)
+			judge           TEXT    NOT NULL DEFAULT 'llm', -- which backend judged: llm | jev
 			FOREIGN KEY(feed_id) REFERENCES ct_rss_feeds(id) ON DELETE CASCADE,
 			UNIQUE(feed_id, item_key)
 		);
@@ -197,6 +200,9 @@ func ensureItemColumns(db notetype.SchemaDB) error {
 		{"summary_json", "summary_json TEXT NOT NULL DEFAULT ''"},
 		{"summary_status", "summary_status TEXT NOT NULL DEFAULT ''"},
 		{"summary_error", "summary_error TEXT NOT NULL DEFAULT ''"},
+		{"decisions_json", "decisions_json TEXT NOT NULL DEFAULT ''"},
+		{"confidence", "confidence REAL NOT NULL DEFAULT 1"},
+		{"judge", "judge TEXT NOT NULL DEFAULT 'llm'"},
 	}
 
 	rows, err := db.Query(`PRAGMA table_info(ct_rss_items)`)
@@ -412,6 +418,12 @@ func (p *Plugin) CronJobs() []notetype.CronJob {
 func (p *Plugin) SetJobEnqueueFunc(fn func(pluginID, jobName string, payload []byte) (int64, error)) {
 	p.enqueue = fn
 }
+
+// SchemaVersion implements notetype.SchemaVersioner. Version 2 adds the Jev
+// judge columns (decisions_json/confidence/judge) to ct_rss_items — existing
+// databases re-run InitSchema (which alters the gaps idempotently via
+// ensureItemColumns) when the declared version exceeds the recorded one.
+func (p *Plugin) SchemaVersion() int { return 2 }
 
 // progressFunc is the injected live-progress broadcast (the server wires it
 // via notetype.ProgressReporter at startup). Package-level because the

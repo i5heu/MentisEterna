@@ -20,6 +20,13 @@ jest.mock("../liveEvents.js", () => ({
     onNotesChanged: (fn) => { mockHandlers.notesChanged = fn; return mockUnsubscribe; },
 }));
 
+// The composable claims the device-store fingerprint in edit.sync frames
+// (the identity device.hello announces); pin it so same-device frames can
+// be told apart from other-device ones.
+jest.mock("../device/store.js", () => ({
+    getOrCreateDevice: () => Promise.resolve({ id: "my-fingerprint" }),
+}));
+
 import { computed, nextTick, ref } from "vue";
 import { useNotesLiveSync } from "../composables/useNotesLiveSync.js";
 
@@ -104,6 +111,21 @@ describe("useNotesLiveSync thread inline editing", () => {
         expect(h.editBody.value).toBe("");
         mockHandlers.editBody({ note_id: 99, body: "ignored", device_id: "other-device" });
         expect(h.threadEditBody.value).toBe("remote");
+    });
+
+    it("banners only other-device presence, never our own fingerprint", async () => {
+        const h = setup();
+        h.threadEditNoteID.value = 2;
+        await nextTick();
+        // same browser profile, other tab: identical fingerprint → no banner
+        mockHandlers.editSync({ note_id: 2, editing: true, device_id: "my-fingerprint" });
+        expect(h.live.threadEditingElsewhere.value).toBe(false);
+        // a different browser profile → banner
+        mockHandlers.editSync({ note_id: 2, editing: true, device_id: "other-device" });
+        expect(h.live.threadEditingElsewhere.value).toBe(true);
+        // our own edit-end frame clears the presence entry
+        mockHandlers.editSync({ note_id: 2, editing: false, device_id: "other-device" });
+        expect(h.live.threadEditingElsewhere.value).toBe(false);
     });
 
     it("broadcasts draft presence, debounced body frames, and edit end", async () => {

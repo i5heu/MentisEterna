@@ -39,7 +39,7 @@ const (
 )
 
 // inferencerRow is the server-side view of one inferencer note's persisted
-// config — including the stored API key (never leaves this package as data).
+// config — including the stored API keys (never leaves this package as data).
 type inferencerRow struct {
 	NoteID      int64
 	Provider    string
@@ -48,6 +48,10 @@ type inferencerRow struct {
 	DefaultTier string
 	Usages      map[string]UsageBinding
 	Tiers       map[string]TierBinding
+	// The nested jev block (second provider, docs/RSSReader.md §15.2).
+	JevBaseURL string
+	JevModel   string
+	JevKey     string
 }
 
 // binding is the derived effective binding for one usage on one note.
@@ -106,9 +110,11 @@ func loadInferencerRow(db *sql.DB, noteID int64) (*inferencerRow, bool, error) {
 	}
 	var usagesJSON string
 	err := db.QueryRow(
-		`SELECT provider, base_url, api_key, default_tier, usages_json
+		`SELECT provider, base_url, api_key, default_tier, usages_json,
+		        jev_base_url, jev_model, jev_api_key
 		 FROM ct_llm_inferencer_config WHERE note_id = ?`, noteID,
-	).Scan(&row.Provider, &row.BaseURL, &row.Key, &row.DefaultTier, &usagesJSON)
+	).Scan(&row.Provider, &row.BaseURL, &row.Key, &row.DefaultTier, &usagesJSON,
+		&row.JevBaseURL, &row.JevModel, &row.JevKey)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	} else if err != nil {
@@ -321,4 +327,117 @@ func inferencerNotesWhere(db *sql.DB, where string, args ...any) ([]int64, error
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// --- Jev decision-model resolution (docs/RSSReader.md §15.2) ---
+
+// ResolvedJev describes how one decision usage resolved to the Jev decision
+// model. It mirrors ResolvedChat; the API key never appears here (the client
+// carries it).
+type ResolvedJev struct {
+	Usage            string `json:"usage"`
+	Source           string `json:"source"` // always "jev" (llm.ChatSourceJev)
+	InferencerNoteID int64  `json:"inferencer_note_id,omitempty"`
+	BaseURL          string `json:"base_url,omitempty"`
+	Model            string `json:"model"`
+	Warning          string `json:"warning,omitempty"`
+}
+
+// jevBlockStored reports whether the row carries a stored jev block (any
+// column set — empty base_url/model fall back to the built-in defaults at
+// resolve time, so a key-only block is a real block).
+func (r *inferencerRow) jevBlockStored() bool {
+	return r.JevBaseURL != "" || r.JevModel != "" || r.JevKey != ""
+}
+
+// ResolveJev resolves the Jev decision-model client for a decision usage
+// (internal/llm usage catalog with Decision=true — currently rss_classify):
+// the singleton llm_inferencer note must bind the usage with {jev: true}
+// AND carry a stored jev block with a key. It returns (nil, res, nil) when
+// no note yields a binding — "no Jev configured" is not an error; callers
+// fall back to their chat-LLM path. Non-decision usages are refused with an
+// error. The client dials through the SSRF guard (the base URL is
+// note-sourced, untrusted input) and reports every call to the stats ledger
+// with source "jev".
+func ResolveJev(db *sql.DB, usage string) (*llm.JevClient, ResolvedJev, error) {
+	res := ResolvedJev{Usage: usage, Source: llm.ChatSourceJev}
+	spec := llm.UsageSpecByID(usage)
+	if spec == nil {
+		return nil, res, fmt.Errorf("llm_inferencer: unknown usage %q", usage)
+	}
+	if !spec.Decision {
+		return nil, res, fmt.Errorf("llm_inferencer: usage %q is not a decision usage — jev bindings are only valid for decision usages", usage)
+	}
+	if db == nil {
+		return nil, res, nil
+	}
+	row, warn, err := findJevBinding(db, usage)
+	if err != nil {
+		return nil, res, err
+	}
+	if row == nil {
+		return nil, res, nil
+	}
+	baseURL := strings.TrimSpace(row.JevBaseURL)
+	if baseURL == "" {
+		baseURL = DefaultJevBaseURL
+	}
+	model := strings.TrimSpace(row.JevModel)
+	if model == "" {
+		model = DefaultJevModel
+	}
+	client := llm.NewGuardedJevClientWithKey(baseURL, model, row.JevKey).
+		TagUsage(usage, llm.ChatSourceJev, "jev")
+	client.SetCallStatsRecorder(NewCallStatsRecorder(db))
+	res.InferencerNoteID = row.NoteID
+	res.BaseURL = baseURL
+	res.Model = model
+	res.Warning = warn
+	return client, res, nil
+}
+
+// findJevBinding returns the llm_inferencer note governing the usage's JEV
+// binding: the note binds the usage with {jev: true} AND carries a stored
+// jev block with a key. The type is a singleton, so a single global note
+// applies; legacy databases with several notes resolve in id order (lowest
+// wins) with a warning — delete the extras. Notes whose jev binding is
+// inert (no block or no key) do not bind.
+func findJevBinding(db *sql.DB, usage string) (*inferencerRow, string, error) {
+	ids, err := inferencerNotesWhere(db, `1=1`)
+	if err != nil {
+		return nil, "", err
+	}
+	var winner *inferencerRow
+	var extras []int64
+	for _, id := range ids {
+		row, ok, err := loadInferencerRow(db, id)
+		if err != nil {
+			return nil, "", err
+		}
+		if !ok {
+			continue
+		}
+		ub, bound := row.Usages[usage]
+		if !bound || !ub.Jev {
+			continue
+		}
+		if !row.jevBlockStored() || row.JevKey == "" {
+			continue // inert binding: no block or no key
+		}
+		if winner == nil {
+			winner = row
+			continue
+		}
+		extras = append(extras, id)
+	}
+	if winner == nil {
+		return nil, "", nil
+	}
+	warn := ""
+	if len(extras) > 0 {
+		warn = fmt.Sprintf(
+			"multiple llm_inferencer notes bind %q to jev — the type is limited to one note per app; using note %d, delete the extras",
+			usage, winner.NoteID)
+	}
+	return winner, warn, nil
 }

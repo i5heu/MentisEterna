@@ -22,21 +22,43 @@ const (
 )
 
 // UsageBinding maps one app usage (internal/llm usage catalog, e.g.
-// "rss_classify") to a tier of this inferencer, directly to a model, or
+// "rss_classify") to a tier of this inferencer, directly to a model,
 // explicitly to the LOCAL LLM ({local: true} — the config.toml feature/tier
-// system). Exactly one of Tier / Model / Local must be set. A {local: true}
-// pin beats the note's default_tier: the usage keeps using the local LLM
-// even when this note maps everything else to the remote provider.
+// system), or to the note's nested JEV block ({jev: true} — the Jev decision
+// model, valid only for decision usages). Exactly one of Tier / Model /
+// Local / Jev must be set. A {local: true} pin beats the note's default_tier:
+// the usage keeps using the local LLM even when this note maps everything
+// else to the remote provider. A {jev: true} binding is invisible to chat
+// resolution (ResolveChat ignores it) — it routes the usage to the Jev
+// decision model instead.
 type UsageBinding struct {
 	Tier  string `json:"tier,omitempty"`  // big|middle|small|tiny
 	Model string `json:"model,omitempty"` // direct model override
 	Local bool   `json:"local,omitempty"` // explicit pin to config.toml (local LLM)
+	Jev   bool   `json:"jev,omitempty"`   // bind to the note's jev block (decision usages only)
 }
 
 // TierBinding is the model (and optional endpoint override) for one tier.
 type TierBinding struct {
 	Model   string `json:"model"`
 	BaseURL string `json:"base_url,omitempty"`
+}
+
+// JevConfig is the note's nested Jev block: a SECOND provider living next to
+// the chat provider (docs/RSSReader.md §15.2) — the note can serve chat
+// usages through OpenRouter/Mistral/compatible AND decision usages through
+// the Jev decision model at the same time. The block is optional; without it
+// the note behaves exactly as before.
+//
+// The API key is WRITE-ONLY with the same semantics as the chat key: never
+// included in LoadConfig output (api_key is always "" there; api_key_set
+// reports whether one is stored), an empty/absent api_key on save KEEPS the
+// stored key, and the clear_jev_key action removes it.
+type JevConfig struct {
+	BaseURL   string `json:"base_url,omitempty"`
+	Model     string `json:"model,omitempty"`
+	APIKey    string `json:"api_key,omitempty"` // write-only, ignored by LoadConfig
+	APIKeySet bool   `json:"api_key_set"`      // read-only, computed by LoadConfig
 }
 
 // Config is the persisted config payload for an llm_inferencer note.
@@ -54,6 +76,7 @@ type Config struct {
 	DefaultTier string                  `json:"default_tier,omitempty"`
 	Tiers       map[string]TierBinding  `json:"tiers,omitempty"`
 	Usages      map[string]UsageBinding `json:"usages,omitempty"`
+	Jev         *JevConfig              `json:"jev,omitempty"` // optional nested Jev provider block
 }
 
 func defaultConfig() Config {
@@ -186,13 +209,37 @@ func validateConfig(cfg Config) error {
 			return fmt.Errorf("llm_inferencer: unknown usage %q — not in the app usage catalog (valid: %s)",
 				usage, strings.Join(llm.KnownUsageIDs(), ", "))
 		}
+		// Exactly one binding mode: tier | model | local | jev.
+		modes := 0
+		if ub.Local {
+			modes++
+		}
+		if ub.Tier != "" {
+			modes++
+		}
+		if strings.TrimSpace(ub.Model) != "" {
+			modes++
+		}
+		if ub.Jev {
+			modes++
+		}
+		if modes > 1 {
+			return fmt.Errorf("llm_inferencer: usage %q: bind exactly one of tier, model, local, or jev — not several", usage)
+		}
 		switch {
-		case ub.Local && (ub.Tier != "" || ub.Model != ""):
-			return fmt.Errorf("llm_inferencer: usage %q: bind a tier, a model, or local — not several", usage)
-		case ub.Tier != "" && ub.Model != "":
-			return fmt.Errorf("llm_inferencer: usage %q: bind either a tier or a model, not both", usage)
 		case ub.Local:
 			// explicit pin to the config.toml local LLM — nothing else to check
+		case ub.Jev:
+			// Jev decision-model binding: only decision usages may bind, and
+			// the note must carry a jev block (base_url or model) to resolve
+			// against. The key is NOT required at save time (write-only: an
+			// empty key keeps a stored one) — ResolveJev requires it.
+			if spec := llm.UsageSpecByID(usage); spec == nil || !spec.Decision {
+				return fmt.Errorf("llm_inferencer: usage %q: jev bindings are only valid for decision usages (rss_classify)", usage)
+			}
+			if !jevBlockPresent(cfg.Jev) {
+				return fmt.Errorf("llm_inferencer: usage %q: jev binding requires a jev block (base_url or model) on this note", usage)
+			}
 		case ub.Tier != "":
 			if !validTier(ub.Tier) {
 				return fmt.Errorf("llm_inferencer: usage %q: unknown tier %q", usage, ub.Tier)
@@ -202,10 +249,38 @@ func validateConfig(cfg Config) error {
 				return fmt.Errorf("llm_inferencer: usage %q: model is too long (max %d)", usage, maxModelLength)
 			}
 		default:
-			return fmt.Errorf("llm_inferencer: usage %q: binding must set tier, model, or local", usage)
+			return fmt.Errorf("llm_inferencer: usage %q: binding must set tier, model, local, or jev", usage)
+		}
+	}
+
+	// The nested jev block (optional second provider): endpoint and model
+	// share the chat block's trust rules — note config is untrusted input.
+	if cfg.Jev != nil {
+		if len(cfg.Jev.BaseURL) > maxBaseURLLen {
+			return fmt.Errorf("llm_inferencer: jev base_url is too long (max %d)", maxBaseURLLen)
+		}
+		if strings.TrimSpace(cfg.Jev.BaseURL) != "" {
+			if err := validateBaseURL("jev base_url", cfg.Jev.BaseURL); err != nil {
+				return err
+			}
+		}
+		if len(cfg.Jev.Model) > maxModelLength {
+			return fmt.Errorf("llm_inferencer: jev model is too long (max %d)", maxModelLength)
 		}
 	}
 	return nil
+}
+
+// jevBlockPresent reports whether a jev block is usable (docs/RSSReader.md
+// §15.2): base_url or model set, or a key present/set — empty base_url and
+// model fall back to the built-in defaults at resolve time, so a key-only
+// block is a real block. An entirely empty block is not.
+func jevBlockPresent(j *JevConfig) bool {
+	if j == nil {
+		return false
+	}
+	return strings.TrimSpace(j.BaseURL) != "" || strings.TrimSpace(j.Model) != "" ||
+		strings.TrimSpace(j.APIKey) != "" || j.APIKeySet
 }
 
 // normalize trims values and fills defaults for maps and provider.
@@ -220,6 +295,11 @@ func (cfg *Config) normalize() {
 	if cfg.Usages == nil {
 		cfg.Usages = map[string]UsageBinding{}
 	}
+	if cfg.Jev != nil {
+		cfg.Jev.BaseURL = strings.TrimSpace(cfg.Jev.BaseURL)
+		cfg.Jev.Model = strings.TrimSpace(cfg.Jev.Model)
+		cfg.Jev.APIKey = strings.TrimSpace(cfg.Jev.APIKey)
+	}
 	for tier, tb := range cfg.Tiers {
 		nb := TierBinding{
 			Model:   strings.TrimSpace(tb.Model),
@@ -232,10 +312,12 @@ func (cfg *Config) normalize() {
 			Tier:  strings.TrimSpace(ub.Tier),
 			Model: strings.TrimSpace(ub.Model),
 			Local: ub.Local,
+			Jev:   ub.Jev,
 		}
-		// A binding that trims to nothing (no tier, no model, no local pin)
-		// is dead — drop it instead of persisting an empty object.
-		if nb.Tier == "" && nb.Model == "" && !nb.Local {
+		// A binding that trims to nothing (no tier, no model, no local pin,
+		// no jev binding) is dead — drop it instead of persisting an empty
+		// object.
+		if nb.Tier == "" && nb.Model == "" && !nb.Local && !nb.Jev {
 			delete(cfg.Usages, usage)
 			continue
 		}
@@ -265,16 +347,31 @@ func dropUnknownIDs(cfg *Config) {
 
 // sanitizeConfig makes a foreign payload persistable (SaveConfig only):
 // dropUnknownIDs plus canonicalizing what remains — conflicts resolve to a
-// single binding (local > tier > model), empty bindings and tiers without
-// a model drop, an unknown provider resets to the default. ValidateConfig
-// stays strict about these shapes; SaveConfig is the tolerant last mile so
-// a wedged, unsavable note is impossible.
+// single binding (local > jev > tier > model), empty bindings and tiers without
+// a model drop, an unknown provider resets to the default, and jev bindings
+// without a jev block drop (inert). ValidateConfig stays strict about these
+// shapes; SaveConfig is the tolerant last mile so a wedged, unsavable note is
+// impossible.
 func sanitizeConfig(cfg *Config) {
 	dropUnknownIDs(cfg)
+	if cfg.Jev != nil {
+		cfg.Jev.BaseURL = strings.TrimSpace(cfg.Jev.BaseURL)
+		cfg.Jev.Model = strings.TrimSpace(cfg.Jev.Model)
+		cfg.Jev.APIKey = strings.TrimSpace(cfg.Jev.APIKey)
+	}
 	for usage, ub := range cfg.Usages {
 		switch {
 		case ub.Local:
 			cfg.Usages[usage] = UsageBinding{Local: true}
+		case ub.Jev:
+			// A jev binding without a jev block (or on a non-decision usage)
+			// is inert — drop it rather than persist an unsavable shape.
+			spec := llm.UsageSpecByID(usage)
+			if spec == nil || !spec.Decision || !jevBlockPresent(cfg.Jev) {
+				delete(cfg.Usages, usage)
+				continue
+			}
+			cfg.Usages[usage] = UsageBinding{Jev: true}
 		case ub.Tier != "":
 			cfg.Usages[usage] = UsageBinding{Tier: strings.TrimSpace(ub.Tier)}
 		case strings.TrimSpace(ub.Model) != "":
@@ -301,12 +398,19 @@ func sanitizeConfig(cfg *Config) {
 // Write-only API key semantics: the payload's api_key only ever REPLACES the
 // stored key — an empty value keeps the existing one (so config round-trips
 // from the UI never wipe it); removal is done via the clear_api_key action.
+// The nested jev block follows the same rule for its own key (clear_jev_key
+// removes it): a payload WITHOUT a jev object preserves the stored block
+// untouched (old clients that don't know jev must not wipe it); a payload
+// WITH a jev object replaces base_url/model (empty = built-in default at
+// resolve time) and keeps the stored key unless a non-empty one is sent.
 func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID int64, config json.RawMessage) error {
 	cfg := defaultConfig()
+	jevProvided := false
 	if len(config) > 0 {
 		if err := json.Unmarshal(config, &cfg); err != nil {
 			return fmt.Errorf("llm_inferencer: unmarshal payload: %w", err)
 		}
+		jevProvided = cfg.Jev != nil
 		// Tolerate ids this server doesn't know (see sanitizeConfig), then
 		// validate what remains and normalize (trim/default maps).
 		sanitizeConfig(&cfg)
@@ -316,16 +420,24 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 		cfg.normalize()
 	}
 
-	// Preserve the stored key when the payload sends an empty/masked one.
-	storedKey := ""
-	var existing sql.NullString
-	err := tx.QueryRow(`SELECT api_key FROM ct_llm_inferencer_config WHERE note_id = ?`, noteID).Scan(&existing)
+	// Preserve the stored keys when the payload sends empty/masked ones.
+	var storedKey, storedJevKey, storedJevBaseURL, storedJevModel string
+	err := tx.QueryRow(
+		`SELECT api_key, jev_base_url, jev_model, jev_api_key FROM ct_llm_inferencer_config WHERE note_id = ?`, noteID,
+	).Scan(&storedKey, &storedJevBaseURL, &storedJevModel, &storedJevKey)
 	if err != nil && err != sql.ErrNoRows {
-		return fmt.Errorf("llm_inferencer: load stored key: %w", err)
+		return fmt.Errorf("llm_inferencer: load stored keys: %w", err)
 	}
-	storedKey = existing.String
 	if cfg.APIKey != "" {
 		storedKey = cfg.APIKey
+	}
+	jevBaseURL, jevModel, jevKey := storedJevBaseURL, storedJevModel, storedJevKey
+	if jevProvided && cfg.Jev != nil {
+		jevBaseURL = cfg.Jev.BaseURL
+		jevModel = cfg.Jev.Model
+		if cfg.Jev.APIKey != "" {
+			jevKey = cfg.Jev.APIKey
+		}
 	}
 
 	usagesJSON, err := json.Marshal(cfg.Usages)
@@ -337,9 +449,11 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 		return fmt.Errorf("llm_inferencer: delete config: %w", err)
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO ct_llm_inferencer_config (note_id, provider, base_url, api_key, default_tier, usages_json)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO ct_llm_inferencer_config (note_id, provider, base_url, api_key, default_tier, usages_json,
+			jev_base_url, jev_model, jev_api_key)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		noteID, cfg.Provider, cfg.BaseURL, storedKey, cfg.DefaultTier, string(usagesJSON),
+		jevBaseURL, jevModel, jevKey,
 	); err != nil {
 		return fmt.Errorf("llm_inferencer: insert config: %w", err)
 	}
@@ -366,15 +480,21 @@ func (p *Plugin) SaveConfig(ctx context.Context, tx *sql.Tx, userID int, noteID 
 // LoadConfig implements notetype.ConfigLoader.
 //
 // The API key is WRITE-ONLY: it is never returned. api_key is always ""
-// and api_key_set reports whether a key is stored.
+// and api_key_set reports whether a key is stored. The same holds for the
+// nested jev block's key (jev.api_key / jev.api_key_set); the block itself
+// (base_url/model) round-trips like the rest of the config and is omitted
+// entirely when nothing is stored.
 func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID int64) (json.RawMessage, error) {
 	cfg := defaultConfig()
 	var usagesJSON string
-	var keySet bool
+	var keySet, jevKeySet bool
+	var jevBaseURL, jevModel string
 	err := db.QueryRow(
-		`SELECT provider, base_url, default_tier, usages_json, api_key != '' FROM ct_llm_inferencer_config WHERE note_id = ?`,
+		`SELECT provider, base_url, default_tier, usages_json, api_key != '',
+		        jev_base_url, jev_model, jev_api_key != ''
+		 FROM ct_llm_inferencer_config WHERE note_id = ?`,
 		noteID,
-	).Scan(&cfg.Provider, &cfg.BaseURL, &cfg.DefaultTier, &usagesJSON, &keySet)
+	).Scan(&cfg.Provider, &cfg.BaseURL, &cfg.DefaultTier, &usagesJSON, &keySet, &jevBaseURL, &jevModel, &jevKeySet)
 	if err == sql.ErrNoRows {
 		return defaultConfigJSON(), nil
 	} else if err != nil {
@@ -385,6 +505,9 @@ func (p *Plugin) LoadConfig(ctx context.Context, db *sql.DB, userID int, noteID 
 		if err := json.Unmarshal([]byte(usagesJSON), &cfg.Usages); err != nil {
 			return nil, fmt.Errorf("llm_inferencer: unmarshal usages: %w", err)
 		}
+	}
+	if jevBaseURL != "" || jevModel != "" || jevKeySet {
+		cfg.Jev = &JevConfig{BaseURL: jevBaseURL, Model: jevModel, APIKeySet: jevKeySet}
 	}
 
 	rows, err := db.Query(`SELECT tier, model, base_url FROM ct_llm_inferencer_tiers WHERE note_id = ?`, noteID)

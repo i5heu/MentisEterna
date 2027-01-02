@@ -25,14 +25,16 @@ type RulePenalty struct {
 }
 
 // JudgeMode selects which backend judges a reader's articles (body rule
-// `judge:`). The Jev path itself lands with the Jev store (docs/RSSReader.md
-// §15); until then every mode resolves to the LLM classifier.
+// `judge:`, docs/RSSReader.md §15.4): auto = Jev when the llm_inferencer
+// note yields a resolvable jev binding, else the LLM classifier; jev = Jev
+// with an LLM fallback + view warning when unresolvable; llm = the chat-LLM
+// classifier.
 type JudgeMode string
 
 const (
 	JudgeAuto JudgeMode = "auto" // Jev when resolvable, else the LLM classifier
 	JudgeJev  JudgeMode = "jev"  // the Jev decision model (fallback: LLM + warning)
-	JudgeLLM  JudgeMode = "llm"  // the chat-LLM classifier (today's behavior)
+	JudgeLLM  JudgeMode = "llm"  // the chat-LLM classifier
 )
 
 // maxTagRules caps the `tag:` vocabulary (one noul question per tag on the

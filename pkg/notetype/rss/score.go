@@ -108,7 +108,7 @@ type Scoring struct {
 	Formula *Formula     // effective formula; nil only if the defensive fallback triggered
 	Custom  bool         // true when the body defined a `formula:` rule
 	Weights ScoreWeights // weights behind the default formula (display + fallback)
-	Judge   JudgeMode    // requested judge (honored by the drain from the Jev stage on)
+	Judge   JudgeMode    // requested judge (honored by the drain: auto/jev resolve Jev, else the LLM classifier)
 }
 
 // defaultFormulaSource renders the legacy weighted-sum formula as an
@@ -150,8 +150,9 @@ func scoringFromRules(doc RulesDoc) Scoring {
 func defaultScoring() Scoring { return scoringFromRules(RulesDoc{}) }
 
 // formulaVars maps stored metrics + penalty + confidence onto the formula
-// inputs. conf is 1.0 until the confidence column lands with the Jev store
-// (docs/RSSReader.md §15); the default formula ignores it anyway.
+// inputs. conf is the item's stored confidence (1.0 on the LLM path, the
+// min answer confidence on the Jev path — docs/RSSReader.md §15); the
+// default formula ignores it anyway.
 func formulaVars(m evalMetrics, penalty, conf float64) FormulaVars {
 	return FormulaVars{
 		Sig:     m.Significance,

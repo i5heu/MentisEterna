@@ -57,6 +57,14 @@
                 title="Waiting for the LLM significance evaluation"
                 >⏳ evaluating…</span
             >
+            <!-- Judge chip (docs/RSSReader.md §15): which backend judged the
+                 article, with the composite confidence on the Jev path. -->
+            <span
+                v-if="judgeLabel"
+                class="rss-badge rss-badge-judge"
+                :title="judgeTitle"
+                >{{ judgeLabel }}</span
+            >
             <span v-if="item.category" class="rss-badge">{{
                 item.category
             }}</span>
@@ -169,6 +177,7 @@
 
 <script setup>
 import { computed } from "vue";
+import { judgeChipLabel, judgeChipTitle } from "./decisions.js";
 import { headline as itemHeadline, summaryEligible } from "./timeline.js";
 import { itemHref } from "./url.js";
 
@@ -250,6 +259,10 @@ const penaltyTooltip = computed(() => {
         .map((e) => `${e.phrase}: ${e.points} × ${e.occurrences || 1}`)
         .join("\n");
 });
+
+// --- Judge chip (llm | jev · confidence) — decisions.js formats it ---
+const judgeLabel = computed(() => judgeChipLabel(props.item));
+const judgeTitle = computed(() => judgeChipTitle(props.item));
 
 // --- Structured summary (telegraph F/O/Q digest) ---
 
@@ -343,6 +356,11 @@ const publishedLabel = computed(() => {
 .rss-badge-points {
     font-weight: 600;
     white-space: pre-line;
+}
+
+.rss-badge-judge {
+    background: rgba(63, 224, 207, 0.14);
+    color: var(--accent-teal, var(--font-color-secondary));
 }
 
 .rss-badge-pos {

@@ -233,6 +233,20 @@ export default {
                     }),
                 { msg: "mock subtasks did not appear", timeout: 90000, interval: 1000 },
             );
+            // The generation job persists the subtasks server-side and its
+            // broadcast re-hydrates the draft, leaving the note CLEAN — the
+            // toolbar Save button is disabled for a clean note
+            // (:disabled="!dirty || saving"), so a bare saveNote would wait
+            // forever for an enabled button. Dirty the draft deterministically
+            // first; the dirty guard also defers any later broadcast refresh,
+            // so the typed text cannot be re-hydrated away before the save.
+            await page.evaluate(() => {
+                const ta = document.querySelector(
+                    'textarea.task-textarea[placeholder="Detailed task description..."]',
+                );
+                ta?.focus();
+            });
+            await page.keyboard.type("x");
             await saveNote(page);
         });
 

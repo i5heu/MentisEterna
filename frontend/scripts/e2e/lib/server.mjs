@@ -27,7 +27,15 @@ export async function bootServer({ serverDir, env = {}, configExtra = "", log = 
         // client-side (RP ID "localhost" is not registrable to the
         // 127.0.0.1 origin), so the auth spec's inline-rejection behavior
         // is unchanged.
-        `[database]\npath = "${dbPath}"\n\n[server]\naddr = "127.0.0.1:${port}"\n\n[auth]\nwebauthn_rpid = "localhost"\n${configExtra}`,
+        //
+        // public_base_url is set explicitly because the mastodon OAuth
+        // hardening derives the redirect base from it and refuses
+        // start_oauth when it is unset. Loopback http is accepted
+        // (cookies stay non-Secure, trusted-host enforcement stays off),
+        // the explicit webauthn_rpid pin above still wins for the RP ID,
+        // and PublicBaseURL has no other consumer than the mastodon
+        // OAuth code — so this cannot change any other spec's behavior.
+        `[database]\npath = "${dbPath}"\n\n[server]\naddr = "127.0.0.1:${port}"\npublic_base_url = "http://127.0.0.1:${port}"\n\n[auth]\nwebauthn_rpid = "localhost"\n${configExtra}`,
     );
 
     // Since the auth hardening (64cbac4) the initial admin password comes

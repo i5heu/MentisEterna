@@ -157,3 +157,37 @@ func formatIDList(ids []int64) string {
 	}
 	return strings.Join(parts, ", ")
 }
+
+// ResolveJevForNotes resolves the Jev decision-model client for a decision
+// usage whose questions will embed content of the given notes (the RSS
+// evaluation sends article content to the judge). Jev is a remote hosted
+// API, so ANY high_private note among them refuses the resolution: nil
+// client plus a warning in ResolvedJev — the caller falls back to its local
+// chat-LLM path, and private content never reaches Jev. All errors fail
+// closed (no client is returned, so a broken resolver or privacy check can
+// never lead to a remote call).
+func ResolveJevForNotes(db *sql.DB, usage string, noteIDs ...int64) (*llm.JevClient, ResolvedJev, error) {
+	client, res, err := ResolveJev(db, usage)
+	if err != nil || client == nil {
+		return client, res, err
+	}
+	private, err := AnyNoteHighPrivate(db, noteIDs...)
+	if err != nil {
+		// Fail closed: a broken privacy check must not leak note content.
+		return nil, res, err
+	}
+	if !private {
+		return client, res, nil
+	}
+	privateIDs := make([]int64, 0, len(noteIDs))
+	for _, id := range noteIDs {
+		if id > 0 {
+			privateIDs = append(privateIDs, id)
+		}
+	}
+	res.Warning = fmt.Sprintf(
+		"note %s is marked highly private: the Jev decision model (remote) is not called — falling back to the local LLM path",
+		formatIDList(privateIDs),
+	)
+	return nil, res, nil
+}

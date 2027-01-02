@@ -84,6 +84,56 @@ Tables: `ct_llm_inferencer_config` (one row per note; `api_key` never
 selected by `LoadConfig`) and `ct_llm_inferencer_tiers` (up to 4 rows per
 note). Both cascade away with the note.
 
+### 1a. The nested jev block — a second provider in the same note
+
+The note can hold **two providers at the same time**: the chat provider
+above (OpenRouter/Mistral/compatible) AND a nested **jev** block for the
+Jev decision model (TypeSafe AI "System One" — typed probabilistic
+answers, no text generation; see docs/RSSReader.md §15). Chat usages keep
+resolving through the chat provider; **decision usages** (catalog flag
+`Decision: true` — currently only `rss_classify`) may bind to the jev
+block instead.
+
+```json
+"jev": {"base_url": "https://api.typesafe.ai", "model": "jev-1.16.0",
+        "api_key": "<write-only>", "api_key_set": true}
+```
+
+- Optional; absent = the note behaves exactly as before. `base_url`/
+  `model` empty = built-in defaults (`https://api.typesafe.ai` /
+  `jev-1.16.0`; pin versioned model IDs — the response echoes the
+  versioned model that answered).
+- `jev.api_key` is **write-only** with the chat key's exact semantics:
+  never returned (`api_key` always "", `api_key_set` computed), empty on
+  save keeps the stored key, `clear_jev_key` removes it. A save payload
+  WITHOUT a `jev` object preserves the stored block untouched (old clients
+  must not wipe it).
+- **UsageBinding gains a fourth mode `{jev: true}`** (exactly-one-of is
+  now tier | model | local | jev). Validation rejects it on non-decision
+  usages and when the note has no jev block; `sanitizeConfig` resolves
+  conflicts (local > jev > tier > model) and drops inert jev bindings.
+- Storage: `ct_llm_inferencer_config` gains `jev_base_url`, `jev_model`,
+  `jev_api_key` (plugin schema version 2; idempotent ALTER TABLE upgrade).
+- SSRF: the note-sourced jev `base_url` is untrusted input like the chat
+  one — `validateBaseURL` at save time plus the dial-time guard in
+  `internal/llm/ssrf.go` (`MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1` escape hatch).
+
+Resolution additions (`resolve.go` / `privacy.go`):
+
+- `ResolveJev(db, usage) (*llm.JevClient, ResolvedJev, error)` — refuses
+  non-decision usages; the singleton note must bind the usage `{jev: true}`
+  AND carry a stored jev block with a key, else **nil (no binding — not an
+  error)**. Builds `llm.NewGuardedJevClientWithKey` tagged source `"jev"`,
+  provider `"jev"`, with the DB-backed stats recorder.
+- `ResolveJevForNotes(db, usage, noteIDs...)` — privacy guard: any
+  high_private content note → **nil + warning** (Jev is remote and never
+  receives private content; the caller falls back to its local LLM path).
+- `ResolveChat` **ignores** `{jev: true}` bindings (`bindsUsage` returns
+  nil for them) — chat resolution is byte-identical to before.
+- Stats ledger: every Jev call reports with `Source: "jev"` (counted on
+  the **remote** side of the local↔remote split), input tokens, the
+  versioned model echo, latency, errors.
+
 ## 2. Resolution (`resolve.go`)
 
 `ResolveChat(db, usage)` — no anchor parameter: the note type is a
@@ -169,6 +219,8 @@ Clients carry the routing tags: the feature factories tag themselves
 | `test` | One tiny chat completion ("Reply with the single word: OK") through the **exact production client** the resolver hands out — same transport, auth header, and retry policy. Params: optional `{tier}` or `{model}` (XOR; both empty = default tier). Returns `{ok, latency_ms, model, base_url, provider, reply, error}`. Failures carry the full dialed URL (`llm request to <url> returned 404: …`) — the first thing to check on an endpoint 404. Its real provider calls count in the statistics ledger under the pseudo usage `test` ("Connection Test"). |
 | `list_models` | `GET <base>/v1/models` (OpenAI-compatible shape; works for OpenRouter and Mistral). Feeds the frontend model datalist; capped at 500. Same base-URL normalization; errors include the dialed URL. |
 | `clear_api_key` | Deletes the stored key. Refresh strategy `reload_view` so open tabs update. |
+| `test` with `{"jev": true}` | Jev arm: one tiny noul question through the note's nested jev block (same guarded client `ResolveJev` hands out). Returns `{ok, provider: "jev", model (versioned echo), base_url, latency_ms, probability, error}`. Refuses when no jev block/key is stored. |
+| `clear_jev_key` | Deletes the stored jev key (base_url/model stay). Refresh `reload_view`. |
 | `clear_stats` | Wipes the whole LLM call ledger (`ct_llm_inferencer_stats`) — every usage, local and remote. Dangerous, refresh `reload_view`. |
 
 ## 5. Wiring a new usage (the deep-paradigm recipe)

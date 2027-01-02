@@ -13,12 +13,19 @@ import "sort"
 // usage is still bound to config.toml only (its call site has not been
 // migrated yet). Unwired usages may still be configured in inferencer notes;
 // the mapping stays inert until the backend wires the usage.
+//
+// Decision marks usages whose call site can be judged by the Jev decision
+// model (typed probabilistic answers, no text generation) instead of a chat
+// LLM: an inferencer note may bind such a usage with {jev: true} to its
+// nested jev block (docs/RSSReader.md §15). Non-decision usages reject jev
+// bindings at config validation.
 type UsageSpec struct {
 	ID          string `json:"id"` // usage id referenced in inferencer notes
 	Feature     string `json:"-"`  // featureSpecs key for the config fallback
 	Label       string `json:"label"`
 	Description string `json:"description"`
 	Wired       bool   `json:"wired"`
+	Decision    bool   `json:"decision"` // judgeable by the Jev decision model
 }
 
 // usageSpecs: the app's LLM usage catalog, in stable order.
@@ -33,6 +40,7 @@ var usageSpecs = []UsageSpec{
 		Label:       "RSS Evaluation",
 		Description: "Evaluates fetched RSS articles (significance, negativity, personal relevance, humans affected, tags → ranking points) for rss reader notes",
 		Wired:       true,
+		Decision:    true,
 	},
 	{
 		ID:          "rss_summarize",

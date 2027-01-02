@@ -114,8 +114,10 @@ function formatETA(entry) {
     border: 1px solid var(--border-color, #143c46);
     border-radius: 3px;
     padding: 12px 16px;
-    min-width: 280px;
-    max-width: 380px;
+    /* cap both bounds against the viewport: a fixed 380px max-width
+       overflows phone screens (left 16px + 380px > 375px viewport) */
+    min-width: min(280px, calc(100vw - 32px));
+    max-width: min(380px, calc(100vw - 32px));
     box-shadow: 0 4px 24px var(--shadow-color, rgba(0, 0, 0, 0.6));
     font-size: 0.85rem;
     color: var(--font-color, #cbe8dc);

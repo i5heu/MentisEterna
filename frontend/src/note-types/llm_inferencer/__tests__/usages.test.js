@@ -61,6 +61,35 @@ describe("llm_inferencer usages helpers", () => {
             expect(normalizeUsages("usages")).toEqual({});
             expect(normalizeUsages({})).toEqual({});
         });
+
+        it("keeps jev bindings in canonical shape", () => {
+            // The fourth binding mode (docs/RSSReader.md §15.2): {jev: true}
+            // binds a decision usage to the note's nested jev block. Only
+            // the literal true counts — truthy junk never becomes a binding.
+            expect(
+                normalizeUsages({
+                    a: { jev: true, noise: 1 },
+                    b: { jev: 1 },
+                    c: { jev: "true" },
+                }),
+            ).toEqual({ a: { jev: true } });
+        });
+
+        it("resolves mixed-shape conflicts local > jev > tier > model", () => {
+            // Mirrors the server's sanitizeConfig precedence so the client
+            // never emits a binding the server would resolve differently.
+            expect(
+                normalizeUsages({
+                    a: { local: true, jev: true, tier: "big", model: "x" },
+                    b: { jev: true, tier: "big" },
+                    c: { tier: "big", model: "x" },
+                }),
+            ).toEqual({
+                a: { local: true },
+                b: { jev: true },
+                c: { tier: "big" },
+            });
+        });
     });
 
     describe("usageModeOf", () => {
@@ -72,16 +101,21 @@ describe("llm_inferencer usages helpers", () => {
             expect(usageModeOf({ model: "" })).toBe("model");
             expect(usageModeOf({ tier: "big" })).toBe("tier");
             expect(usageModeOf({ local: true })).toBe("local");
+            expect(usageModeOf({ jev: true })).toBe("jev");
+            expect(usageModeOf({ jev: 1 })).toBe("model"); // not literal true
         });
     });
 
     describe("bindingForMode", () => {
         it("builds the binding for each mode switch", () => {
             // Prevents invalid drafts: mode switches only ever produce the
-            // three canonical binding shapes or an unmap.
+            // four canonical binding shapes or an unmap.
             expect(bindingForMode("none", { tier: "big" })).toBeNull();
             expect(bindingForMode("local", { tier: "big" })).toEqual({
                 local: true,
+            });
+            expect(bindingForMode("jev", { tier: "big" })).toEqual({
+                jev: true,
             });
             expect(bindingForMode("model", { tier: "big" })).toEqual({
                 model: "",
@@ -133,6 +167,28 @@ describe("llm_inferencer usages helpers", () => {
         it("never emits junk-shaped sources", () => {
             // Arrays as the usages map or as bindings stay out of payloads.
             expect(emitUsages([{ tier: "big" }], ["a", "b"])).toEqual({});
+        });
+
+        it("emits jev bindings in canonical shape", () => {
+            // {jev: true} rides the same whitelist as the other modes: known
+            // ids only, the literal true only, and conflicts resolved
+            // local > jev > tier > model exactly like the server.
+            expect(
+                emitUsages(
+                    {
+                        rss_classify: { jev: true },
+                        title: { jev: 1 }, // not literal true → dropped
+                        tags: { jev: true, local: true }, // conflict → local wins
+                        subtasks: { jev: true, tier: "big" }, // conflict → jev wins
+                        chat: { jev: true }, // unknown id → whitelisted out
+                    },
+                    ["rss_classify", "title", "tags", "subtasks"],
+                ),
+            ).toEqual({
+                rss_classify: { jev: true },
+                tags: { local: true },
+                subtasks: { jev: true },
+            });
         });
     });
 

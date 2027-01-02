@@ -13,7 +13,8 @@ export const TIERS = ["big", "middle", "small", "tiny"];
  * normalizeUsages cleans a persisted/edited usages map into well-formed
  * bindings only. Arrays, strings, null, and malformed entries are DROPPED —
  * arrays must never turn into index keys ("0", "1", …): an array-shaped
- * payload is exactly the "unknown usage 1" save failure.
+ * payload is exactly the "unknown usage 1" save failure. Conflicting shapes
+ * resolve in the server's precedence order (local > jev > tier > model).
  */
 export function normalizeUsages(raw) {
     const out = {};
@@ -22,6 +23,8 @@ export function normalizeUsages(raw) {
         if (!b || typeof b !== "object" || Array.isArray(b)) continue;
         if (b.local === true) {
             out[id] = { local: true };
+        } else if (b.jev === true) {
+            out[id] = { jev: true };
         } else if (typeof b.tier === "string" && b.tier.trim()) {
             out[id] = { tier: b.tier.trim() };
         } else if (typeof b.model === "string" && b.model.trim()) {
@@ -32,12 +35,13 @@ export function normalizeUsages(raw) {
 }
 
 /**
- * usageModeOf reports the editor mode ("none" | "tier" | "model" | "local")
- * for one draft binding (or null).
+ * usageModeOf reports the editor mode ("none" | "tier" | "model" | "local" |
+ * "jev") for one draft binding (or null).
  */
 export function usageModeOf(b) {
     if (!b) return "none";
     if (b.local) return "local";
+    if (b.jev === true) return "jev";
     return b.tier ? "tier" : "model";
 }
 
@@ -50,6 +54,8 @@ export function bindingForMode(mode, current) {
     switch (mode) {
         case "local":
             return { local: true };
+        case "jev":
+            return { jev: true };
         case "tier":
             return { tier: (current && current.tier) || "small" };
         case "model":
@@ -64,7 +70,8 @@ export function bindingForMode(mode, current) {
  * actually knows (the usage rows displayed — server catalog ids) are
  * emitted, and only in canonical shape. Whatever else sits in the draft map
  * (stale data, malformed or index keys, broken shapes) is dropped, so a
- * payload the server would reject can never be built here.
+ * payload the server would reject can never be built here. Conflicts
+ * resolve like the server resolves them (local > jev > tier > model).
  */
 export function emitUsages(usages, knownIds) {
     const known = new Set(knownIds || []);
@@ -75,6 +82,8 @@ export function emitUsages(usages, knownIds) {
         if (!b || typeof b !== "object" || Array.isArray(b)) continue;
         if (b.local === true) {
             out[id] = { local: true };
+        } else if (b.jev === true) {
+            out[id] = { jev: true };
         } else if (typeof b.tier === "string" && b.tier.trim()) {
             out[id] = { tier: b.tier.trim() };
         } else if (typeof b.model === "string" && b.model.trim()) {

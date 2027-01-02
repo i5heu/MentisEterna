@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/i5heu/MentisEterna/pkg/notetype"
+	"github.com/i5heu/MentisEterna/pkg/notetype/llminferencer"
 )
 
 // View item limit constants.
@@ -31,6 +32,9 @@ type FeedStatus struct {
 // ItemView is one article in the view. The old summary column is
 // deliberately absent — the telegraph digest from the summarizer pass
 // (StructuredSummary) is the one and only summary the cards render.
+// Judge/Confidence expose which backend judged the item (llm|jev) and the
+// composite confidence (1.0 on the LLM path); the raw Jev distributions are
+// deliberately NOT in the list payload (size) — get_item returns them.
 type ItemView struct {
 	ID                     int64              `json:"id"`
 	FeedID                 int64              `json:"feed_id"`
@@ -51,6 +55,8 @@ type ItemView struct {
 	AffectedFutureIndirect float64            `json:"affected_future_indirect"`
 	Points                 float64            `json:"points"`
 	Evaluated              bool               `json:"evaluated"`
+	Judge                  string             `json:"judge"`
+	Confidence             float64            `json:"confidence"`
 	StructuredSummary      *StructuredSummary `json:"structured_summary,omitempty"`
 	SummaryStatus          string             `json:"summary_status"`
 	ClassifyStatus         string             `json:"classify_status"`
@@ -88,6 +94,29 @@ type ViewBatchJob struct {
 	Queued    int    `json:"queued"`     // items awaiting this job's results
 }
 
+// ViewScoring is the reader's effective scoring configuration in the view:
+// the requested judge (body rule), the effective judge the drain uses, the
+// effective formula, and the Jev resolution status (docs/RSSReader.md §15.7).
+type ViewScoring struct {
+	Judge          string        `json:"judge"`           // effective judge the drain uses: jev | llm
+	JudgeRequested string        `json:"judge_requested"` // body rule: auto | jev | llm
+	Formula        string        `json:"formula"`         // effective formula source
+	Custom         bool          `json:"custom"`          // a body formula: rule wins over weights
+	Weights        ScoreWeights  `json:"weights"`         // weights behind the default formula
+	Jev            ViewJevStatus `json:"jev"`             // Jev resolution status
+}
+
+// ViewJevStatus is the Jev resolution status for the reader: whether a Jev
+// client resolves for the evaluation usage (binding + block + key, privacy
+// cleared), which model/endpoint it would use, and why not when it does not.
+type ViewJevStatus struct {
+	Configured bool   `json:"configured"`          // a Jev client resolves for rss_classify
+	KeySet     bool   `json:"key_set"`             // the resolving binding carries a key
+	Model      string `json:"model,omitempty"`     // effective model when configured
+	BaseURL    string `json:"base_url,omitempty"`  // effective endpoint when configured
+	Warning    string `json:"warning,omitempty"`   // why the Jev path is not active (or a privacy downgrade)
+}
+
 // View is the BuildView response for an rss note.
 type View struct {
 	Settings     Config         `json:"settings"`
@@ -95,6 +124,7 @@ type View struct {
 	Prompt       *PromptRef     `json:"prompt"`
 	RulesWarning string         `json:"rules_warning"`
 	SummarizeMinPoints float64  `json:"summarize_min_points"` // effective relevance bar for the summarizer (0 = gate off)
+	Scoring      ViewScoring    `json:"scoring"`              // effective judge/formula + Jev status
 	Batch        []ViewBatchJob `json:"batch"`                 // in-flight Mistral batch jobs (empty outside batch mode)
 	Items        []ItemView     `json:"items"`
 	Rejected     []ItemView     `json:"rejected"`
@@ -126,14 +156,15 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 	threshold := cfg.RejectThreshold
 	minPoints := defaultMinPoints
 	summarizeMinPoints := defaultSummarizeMinPoints
+	rulesDoc := RulesDoc{}
 	rulesBody, err := noteBody(db, noteID)
 	if err == nil {
-		rules := parseRules(rulesBody)
-		threshold = rules.effectiveThreshold(cfg.RejectThreshold)
-		minPoints = rules.effectiveMinPoints()
-		summarizeMinPoints = rules.effectiveSummarizeMinPoints()
-		if len(rules.Warnings) > 0 {
-			rulesWarning = strings.Join(rules.Warnings, "; ")
+		rulesDoc = parseRules(rulesBody)
+		threshold = rulesDoc.effectiveThreshold(cfg.RejectThreshold)
+		minPoints = rulesDoc.effectiveMinPoints()
+		summarizeMinPoints = rulesDoc.effectiveSummarizeMinPoints()
+		if len(rulesDoc.Warnings) > 0 {
+			rulesWarning = strings.Join(rulesDoc.Warnings, "; ")
 		}
 	}
 
@@ -158,11 +189,55 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 		Prompt:             &prompt,
 		RulesWarning:        rulesWarning,
 		SummarizeMinPoints: summarizeMinPoints,
+		Scoring:            buildScoringView(db, noteID, prompt.NoteID, rulesDoc),
 		Batch:              batch,
 		Items:              items,
 		Rejected:           rejected,
 		Counts:             counts,
 	}, nil
+}
+
+// buildScoringView renders the effective scoring configuration + Jev status
+// for the view (docs/RSSReader.md §15.7). Resolution is SQL-only (no
+// network): the effective judge is jev when the body requests auto/jev AND a
+// privacy-cleared Jev client resolves for rss_classify, else llm — with a
+// warning explaining why the Jev path is not active.
+func buildScoringView(db *sql.DB, noteID, promptNoteID int64, doc RulesDoc) ViewScoring {
+	scoring := scoringFromRules(doc)
+	sv := ViewScoring{
+		Judge:          "llm",
+		JudgeRequested: string(scoring.Judge),
+		Custom:         scoring.Custom,
+		Weights:        scoring.Weights,
+	}
+	if scoring.Formula != nil {
+		sv.Formula = scoring.Formula.String()
+	}
+	if scoring.Judge == JudgeLLM {
+		return sv
+	}
+	jc, res, err := llminferencer.ResolveJevForNotes(db, "rss_classify", noteID, promptNoteID)
+	if err == nil && jc != nil {
+		sv.Judge = "jev"
+		sv.Jev = ViewJevStatus{
+			Configured: true,
+			KeySet:     true,
+			Model:      res.Model,
+			BaseURL:    res.BaseURL,
+			Warning:    res.Warning,
+		}
+		return sv
+	}
+	warn := res.Warning
+	if scoring.Judge == JudgeJev && warn == "" {
+		if err != nil {
+			warn = fmt.Sprintf("judge: jev requested but no Jev client resolves: %v — the LLM classifier is used", err)
+		} else {
+			warn = "judge: jev requested but no {jev: true} binding with a stored key resolves on the llm_inferencer note — the LLM classifier is used"
+		}
+	}
+	sv.Jev = ViewJevStatus{Warning: warn}
+	return sv
 }
 
 // loadViewBatch renders the reader's in-flight batch jobs with their queued
@@ -245,7 +320,7 @@ func loadItems(db *sql.DB, noteID int64, threshold, minPoints, summarizeMinPoint
 		       i.significance, i.negativity, i.personal_relevance,
 		       i.affected_now_direct, i.affected_now_indirect,
 		       i.affected_future_direct, i.affected_future_indirect,
-		       i.points, i.evaluated,
+		       i.points, i.evaluated, i.judge, i.confidence,
 		       i.summary_json, i.summary_status,
 		       i.penalty_score, i.penalty_json, i.banned, i.state, i.full_status, i.saved_note_id
 		FROM ct_rss_items i
@@ -267,7 +342,7 @@ func loadItems(db *sql.DB, noteID int64, threshold, minPoints, summarizeMinPoint
 			&it.Significance, &it.Negativity, &it.PersonalRelevance,
 			&it.AffectedNowDirect, &it.AffectedNowIndirect,
 			&it.AffectedFutureDirect, &it.AffectedFutureIndirect,
-			&it.Points, &evaluated,
+			&it.Points, &evaluated, &it.Judge, &it.Confidence,
 			&summaryJSON, &it.SummaryStatus,
 			&it.PenaltyScore, &penaltyJSON, &banned, &it.State, &it.FullStatus, &it.SavedNoteID); err != nil {
 			return nil, nil, counts, fmt.Errorf("rss: view: scan item: %w", err)

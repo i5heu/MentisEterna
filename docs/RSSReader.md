@@ -17,7 +17,7 @@ hierarchy. Articles are fetched into fast plugin tables; an explicit
 | Points | Each evaluated article gets **points 0–10**: `10 × (wSig·significance + wRel·relevance + wPos·(1−negativity) + wHum·humansTerm) − rule penalties`. Weights and the `min_points` reject floor are body rules; the timeline's default sort is **unread first, ranked by points** (read items sink). |
 | Ban words / penalties | Matching article → rejected bucket, hidden behind a "show rejected" toggle; never silently destroyed. Penalty points accumulate and subtract from points; ≥ threshold ⇒ rejected (threshold 0 = disabled). Evaluated items below `min_points` (default 2.0; 0 = off) ⇒ rejected — only applies to items whose classification actually carried evaluation data. |
 | Article storage | Plugin tables, not auto-notes. "Save as Note" creates a real child note (with embeddings) under the RSS note — ingest-pipeline pattern. |
-| Scoring model (v2) | **Proposed — see §15 (not yet implemented).** Articles judged by the **Jev decision model** (TypeSafe AI) through a nested Jev block in the llm_inferencer note; dimension values are expected values over Jev's calibrated probabilities; user-defined `formula:` expressions; optional `tag:` vocabulary judged as noul questions; the LLM classifier remains as the fallback path. |
+| Scoring model (v2) | **Implemented — see §15.** Articles can be judged by the **Jev decision model** (TypeSafe AI) through a nested Jev block in the llm_inferencer note (body rule `judge: auto|jev|llm`); dimension values are expected values over Jev's calibrated probabilities; user-defined `formula:` expressions; optional `tag:` vocabulary judged as noul questions; the LLM classifier remains as the fallback path. |
 
 Out of scope for v1 in the last section.
 
@@ -771,17 +771,16 @@ textarea like `standard`).
 
 ---
 
-## 15. Jev-judged scoring (v2) — PROPOSED DESIGN (pending confirmation)
+## 15. Jev-judged scoring (v2)
 
-Status: **design only, not implemented.** Once built it supersedes parts of
-§5 (prompt contract) and §6 (points formula) **on the Jev path**; those
-sections get reconciled at implementation time. Settled with the user: the
+Status: **implemented** (rollout stages 1–7, see §15.11). It supersedes parts of
+§5 (prompt contract) and §6 (points formula) **on the Jev path**. Settled with the user: the
 judge is the **actual Jev decision-model API** (not a re-implementation of
 its pattern); its config lives in a **nested Jev block inside the
 llm_inferencer note**; on the Jev path the **reflection paragraph is
 dropped** and **tags come from a body `tag:` vocabulary** judged as noul
 questions; scoring stays customizable through **user-defined `formula:`
-expressions**; rollout is **design first, then build** in tested stages.
+expressions**.
 
 ### 15.1 What Jev is (and why it judges)
 
@@ -974,11 +973,14 @@ pattern); prose is ignored.
 ### 15.7 View / frontend
 
 - View gains `scoring: {judge, judge_requested, formula, custom, weights,
-  jev: {configured, model, base_url, key_set, warning}}` and per-item
-  `decisions` (raw distributions), `confidence`, `judge`.
-- Cards: judge chip (jev/llm), decision chips (top label + probability),
-  confidence badge, tag chips with probabilities; the points tooltip shows
-  the formula's variable values.
+  jev: {configured, key_set, model, base_url, warning}}` and per-item
+  `judge` + `confidence`. Implementation note (deviation): the raw
+  per-item `decisions` distributions are NOT in the list payload (size —
+  same reasoning as article content); `get_item` / `reclassify` responses
+  carry them for the article modal.
+- Cards: judge chip (jev/llm) with confidence; the article modal shows the
+  raw decision distributions; the points tooltip shows the formula's
+  variable values.
 - Settings: read-only effective judge/formula/warnings display plus Jev
   status from the inferencer-note resolution; editing stays in the note
   body / inferencer note per project convention (no UI editor in v2).
@@ -1026,28 +1028,42 @@ default so pre-v2 rows read cleanly.
 - e2e: new `frontend/scripts/e2e/lib/mockjev.mjs` (implements
   `POST /v1/systemone` with deterministic answers incl. probabilities,
   confidence and usage; the runner sets the SSRF escape-hatch env like for
-  mockmastodon); the rss spec configures the inferencer note's jev block
-  through the real API, sets `judge: jev`, and asserts decision chips,
-  points, and vocabulary tags; `node scripts/e2e-import-check.mjs` runs
-  (new lib file must be git-tracked; the runner's `specFiles` list is
-  updated if a spec file is added).
+  mockmastodon) + new `frontend/scripts/e2e/specs/jev.mjs` (registered in
+  the runner's `specFiles` after `notetypes.mjs`): the spec configures the
+  inferencer note's jev block through the real UI, sets `judge: jev`, and
+  asserts decision chips, points, vocabulary tags, the modal's decision
+  rows, the `judge: llm` override and the high_private local fallback;
+  `node scripts/e2e-import-check.mjs` runs (new lib file must be
+  git-tracked; the runner's `specFiles` list is updated when a spec file
+  is added).
 - Full runs: `go build ./...`, `go test ./internal/llm/
   ./pkg/notetype/llminferencer/ ./pkg/notetype/rss/`, frontend jest +
   `npm run lint` (zero findings) + build, e2e `--filter rss`.
 
 ### 15.11 Rollout stages (each ends green: build + package tests)
 
-1. `formula.go` interpreter + tests (pure, no LLM).
-2. `rules.go` (`formula:`, `judge:`, `tag:`) + `score.go` Scoring spec +
-   call-site migration + tests.
-3. `internal/llm/jev.go` client + `"jev"` stats source + tests.
-4. llminferencer: config schema, columns, `ResolveJev`/`ResolveJevForNotes`,
-   actions + tests.
-5. rss `jev.go`: question set, drain integration, storage, judge selection
-   + tests.
-6. `view.go` + Vue (rss reader + llminferencer note) + jest tests.
-7. mockjev e2e + spec updates + import-check + docs reconciliation
-   (§5/§6/§8a notes, `docs/LLMInferencer.md`, AGENTS.md) + full suite.
+Status: stages 1–7 done.
+
+1. ~~`formula.go` interpreter + tests (pure, no LLM).~~ done
+2. ~~`rules.go` (`formula:`, `judge:`, `tag:`) + `score.go` Scoring spec +
+   call-site migration + tests.~~ done
+3. ~~`internal/llm/jev.go` client + `"jev"` stats source + tests.~~ done
+4. ~~llminferencer: config schema, columns, `ResolveJev`/`ResolveJevForNotes`,
+   actions + tests.~~ done
+5. ~~rss `jev.go`: question set, drain integration, storage, judge selection
+   + tests.~~ done
+6. ~~`view.go` + Vue (rss reader + llminferencer note) + jest tests.~~ done
+7. ~~mockjev e2e + spec updates + import-check + docs reconciliation
+   (§5/§6/§8a notes, `docs/LLMInferencer.md`, AGENTS.md) + full suite.~~ done —
+   `frontend/scripts/e2e/lib/mockjev.mjs` (mock `POST /v1/systemone`,
+   `Bearer e2e-jev-key` auth, deterministic probability distributions,
+   per-article title tracking) + `frontend/scripts/e2e/specs/jev.mjs`
+   (7 user-story cases: jev block config with write-only key, test
+   connection, usage-picker binding, `judge: jev` reader with tag
+   vocabulary judged by the mock, article modal decisions + judge chip,
+   `judge: llm` override, high_private local-LLM fallback) wired into
+   `e2e-run.mjs` after `notetypes.mjs`; import-check green; the spec
+   passes 7/7 in isolation and inside the full-suite run.
 
 Minor calls made in this design (flag if you want them changed): judge
 fallback = LLM path with a view warning (fail-safe); the Jev path clears

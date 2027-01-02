@@ -15,6 +15,19 @@ type BindingView struct {
 	Model string `json:"model"`
 }
 
+// JevView is the note's nested jev block status (docs/RSSReader.md §15.2):
+// a second provider living next to the chat provider. BaseURL/Model are the
+// RAW stored values (empty = the built-in default applies at resolve time);
+// the key never appears (KeySet only).
+type JevView struct {
+	Configured     bool   `json:"configured"`      // a jev block is stored (any column set)
+	KeySet         bool   `json:"key_set"`         // a jev API key is stored
+	BaseURL        string `json:"base_url"`        // raw stored value ("" = default)
+	Model          string `json:"model"`           // raw stored value ("" = default)
+	DefaultBaseURL string `json:"default_base_url"` // built-in default endpoint
+	DefaultModel   string `json:"default_model"`   // built-in default model
+}
+
 // SystemDefaultView is what the app's system configuration (config.toml
 // feature/tier system — the LOCAL LLM) serves for a usage when no
 // llm_inferencer binding overrides it.
@@ -26,17 +39,23 @@ type SystemDefaultView struct {
 
 // UsageView is the view's per-usage entry: the catalog entry, the system
 // config default for the usage, and this note's effective binding for it
-// (nil binding + Local=false = not mapped here → system default applies).
+// (nil binding + Local=false + Jev=false = not mapped here → system default
+// applies).
 type UsageView struct {
 	ID          string       `json:"id"`
 	Label       string       `json:"label"`
 	Description string       `json:"description"`
-	Wired       bool         `json:"wired"` // routed through inferencer notes yet?
+	Wired       bool         `json:"wired"`    // routed through inferencer notes yet?
+	Decision    bool         `json:"decision"` // judgeable by the Jev decision model (jev bindings allowed)
 	Binding     *BindingView `json:"binding,omitempty"`
 	// Local: this note explicitly pins the usage to the local LLM
 	// (config.toml) with a {local: true} binding — it overrides the note's
 	// default_tier; SystemDefault shows what it resolves to.
 	Local bool `json:"local,omitempty"`
+	// Jev: this note binds the usage to its nested jev block with a
+	// {jev: true} binding (decision usages only) — chat resolution ignores
+	// it; Binding then shows the jev model.
+	Jev bool `json:"jev,omitempty"`
 	// ViaDefault: no explicit binding, but the note's default_tier serves
 	// the usage (Binding then shows that tier/model).
 	ViaDefault bool `json:"via_default,omitempty"`
@@ -67,6 +86,10 @@ type View struct {
 	DefaultTier    string      `json:"default_tier"`
 	Tiers          []TierView  `json:"tiers"`
 	Usages         []UsageView `json:"usages"`
+	// Jev is the nested jev block status (the second provider living next
+	// to the chat provider). Always present so the UI can render the
+	// section; Configured=false when nothing is stored.
+	Jev *JevView `json:"jev"`
 	// Stats aggregates the app's LLM call ledger: what feature burned
 	// which tokens where (remote provider vs the local config.toml
 	// system) — see stats.go. Nil only without a database.
@@ -81,7 +104,8 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 			Provider:      ProviderOpenRouter,
 			ProviderLabel: providerLabel(ProviderOpenRouter),
 			Tiers:         []TierView{},
-			Usages:        usageViews(nil, nil, nil),
+			Usages:        usageViews(nil, nil, nil, ""),
+			Jev:           defaultJevView(),
 		}, nil
 	}
 
@@ -95,7 +119,8 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 			ProviderLabel:  providerLabel(ProviderOpenRouter),
 			DefaultBaseURL: providerDefaultBaseURL[ProviderOpenRouter],
 			Tiers:          []TierView{},
-			Usages:         usageViews(nil, nil, nil),
+			Usages:         usageViews(nil, nil, nil, ""),
+			Jev:            defaultJevView(),
 		}
 		// The call ledger is app-wide — it exists even before this note
 		// has a config row.
@@ -154,6 +179,15 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 		stats = emptyStatsView()
 	}
 
+	// Inert jev bindings are worth surfacing: the binding exists but no key
+	// is stored, so resolution falls back to the chat-LLM path.
+	for usage, ub := range row.Usages {
+		if ub.Jev && row.JevKey == "" {
+			warnings = append(warnings, fmt.Sprintf(
+				"usage %q is bound to jev but no jev API key is stored — the binding is inert until a key is set", usage))
+		}
+	}
+
 	return View{
 		Provider:       row.Provider,
 		ProviderLabel:  providerLabel(row.Provider),
@@ -162,17 +196,48 @@ func (p *Plugin) BuildView(ctx context.Context, db *sql.DB, userID int, noteID i
 		APIKeySet:      row.Key != "",
 		DefaultTier:    row.DefaultTier,
 		Tiers:          tiers,
-		Usages:         usageViews(row.Usages, row.Tiers, &warnings),
+		Usages:         usageViews(row.Usages, row.Tiers, &warnings, effectiveJevModel(row)),
+		Jev:            jevViewOf(row),
 		Stats:          stats,
 		Warnings:       warnings,
 	}, nil
 }
 
+// defaultJevView renders the jev block status with nothing stored (the
+// built-in defaults still show so the UI can offer them as placeholders).
+func defaultJevView() *JevView {
+	return &JevView{DefaultBaseURL: DefaultJevBaseURL, DefaultModel: DefaultJevModel}
+}
+
+// jevViewOf renders the stored jev block status of a config row.
+func jevViewOf(row *inferencerRow) *JevView {
+	v := defaultJevView()
+	if row.jevBlockStored() {
+		v.Configured = true
+		v.KeySet = row.JevKey != ""
+		v.BaseURL = row.JevBaseURL
+		v.Model = row.JevModel
+	}
+	return v
+}
+
+// effectiveJevModel returns the model jev resolution would use for the row
+// (default-filled) — for display next to jev-bound usages.
+func effectiveJevModel(row *inferencerRow) string {
+	m := strings.TrimSpace(row.JevModel)
+	if m == "" {
+		m = DefaultJevModel
+	}
+	return m
+}
+
 // usageViews builds the per-usage view entries from the usage catalog plus
 // this note's raw binding maps, collecting incomplete-binding warnings into
 // the warnings slice. Every entry carries the config.toml system default
-// for the usage (the fallback and the {local: true} target).
-func usageViews(usages map[string]UsageBinding, tiers map[string]TierBinding, warnings *[]string) []UsageView {
+// for the usage (the fallback and the {local: true} target). jevModel is the
+// effective jev model for display next to {jev: true} bindings ("" when the
+// note has no config row — the built-in default is shown then).
+func usageViews(usages map[string]UsageBinding, tiers map[string]TierBinding, warnings *[]string, jevModel string) []UsageView {
 	var checks *inferencerRow
 	if usages != nil || tiers != nil {
 		checks = &inferencerRow{Usages: usages, Tiers: tiers}
@@ -181,7 +246,7 @@ func usageViews(usages map[string]UsageBinding, tiers map[string]TierBinding, wa
 	specs := llm.UsageSpecs()
 	out := make([]UsageView, 0, len(specs))
 	for _, spec := range specs {
-		uv := UsageView{ID: spec.ID, Label: spec.Label, Description: spec.Description, Wired: spec.Wired}
+		uv := UsageView{ID: spec.ID, Label: spec.Label, Description: spec.Description, Wired: spec.Wired, Decision: spec.Decision}
 		if sd, ok := llm.UsageSystemDefault(spec.ID); ok {
 			uv.SystemDefault = SystemDefaultView{Tier: sd.Tier, Model: sd.Model, BaseURL: sd.BaseURL}
 		}
@@ -190,6 +255,16 @@ func usageViews(usages map[string]UsageBinding, tiers map[string]TierBinding, wa
 			if ub.Local {
 				// Explicit pin to the local LLM (config.toml).
 				uv.Local = true
+			} else if ub.Jev {
+				// Bound to the note's nested jev block (decision usages
+				// only — validation enforces it). Chat resolution ignores
+				// the binding; the Jev drain resolves it via ResolveJev.
+				uv.Jev = true
+				m := jevModel
+				if m == "" {
+					m = DefaultJevModel
+				}
+				uv.Binding = &BindingView{Model: m}
 			} else {
 				var b *binding
 				if checks != nil {

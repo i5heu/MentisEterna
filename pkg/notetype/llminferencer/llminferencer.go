@@ -55,6 +55,14 @@ const (
 	ProviderCompatible = "compatible"
 )
 
+// Jev decision-model defaults (docs/RSSReader.md §15.2): the nested jev
+// block's base URL and model when the note leaves them empty. Pin versioned
+// model IDs — the response echoes the versioned model that answered.
+const (
+	DefaultJevBaseURL = "https://api.typesafe.ai"
+	DefaultJevModel   = "jev-1.16.0"
+)
+
 // providerDefaultBaseURL returns the built-in base URL for a provider.
 // These are API ROOT URLs: llm.OpenAIEndpoint appends /v1/chat/completions
 // (and /v1/models for list_models). User-entered bases may carry a trailing
@@ -100,6 +108,9 @@ func (p *Plugin) InitSchema(db notetype.SchemaDB) error {
 			api_key      TEXT    NOT NULL DEFAULT '',
 			default_tier TEXT    NOT NULL DEFAULT '',
 			usages_json  TEXT    NOT NULL DEFAULT '{}',
+			jev_base_url TEXT    NOT NULL DEFAULT '',
+			jev_model    TEXT    NOT NULL DEFAULT '',
+			jev_api_key  TEXT    NOT NULL DEFAULT '',
 			FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE
 		);
 
@@ -135,6 +146,50 @@ func (p *Plugin) InitSchema(db notetype.SchemaDB) error {
 	`); err != nil {
 		return err
 	}
+	return ensureConfigColumns(db)
+}
+
+// SchemaVersion implements notetype.SchemaVersioner. Version 2 adds the
+// nested jev block columns (jev_base_url/jev_model/jev_api_key) to
+// ct_llm_inferencer_config — existing databases re-run InitSchema (which
+// alters the gaps idempotently) when the declared version exceeds the
+// recorded one.
+func (p *Plugin) SchemaVersion() int { return 2 }
+
+// ensureConfigColumns upgrades databases whose ct_llm_inferencer_config
+// predates the nested jev block: any missing column is added with its
+// default (ALTER TABLE ADD COLUMN per gap; idempotent) — the same pattern
+// as the rss plugin's ensureItemColumns.
+func ensureConfigColumns(db notetype.SchemaDB) error {
+	wanted := [][2]string{
+		{"jev_base_url", "jev_base_url TEXT NOT NULL DEFAULT ''"},
+		{"jev_model", "jev_model TEXT NOT NULL DEFAULT ''"},
+		{"jev_api_key", "jev_api_key TEXT NOT NULL DEFAULT ''"},
+	}
+	rows, err := db.Query(`PRAGMA table_info(ct_llm_inferencer_config)`)
+	if err != nil {
+		return fmt.Errorf("llm_inferencer: config schema check: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	existing := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(new(int), &name, new(string), new(int), new(sql.NullString), new(int)); err != nil {
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, w := range wanted {
+		if existing[w[0]] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ct_llm_inferencer_config ADD COLUMN ` + w[1]); err != nil {
+			return fmt.Errorf("llm_inferencer: add config column %s: %w", w[0], err)
+		}
+	}
 	return nil
 }
 
@@ -161,12 +216,13 @@ func (p *Plugin) Manifest() notetype.Manifest {
 			{
 				ID:          "test",
 				Label:       "Test Connection",
-				Description: "Send a tiny chat completion through a tier's model (or an explicit model) and report the reply and latency",
+				Description: "Send a tiny chat completion through a tier's model (or an explicit model) and report the reply and latency; with jev=true, send one tiny noul question through the nested jev block instead",
 				ParamsSchema: json.RawMessage(`{
 					"type": "object",
 					"properties": {
 						"tier":  {"type": "string", "enum": ["big", "middle", "small", "tiny"]},
-						"model": {"type": "string"}
+						"model": {"type": "string"},
+						"jev":   {"type": "boolean"}
 					},
 					"required": []
 				}`),
@@ -199,6 +255,19 @@ func (p *Plugin) Manifest() notetype.Manifest {
 				Dangerous:       false,
 				RefreshStrategy: "reload_view",
 				SuccessMessage:  "API key cleared",
+			},
+			{
+				ID:          "clear_jev_key",
+				Label:       "Clear Stored Jev API Key",
+				Description: "Remove the stored Jev decision-model API key (write-only field: viewing never shows it); the jev base URL and model stay",
+				ParamsSchema: json.RawMessage(`{
+					"type": "object",
+					"properties": {},
+					"required": []
+				}`),
+				Dangerous:       false,
+				RefreshStrategy: "reload_view",
+				SuccessMessage:  "Jev API key cleared",
 			},
 			{
 				ID:          "clear_stats",

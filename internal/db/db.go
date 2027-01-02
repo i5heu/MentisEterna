@@ -265,7 +265,19 @@ func Open(path string) (*DB, error) {
 	}
 	// secure_delete=on overwrites deleted content with zeros (§3.23); the
 	// DSN parameter applies to every pooled connection.
-	return openAndMigrate(path + "?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_secure_delete=on")
+	//
+	// txlock=immediate makes every sql.Tx begin with BEGIN IMMEDIATE: the
+	// write lock is acquired up front (waiting out _busy_timeout) instead of
+	// at the first write statement. A deferred transaction that reads and
+	// then writes (e.g. SaveConfig's stored-key SELECT before its
+	// DELETE/INSERT) upgrades its read snapshot mid-flight; in WAL mode that
+	// upgrade fails with SQLITE_BUSY_SNAPSHOT — "database is locked" — when
+	// another connection committed in between, and busy_timeout cannot retry
+	// snapshot conflicts. Immediate locking turns that into an ordinary
+	// lock wait. Transactions here are short and DB-only (no network I/O
+	// inside a tx), so the earlier lock acquisition does not serialize
+	// anything that was not already serialized at first write.
+	return openAndMigrate(path + "?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_secure_delete=on&_txlock=immediate")
 }
 
 // OpenInMemory opens a fresh SQLite database entirely in RAM.

@@ -313,8 +313,15 @@ func submitSummarizeBatch(db *sql.DB, noteID int64, bc *llm.BatchClient) (int, e
 // the direct drain (an unreachable batch API would then error-status the
 // whole backlog per item) and must not fail the refresh either (the feeds
 // were already fetched).
+//
+// The Jev path (docs/RSSReader.md §15.4) is direct and fast — it is NEVER
+// batch-submitted: when the reader's judge resolves to Jev, the drain inside
+// classifyPendingItems runs it and no batch job is created.
 func classifyStage(db *sql.DB, noteID int64, cfg Config) (int, error) {
 	if !cfg.AutoClassify || !cfg.UseBatch {
+		return classifyPendingItems(db, noteID, cfg), nil
+	}
+	if readerJevActive(db, noteID) {
 		return classifyPendingItems(db, noteID, cfg), nil
 	}
 	promptRef, prompt, err := promptText(db, noteID)
@@ -328,6 +335,20 @@ func classifyStage(db *sql.DB, noteID int64, cfg Config) (int, error) {
 		return classifyPendingItems(db, noteID, cfg), nil
 	}
 	return submitClassifyBatch(db, noteID, promptRef, prompt, bc)
+}
+
+// readerJevActive reports whether the reader's evaluation drain would run on
+// the Jev path (judge auto/jev + a resolvable, privacy-cleared Jev binding)
+// — used to keep the Mistral batch submit off the Jev path. Resolution is
+// SQL-only (no network); the drain re-resolves when it runs.
+func readerJevActive(db *sql.DB, noteID int64) bool {
+	promptRef, _, err := promptText(db, noteID)
+	if err != nil {
+		return false
+	}
+	scoring := classificationScoring(db, noteID)
+	jc, _ := jevDrainClient(db, noteID, promptRef.NoteID, scoring.Judge)
+	return jc != nil
 }
 
 // summarizeStage mirrors classifyStage for the summary pass.

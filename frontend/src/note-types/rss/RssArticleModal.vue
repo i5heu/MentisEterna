@@ -49,6 +49,12 @@
                     >★ {{ evalPoints }}/10</span
                 >
                 <span
+                    v-if="judgeLabel"
+                    class="rss-chip rss-chip-judge"
+                    :title="judgeTitle"
+                    >{{ judgeLabel }}</span
+                >
+                <span
                     v-if="modalMeta.evaluated"
                     class="rss-chip"
                     title="Global significance of the event (0.0–1.0)"
@@ -98,6 +104,26 @@
             >
                 ⚠ evaluation notes: {{ article.classify_error }}
             </p>
+
+            <!-- Jev decisions: the decision model's raw answer distributions
+                 (get_item detail only; llm-judged items carry none).
+                 docs/RSSReader.md §15. -->
+            <details
+                v-if="decisionsRows.length"
+                class="rss-modal-decisions"
+            >
+                <summary>
+                    Jev decisions ({{ decisionsRows.length }})
+                </summary>
+                <div
+                    v-for="row in decisionsRows"
+                    :key="row.id"
+                    class="rss-decision-row"
+                >
+                    <span class="rss-decision-id">{{ row.id }}</span>
+                    <span class="rss-decision-text">{{ row.text }}</span>
+                </div>
+            </details>
 
             <!-- Telegraph F/O/Q summary — the one and only summary.
                  No digest yet: queue/error states explain what to do. -->
@@ -242,6 +268,11 @@
 <script setup>
 import { computed } from "vue";
 import {
+    decisionRows,
+    judgeChipLabel,
+    judgeChipTitle,
+} from "./decisions.js";
+import {
     digestSections,
     evaluationHumansLine,
     formatEval,
@@ -275,6 +306,13 @@ const evalPoints = computed(() => formatPoints(modalMeta.value));
 const evalNum = (field) => formatEval(modalMeta.value, field);
 const evaluatedHumans = computed(() =>
     evaluationHumansLine(modalMeta.value),
+);
+// Judge chip + Jev decisions (decisions.js formats both; decisions exist
+// only on the loaded get_item detail of jev-judged articles).
+const judgeLabel = computed(() => judgeChipLabel(modalMeta.value));
+const judgeTitle = computed(() => judgeChipTitle(modalMeta.value));
+const decisionsRows = computed(() =>
+    decisionRows(props.article?.decisions),
 );
 const articleDigest = computed(() =>
     digestSections(props.article?.structured_summary),

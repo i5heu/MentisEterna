@@ -141,6 +141,13 @@ non-public addresses at save time. config.toml-sourced clients stay
 unguarded (operator configuration — a LAN/tailnet `[llm] base_url` keeps
 working). Escape hatch for self-hosters with an internal provider gateway:
 `MENTIS_LLM_ALLOW_PRIVATE_HOSTS=1` (mirrors the RSS/Mastodon hatches).
+The nested **jev block** (`jev_base_url`/`jev_model`/write-only
+`jev_api_key` columns, plugin schema v2) follows the same rules: decision
+usages (catalog `Decision: true` — currently `rss_classify`) bind with
+`{jev: true}` and resolve via `ResolveJev`/`ResolveJevForNotes` (any
+high_private content note refuses the remote Jev client + warning; chat
+resolution ignores jev bindings). See docs/LLMInferencer.md §1a and
+docs/RSSReader.md §15.
 
 ## MCP Endpoint
 
@@ -273,7 +280,7 @@ Tunnel (client side): `go test ./internal/mcptunnel/` and
 | `pkg/notetype/index/` | `index` | Tag-based note index (global or local scope) | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder |
 | `pkg/notetype/want/` | `want` | "Wants & Wishes": one desired purchase per note — nullable cost fields (acquisition, operating/month, disposal, potential profit/month, durability years, space m³; NULL = unknown, never zero) in `ct_want_config` + an append-only urge log (`ct_want_log`) fed by the `log_want` ("Today I wanted this") action; `remove_want_log`/`clear_want_log` maintain it. Every action returns the fresh view (log aggregates + server-computed metrics: monthly net, lifetime, total cost of ownership, cost/month, payback — a metric is null whenever an input is unknown; math in `want.ComputeMetrics`) | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler |
 | `pkg/notetype/gridfinity/` | `gridfinity` | Singleton overview dashboard aggregating **all** `want` notes (reads `ct_want_config`/`ct_want_log` directly, like recipe_overview reads recipe tables): per-item urge stats + metrics, summary totals (known values only); search/filter/sort happen client-side (`frontend/src/note-types/gridfinity/dashboard.js`, pure + unit-tested) | ViewBuilder |
-| `pkg/notetype/llminferencer/` | `llm_inferencer` | The app's single LLM inference provider note (singleton: OpenRouter / Mistral / any OpenAI-compatible endpoint) with big/middle/small/tiny tier models and usage mappings (`{tier}`/`{model}`/`{local: true}` pin to config.toml); write-only API key; `ResolveChat(db, usage)` resolves globally, falling back to config.toml (the per-usage system defaults are shown in the view); also owns the app-wide **LLM call statistics ledger** (`ct_llm_inferencer_stats`: per-call tokens/routing/model/latency/errors — 90-day retention cron, `clear_stats` action, aggregates + local↔remote split in the view) — see [docs/LLMInferencer.md](docs/LLMInferencer.md) §6 | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CallStatsRecorder, CronJobs |
+| `pkg/notetype/llminferencer/` | `llm_inferencer` | The app's single LLM inference provider note (singleton: OpenRouter / Mistral / any OpenAI-compatible endpoint) with big/middle/small/tiny tier models and usage mappings (`{tier}`/`{model}`/`{local: true}` pin to config.toml); write-only API key; `ResolveChat(db, usage)` resolves globally, falling back to config.toml (the per-usage system defaults are shown in the view); **plus a nested `jev` block holding a SECOND provider (the Jev decision model) at the same time** — decision usages (catalog `Decision: true`, currently `rss_classify`) bind with `{jev: true}` and resolve via `ResolveJev`/`ResolveJevForNotes` (privacy-guarded; chat resolution ignores jev bindings); write-only jev key (`clear_jev_key`); also owns the app-wide **LLM call statistics ledger** (`ct_llm_inferencer_stats`: per-call tokens/routing/model/latency/errors — 90-day retention cron, `clear_stats` action, aggregates + local↔remote split in the view, jev calls count as remote) — see [docs/LLMInferencer.md](docs/LLMInferencer.md) §1a/§6 | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CallStatsRecorder, CronJobs |
 | `pkg/notetype/rss/` | `rss` (+ marker type `rss_prompt`) | RSS reader: fetch + full-content extraction + LLM significance evaluation (significance / negativity / personal relevance / humans affected → **0–10 ranking points**) and a telegraph F/O/Q **summarizer** pass (what changed / why / implications, shown on cards); ban words / penalty points / `min_points` / `weights` rules typed in the reader note's body; points-ranked timeline, rejected bucket, `reclassify_all` / `evaluate_missing` / `summarize_missing`) — see [docs/RSSReader.md](docs/RSSReader.md) | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, JobEnqueuer, ProgressReporter, CronJobs — see [docs/RSSReader.md](docs/RSSReader.md) |
 | `pkg/notetype/mastodon/` | `mastodon` | Minimal Mastodon client (singleton, opened by the app logo): post statuses + read notifications, nothing more. Login is OAuth-ONLY — the authorization-code flow (`start_oauth` action → instance authorize page opened in a **new tab** → `GET /oauth/mastodon/callback` finishes server-side and renders a completion page in that tab while the original tab refreshes from the `notes.changed` broadcast with reason `oauth_completed` — no polling). The stored token never appears in any config payload (the config carries no token field at all); the `clear_token` action ("Disconnect") removes it. Config also holds the notification poll interval and the customizable app identity (`client_name`/`client_website` — the "via <name>" attribution under posts). Notifications are persisted in `ct_mastodon_notifications` (pre-flattened to plain text — never rendered as HTML), kept fresh by the `refresh_notifications` cron + action; `post_status` / `test_connection` actions. Outbound calls go through the same SSRF dial guard as RSS (`MENTIS_MASTODON_ALLOW_PRIVATE_HOSTS=1` escape hatch). | ConfigValidator, ConfigSaver, ConfigLoader, ViewBuilder, ActionHandler, CronJobs |
 
@@ -319,6 +326,21 @@ The `rss` note type puts the whole subsystem in one note (see
   auto-summarized — the settings' **Summarize missing** action (or, per
   article, the modal's Summarize button, which ignores the gate) queues
   exactly the eligible ones and reports `skipped_below_gate`.
+- **Judge selection (Jev path, docs/RSSReader.md §15)**: the body rule
+  `judge: auto|jev|llm` picks the evaluation backend per drain — `auto` =
+  Jev when the llm_inferencer note's nested jev block yields a resolvable
+  `{jev: true}` binding for `rss_classify` (else the LLM classifier),
+  `jev` = Jev with an LLM fallback + view warning, `llm` = the chat
+  classifier. On the Jev path (`pkg/notetype/rss/jev.go`) one `Decide`
+  call per article answers a code-owned question set (significance /
+  negativity / relevance / 4× humans-affected + one noul per body `tag:`
+  vocabulary entry); dimension values are expected values over the
+  calibrated probabilities, confidence = min answer confidence, reflection
+  stays empty, tags come from the vocabulary (p ≥ 0.5); results land in
+  the same evaluation columns plus `decisions_json`/`confidence`/`judge`
+  (plugin schema v2). Mistral batch mode applies to the LLM path only;
+  high_private readers never reach Jev (privacy-guarded resolution →
+  local LLM fallback).
 - **Points**: each evaluated article gets **0–10 ranking points** =
   `10 × (wSig·significance + wRel·relevance + wPos·(1−negativity) +
   wHum·humansTerm) − rule penalties` (weights + `min_points:` floor are body
@@ -957,6 +979,13 @@ Suite conventions and hard-won gotchas (all encoded in the harness):
   it with real register+login cases via a CDP virtual authenticator
   (params must be NESTED: `WebAuthn.addVirtualAuthenticator`,
   `{options: {...}}`).
+- **The harness sets `[server] public_base_url`** (http://127.0.0.1:PORT,
+  same origin as the tab): the mastodon OAuth hardening derives the
+  redirect base from it and refuses `start_oauth` when unset. Loopback
+  http keeps cookies non-Secure and trusted-host enforcement off, the
+  explicit `webauthn_rpid` pin still wins, and `PublicBaseURL` has no
+  consumer besides the mastodon OAuth code — do not remove it or the
+  mastodon spec's OAuth round-trip fails deterministically.
 - **Type-label chips have two legitimate labels**: the static registry
   label vs the server manifest's (fetchAndMergeManifests overwrites
   registry labels from GET /note-types at startup) — which one a surface
@@ -1237,6 +1266,12 @@ types they care about and refetch only what the event touches.
   per-plugin live drain progress), `edit.sync`/`edit.body` (ephemeral edit
   presence/live typing), `device.*` (teleport/pairing, see the Device
   Channel section), `live.ready`/`live.resync` (connection control).
+  **Presence identity binding**: `edit.sync` frames carry the device-store
+  fingerprint (the same id `device.hello` registers); the server silently
+  drops frames whose non-empty `device_id` does not match the connection's
+  registered id (anti-spoofing, Device-frontend #16). `useNotesLiveSync`
+  resolves that fingerprint async — until it lands, frames go out with an
+  empty id, which the server relays. `edit.body` frames carry no id.
 - **Reliability contract**: state-change events (`notes.changed`,
   `jobs.*`, `plugin.progress`) carry a global monotonic `seq`, assigned and
   retained in a bounded replay log in the hub (`internal/server/live.go`,
@@ -1603,4 +1638,12 @@ cmd/restore/main.go           — CLI tool (download + decrypt → output file)
 - `auth`: id, username, password_hash (Argon2id; legacy SHA-512 hex upgrades on login)
 - `sessions`: token, username, expires_at
 - `secrets`: key, value — machine-generated credentials (auto-generated MCP tunnel token lives here as `mcp_tunnel_token`)
-- DB opened with `_journal_mode=WAL&_foreign_keys=on`
+- DB opened with `_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_secure_delete=on&_txlock=immediate`.
+  `txlock=immediate` makes every `sql.Tx` begin with BEGIN IMMEDIATE: the
+  write lock is acquired up front (waiting out the busy timeout) instead of
+  at the first write. A deferred read→write upgrade in WAL mode fails with
+  SQLITE_BUSY_SNAPSHOT ("database is locked") when another connection
+  committed in between, and busy_timeout cannot retry snapshot conflicts —
+  this was a probabilistic 500 flake on first saves after note creation
+  (found by the e2e suite). Transactions are short and DB-only, so the
+  earlier lock acquisition serializes nothing new.

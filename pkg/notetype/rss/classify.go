@@ -484,13 +484,16 @@ func storeClassification(db *sql.DB, itemID, promptNoteID int64, c Classificatio
 // passes "queued": an item that was re-pended (reclassify_all) or deleted
 // while its batch job was in flight must not be overwritten by the stale
 // result. Returns whether the row was actually updated.
+//
+// The LLM path owns the judge columns on write: judge='llm', confidence=1.0
+// (the chat classifier returns no calibrated confidence), decisions_json
+// cleared — a re-evaluation on either path overwrites the previous judge's
+// columns ("the current judge owns the columns", docs/RSSReader.md §15.4).
 func storeClassificationGuarded(db *sql.DB, itemID, promptNoteID int64, c Classification, s Scoring, penalty float64, expectStatus string) (bool, error) {
 	tagsJSON, err := json.Marshal(c.Tags)
 	if err != nil || len(tagsJSON) == 0 {
 		tagsJSON = []byte("[]")
 	}
-	// Confidence is 1.0 until the confidence column lands with the Jev
-	// store (docs/RSSReader.md §15); the default formula ignores it anyway.
 	points := computePoints(c.metrics(), s, penalty, 1.0)
 	q := `UPDATE ct_rss_items
 		 SET category = ?, summary = '', tags_json = ?, quality = ?,
@@ -498,7 +501,8 @@ func storeClassificationGuarded(db *sql.DB, itemID, promptNoteID int64, c Classi
 		     affected_now_direct = ?, affected_now_indirect = ?,
 		     affected_future_direct = ?, affected_future_indirect = ?,
 		     reflection = ?, points = ?, evaluated = ?,
-		     classify_status = 'done', classify_error = ?, prompt_note_id = ?
+		     classify_status = 'done', classify_error = ?, prompt_note_id = ?,
+		     decisions_json = '', confidence = 1.0, judge = 'llm'
 		 WHERE id = ?`
 	args := []any{
 		c.Category, string(tagsJSON), c.Quality,
@@ -587,6 +591,17 @@ func classifyPendingItems(db *sql.DB, noteID int64, cfg Config) int {
 		return 0
 	}
 	scoring := classificationScoring(db, noteID)
+
+	// Judge selection (docs/RSSReader.md §15.4): resolved once per drain.
+	// auto/jev + a resolvable Jev binding → the Jev decision-model drain;
+	// otherwise the chat-LLM classifier (today's path — including the
+	// fallback when judge: jev is requested but unresolvable or private).
+	if jc, warn := jevDrainClient(db, noteID, promptRef.NoteID, scoring.Judge); jc != nil {
+		logJevDrainWarning(noteID, warn)
+		return classifyPendingItemsJev(db, noteID, jc, scoring)
+	} else {
+		logJevDrainWarning(noteID, warn)
+	}
 
 	cls := newClassifier(db, noteID, promptRef.NoteID)
 	if fc, ok := cls.(failClosedClassifier); ok {
